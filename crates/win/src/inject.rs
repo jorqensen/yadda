@@ -12,7 +12,8 @@ use crate::input;
 pub enum Strategy {
     /// Clipboard for text longer than [`Options::clipboard_above`] chars, typing otherwise.
     Auto,
-    /// Put the text on the clipboard, send Ctrl+V, then restore the clipboard.
+    /// Put the text on the clipboard, send Ctrl+V, then restore the clipboard. The default:
+    /// it inserts in one shot. Falls back to typing if the clipboard can't be saved.
     Clipboard,
     /// Type the text with Unicode key events.
     Type,
@@ -34,7 +35,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            strategy: Strategy::Auto,
+            strategy: Strategy::Clipboard,
             clipboard_above: 200,
             paste_settle: Duration::from_millis(250),
             type_chunk: 32,
