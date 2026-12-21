@@ -1,34 +1,32 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assets;
 mod engine;
 mod logger;
 mod paths;
+mod settings;
 mod snippets;
+mod state;
+mod store;
 mod ui;
 
+use std::cell::RefCell;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
 
 use gpui::{
-    App, Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, prelude::*,
-    px, size,
+    App, AsyncApp, Bounds, Entity, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions, prelude::*, px, size,
 };
-use snippets_win::{Hotkey, Shell, ShellEvent};
+use snippets_win::{Shell, ShellEvent};
 
 use crate::engine::Command;
+use crate::state::AppState;
+use crate::store::Store;
 use crate::ui::Popup;
 use crate::ui::spotlight::Spotlight;
-
-/// Deliberately obscure while in development; the real default is decided before release.
-const HOTKEY: Hotkey = Hotkey {
-    ctrl: true,
-    shift: true,
-    alt: false,
-    win: false,
-    vk: 0x79, // VK_F10
-};
 
 fn main() -> ExitCode {
     let data_dir = paths::data_dir();
@@ -55,6 +53,12 @@ fn main() -> ExitCode {
         }
     };
 
+    let store = Store::load(&data_dir);
+    if store.settings().start_with_windows {
+        // Refresh the entry in case the exe moved (portable mode).
+        settings::apply_autostart(true);
+    }
+
     let (tx, rx) = mpsc::channel();
     let engine = match thread::Builder::new()
         .name("engine".into())
@@ -68,21 +72,37 @@ fn main() -> ExitCode {
     };
 
     // The shell's hidden window lives on this thread; GPUI's message loop dispatches to it.
+    // The hotkey is handled right here with Win32 calls, so it never waits for GPUI. Other
+    // tray events are queued onto GPUI's loop, since the handler can run while GPUI is busy.
     let spotlight = Rc::new(Popup::default());
     let hotkey_popup = spotlight.clone();
-    let shell = Shell::new(HOTKEY, "Snippets", move |event| match event {
-        ShellEvent::Hotkey => {
-            if hotkey_popup.is_visible() {
-                hotkey_popup.hide(true);
-            } else {
-                hotkey_popup.show();
+    let gpui_cx: Rc<RefCell<Option<AsyncApp>>> = Rc::default();
+    let handler_cx = gpui_cx.clone();
+    let shell = Shell::new(
+        store.settings().hotkey(),
+        "Snippets",
+        move |event| match event {
+            ShellEvent::Hotkey => {
+                if hotkey_popup.is_visible() {
+                    hotkey_popup.hide(true);
+                } else {
+                    hotkey_popup.show();
+                }
             }
-        }
-        ShellEvent::Paused(paused) => log::info!("paused: {paused}"),
-        ShellEvent::Quit => snippets_win::quit(),
-    });
+            ShellEvent::Paused(paused) => log::info!("paused: {paused}"),
+            event => match handler_cx.borrow().as_ref() {
+                Some(cx) => cx
+                    .spawn(async move |cx: &mut AsyncApp| {
+                        cx.update(|cx| state::handle_shell_event(event, cx))
+                    })
+                    .detach(),
+                None if event == ShellEvent::Quit => snippets_win::quit(),
+                None => {}
+            },
+        },
+    );
     let shell = match shell {
-        Ok(shell) => shell,
+        Ok(shell) => Rc::new(shell),
         Err(e) => {
             log::error!("couldn't create the shell window: {e}");
             return ExitCode::FAILURE;
@@ -90,11 +110,19 @@ fn main() -> ExitCode {
     };
 
     let engine_tx = tx.clone();
-    gpui_platform::application().run(move |cx: &mut App| {
-        ui::text_input::bind_keys(cx);
-        ui::spotlight::bind_keys(cx);
-        open_spotlight(cx, spotlight, engine_tx);
-    });
+    let app_shell = shell.clone();
+    gpui_platform::application()
+        .with_assets(assets::Assets)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            ui::text_input::bind_keys(cx);
+            ui::spotlight::bind_keys(cx);
+            let store = cx.new(|_| store);
+            AppState::init(store.clone(), engine_tx, app_shell, cx);
+            state::apply_theme(cx);
+            open_spotlight(cx, spotlight, store);
+            *gpui_cx.borrow_mut() = Some(cx.to_async());
+        });
 
     drop(shell);
     let _ = tx.send(Command::Shutdown);
@@ -105,9 +133,13 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Logical size of the spotlight.
+const SPOTLIGHT_SIZE: (f32, f32) = (560., 284.);
+
 /// Creates the spotlight window, hidden. It's shown on the hotkey.
-fn open_spotlight(cx: &mut App, popup: Rc<Popup>, engine: mpsc::Sender<Command>) {
-    let bounds = Bounds::centered(None, size(px(640.), px(400.)), cx);
+fn open_spotlight(cx: &mut App, popup: Rc<Popup>, store: Entity<Store>) {
+    let (width, height) = SPOTLIGHT_SIZE;
+    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
@@ -121,8 +153,8 @@ fn open_spotlight(cx: &mut App, popup: Rc<Popup>, engine: mpsc::Sender<Command>)
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
-        popup.attach(window);
-        cx.new(|cx| Spotlight::new(popup, snippets::demo(), engine, window, cx))
+        popup.attach(window, SPOTLIGHT_SIZE);
+        cx.new(|cx| Spotlight::new(popup, store, window, cx))
     })
     .detach_and_log_err(cx);
 }

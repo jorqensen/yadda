@@ -1,8 +1,6 @@
-//! Hard-coded snippets until storage exists.
+//! Starter snippets, written to the library on first run.
 
-use snippets_core::Snippet;
-
-const DEMO: &[(&str, &str)] = &[
+pub const STARTER: &[(&str, &str)] = &[
     ("Greeting", "Hi {{name}},\n\nThanks for reaching out!"),
     (
         "Signature",
@@ -34,12 +32,3 @@ const DEMO: &[(&str, &str)] = &[
     ("Email", "hello@example.com"),
     ("Shrug", "¯\\_(ツ)_/¯"),
 ];
-
-pub fn demo() -> Vec<Snippet> {
-    DEMO.iter()
-        .map(|(name, body)| Snippet {
-            name: (*name).to_owned(),
-            body: (*body).to_owned(),
-        })
-        .collect()
-}

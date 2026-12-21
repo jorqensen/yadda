@@ -1,6 +1,12 @@
+pub mod chrome;
+pub mod icons;
+pub mod library;
+pub mod main_window;
+pub mod palette;
+pub mod settings_view;
+
 pub mod spotlight;
 pub mod text_input;
-pub mod theme;
 
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -17,10 +23,15 @@ pub struct Popup {
     target: Cell<Option<Target>>,
     shown_at: Cell<Option<Instant>>,
     visible: Cell<bool>,
+    /// Logical size, applied for the target monitor's scale on every show.
+    size: Cell<(f32, f32)>,
 }
 
 impl Popup {
-    pub fn attach(&self, window: &Window) {
+    /// `size` is in logical pixels. It's applied on every show: GPUI only sizes a window it
+    /// shows itself, and a hidden one keeps Windows' (large) default size.
+    pub fn attach(&self, window: &Window, size: (f32, f32)) {
+        self.size.set(size);
         if let Ok(handle) = HasWindowHandle::window_handle(window)
             && let RawWindowHandle::Win32(h) = handle.as_raw()
         {
@@ -47,7 +58,8 @@ impl Popup {
         self.target.set(target);
         self.shown_at.set(Some(Instant::now()));
         self.visible.set(true);
-        snippets_win::show_popup(hwnd, target);
+        let (width, height) = self.size.get();
+        snippets_win::show_popup(hwnd, target, width, height);
     }
 
     /// Hides the popup, optionally giving focus back to the target.

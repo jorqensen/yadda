@@ -1,22 +1,23 @@
-use std::rc::Rc;
-use std::sync::mpsc::Sender;
-
 use gpui::{
-    App, Context, Entity, FontWeight, HighlightStyle, KeyBinding, SharedString, StyledText,
-    Subscription, Window, actions, div, prelude::*, px,
+    App, Context, Entity, Focusable, FontWeight, HighlightStyle, KeyBinding, SharedString,
+    StyledText, Subscription, Window, actions, div, prelude::*, px,
 };
+use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use snippets_core::{Match, Snippet, search};
+use std::rc::Rc;
 
-use gpui::Focusable;
-
+use super::Popup;
+use super::icons::AppIcon;
 use super::text_input::TextInput;
-use super::{Popup, theme};
 use crate::engine::Command;
+use crate::settings::ThemePref;
+use crate::state::{self, AppState};
+use crate::store::Store;
 
 actions!(spotlight, [Dismiss, Confirm, SelectPrev, SelectNext]);
 
 const CONTEXT: &str = "Spotlight";
-const MAX_RESULTS: usize = 7;
+const MAX_RESULTS: usize = 6;
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -31,8 +32,8 @@ pub fn bind_keys(cx: &mut App) {
 
 pub struct Spotlight {
     popup: Rc<Popup>,
+    store: Entity<Store>,
     snippets: Vec<Snippet>,
-    engine: Sender<Command>,
     input: Entity<TextInput>,
     query: String,
     results: Vec<Match>,
@@ -43,8 +44,7 @@ pub struct Spotlight {
 impl Spotlight {
     pub fn new(
         popup: Rc<Popup>,
-        snippets: Vec<Snippet>,
-        engine: Sender<Command>,
+        store: Entity<Store>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -59,18 +59,43 @@ impl Spotlight {
                 }
             }),
             cx.observe_window_activation(window, Self::on_activation),
+            cx.observe(&store, |this, _, cx| {
+                this.load_snippets(cx);
+                cx.notify();
+            }),
+            // The spotlight window lives as long as the app, so it follows the system theme.
+            cx.observe_window_appearance(window, |this, _, cx| {
+                if this.store.read(cx).settings().theme == ThemePref::System {
+                    state::apply_theme(cx);
+                }
+            }),
         ];
-        let results = search("", &snippets);
-        Self {
+        let mut this = Self {
             popup,
-            snippets,
-            engine,
+            store,
+            snippets: Vec::new(),
             input,
             query: String::new(),
-            results,
+            results: Vec::new(),
             selected: 0,
             _subscriptions: subscriptions,
-        }
+        };
+        this.load_snippets(cx);
+        this
+    }
+
+    fn load_snippets(&mut self, cx: &App) {
+        self.snippets = self
+            .store
+            .read(cx)
+            .snippets()
+            .iter()
+            .map(|s| Snippet {
+                name: s.name.clone(),
+                body: s.body.clone(),
+            })
+            .collect();
+        self.refresh();
     }
 
     fn refresh(&mut self) {
@@ -98,7 +123,7 @@ impl Spotlight {
         self.popup.hide(true);
     }
 
-    fn confirm(&mut self, _: &Confirm, _: &mut Window, _: &mut Context<Self>) {
+    fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = self.results.get(self.selected) else {
             return;
         };
@@ -114,8 +139,9 @@ impl Spotlight {
         let command = Command::Insert {
             target,
             body: snippet.body.clone(),
+            options: self.store.read(cx).settings().insert_options(),
         };
-        if self.engine.send(command).is_err() {
+        if cx.global::<AppState>().engine.send(command).is_err() {
             log::error!("engine thread is gone");
         }
     }
@@ -130,100 +156,152 @@ impl Spotlight {
         cx.notify();
     }
 
-    fn row(&self, i: usize, m: &Match) -> impl IntoElement + use<> {
+    fn row(&self, i: usize, m: &Match, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.theme();
         let snippet = &self.snippets[m.index];
+        let selected = i == self.selected;
         let highlight = HighlightStyle {
-            color: Some(theme::accent().into()),
-            font_weight: Some(FontWeight::BOLD),
+            color: Some(theme.blue),
+            font_weight: Some(FontWeight::SEMIBOLD),
             ..Default::default()
         };
         let name = StyledText::new(SharedString::from(snippet.name.clone()))
             .with_highlights(m.highlights.iter().map(move |r| (r.clone(), highlight)));
-        let first_line: String = snippet.body.lines().next().unwrap_or("").to_owned();
-        div()
-            .px_3()
-            .py_2()
+        let first_line = snippet
+            .body
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .to_owned();
+        let icon = if snippet.body.contains("{{") {
+            AppIcon::Braces
+        } else {
+            AppIcon::FileText
+        };
+        let (fg, muted) = if selected {
+            (
+                theme.accent_foreground,
+                theme.accent_foreground.opacity(0.65),
+            )
+        } else {
+            (theme.popover_foreground, theme.muted_foreground)
+        };
+        h_flex()
+            .h(px(32.))
+            .px_2()
+            .gap_2()
             .rounded_lg()
-            .flex()
-            .gap_4()
-            .justify_between()
-            .when(i == self.selected, |d| d.bg(theme::row_selected()))
-            .child(div().flex_none().child(name))
+            .text_sm()
+            .text_color(fg)
+            .when(selected, |d| d.bg(theme.accent))
+            .child(Icon::new(icon).small().text_color(muted))
+            .child(div().flex_none().max_w(px(240.)).truncate().child(name))
             .child(
                 div()
+                    .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_sm()
-                    .text_color(theme::text_muted())
+                    .text_xs()
+                    .text_color(muted)
                     .child(first_line),
             )
     }
 }
 
+/// A key hint for the footer, e.g. `↵` `Insert`.
+fn hint(key: &'static str, label: &'static str, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    h_flex()
+        .gap_1p5()
+        .child(
+            div()
+                .px_1p5()
+                .rounded_sm()
+                .bg(theme.muted)
+                .text_color(theme.foreground.opacity(0.8))
+                .child(key),
+        )
+        .child(label)
+}
+
 impl Render for Spotlight {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.popup.log_first_render();
-        let preview = self
-            .results
-            .get(self.selected)
-            .and_then(|m| self.snippets.get(m.index))
-            .map(|s| s.body.clone());
-        div()
+        let theme = cx.theme();
+        v_flex()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::select_next))
             .size_full()
-            .flex()
-            .flex_col()
-            .font_family("Segoe UI")
-            .bg(theme::background())
+            .font_family(theme.font_family.clone())
+            .bg(theme.popover)
             .border_1()
-            .border_color(theme::border())
+            .border_color(theme.border)
             .rounded_xl()
             .overflow_hidden()
-            .text_color(theme::text())
+            .text_color(theme.popover_foreground)
             .child(
-                div()
-                    .px_4()
-                    .py_3()
-                    .text_xl()
+                h_flex()
+                    .h(px(44.))
+                    .px_3p5()
+                    .gap_2p5()
+                    .flex_none()
                     .border_b_1()
-                    .border_color(theme::divider())
-                    .child(self.input.clone()),
+                    .border_color(theme.border.opacity(0.6))
+                    .child(
+                        Icon::new(AppIcon::Search)
+                            .size(px(16.))
+                            .text_color(theme.muted_foreground),
+                    )
+                    // A line box as tall as the text, so it centers against the icon.
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(16.))
+                            .line_height(px(20.))
+                            .child(self.input.clone()),
+                    ),
             )
             .child(
-                div()
+                v_flex()
                     .flex_1()
-                    .flex()
-                    .flex_col()
-                    .p_2()
-                    .gap_1()
+                    .min_h_0()
+                    .p_1()
+                    .gap_px()
                     .when(self.results.is_empty(), |d| {
                         d.child(
                             div()
-                                .px_3()
-                                .py_2()
-                                .text_color(theme::text_muted())
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
                                 .child("No matching snippets"),
                         )
                     })
-                    .children(self.results.iter().enumerate().map(|(i, m)| self.row(i, m))),
+                    .children(
+                        self.results
+                            .iter()
+                            .enumerate()
+                            .map(|(i, m)| self.row(i, m, cx)),
+                    ),
             )
-            .when_some(preview, |d, body| {
-                d.child(
-                    div()
-                        .px_4()
-                        .py_3()
-                        .max_h(px(88.))
-                        .overflow_hidden()
-                        .border_t_1()
-                        .border_color(theme::divider())
-                        .text_sm()
-                        .text_color(theme::text_muted())
-                        .child(body),
-                )
-            })
+            .child(
+                h_flex()
+                    .h(px(30.))
+                    .px_3p5()
+                    .flex_none()
+                    .gap_3()
+                    .justify_end()
+                    .border_t_1()
+                    .border_color(theme.border.opacity(0.6))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(hint("↵", "Insert", cx))
+                    .child(hint("Esc", "Close", cx)),
+            )
     }
 }

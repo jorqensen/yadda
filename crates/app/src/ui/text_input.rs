@@ -11,7 +11,7 @@ use gpui::{
     size,
 };
 
-use super::theme;
+use gpui_component::ActiveTheme;
 
 actions!(
     text_input,
@@ -468,7 +468,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, color) = if content.is_empty() {
-            (input.placeholder.clone(), theme::text_muted().into())
+            (input.placeholder.clone(), cx.theme().muted_foreground)
         } else {
             (content, style.color)
         };
@@ -511,29 +511,25 @@ impl Element for TextElement {
             .text_system()
             .shape_line(display_text, font_size, &runs, None);
 
+        // Caret and selection span the text, not the (taller) line box, centered in it.
+        let text_height = (font_size * 1.3).min(bounds.size.height);
+        let top = bounds.top() + (bounds.size.height - text_height) / 2.;
+        let bottom = top + text_height;
+
         let (selection, cursor) = if selected_range.is_empty() {
             let x = line.x_for_index(cursor);
             let caret = fill(
-                Bounds::new(
-                    point(bounds.left() + x, bounds.top()),
-                    size(px(2.), bounds.bottom() - bounds.top()),
-                ),
-                theme::accent(),
+                Bounds::new(point(bounds.left() + x, top), size(px(1.5), text_height)),
+                cx.theme().caret,
             );
             (None, Some(caret))
         } else {
             let sel = fill(
                 Bounds::from_corners(
-                    point(
-                        bounds.left() + line.x_for_index(selected_range.start),
-                        bounds.top(),
-                    ),
-                    point(
-                        bounds.left() + line.x_for_index(selected_range.end),
-                        bounds.bottom(),
-                    ),
+                    point(bounds.left() + line.x_for_index(selected_range.start), top),
+                    point(bounds.left() + line.x_for_index(selected_range.end), bottom),
                 ),
-                theme::selection(),
+                cx.theme().selection,
             );
             (Some(sel), None)
         };
