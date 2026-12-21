@@ -35,7 +35,9 @@ The app must never watch the user's keystrokes unless they deliberately turned t
 - **Language:** Rust (stable, edition 2024), MSVC toolchain, x86_64 Windows 10/11
 - **Win32:** the official `windows` crate (Microsoft). No other Win32 wrapper crates unless agreed.
 - **UI:** **GPUI** (Zed's toolkit, used by Arke), pinned to an exact version. Chosen after the M4 probe (see `docs/ROADMAP.md`). Show/hide our popups with our own Win32 calls (`snippets_win::show_popup`), not GPUI's `activate_window()`, which injects a fake Alt key.
-- **Later:** SQLite with FTS5 (`rusqlite`, bundled), `nucleo` for fuzzy ranking, Lua (`mlua`) or Rhai for scripting.
+- **Storage:** JSON files in the data dir via `serde_json` (already in the tree through GPUI). SQLite only if libraries outgrow it.
+- **UI components:** `gpui-component` (pinned), for the main window.
+- **Later:** `nucleo` for fuzzy ranking if the hand-written matcher falls short, Lua (`mlua`) or Rhai for scripting.
 
 ## Workspace layout
 

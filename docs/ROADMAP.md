@@ -105,25 +105,52 @@ One unexplained 49 MB reading on an earlier run; re-measure in M5.
 
 ---
 
-## M6: Form + caret position
+## M6: Storage
+
+- Snippets in `snippets.json` and settings in `settings.json`, in the data dir. `serde`/`serde_json` are
+  already compiled in through GPUI, so this adds no weight.
+- Crash-safe writes (write a temp file, keep a `.bak`, then rename). A file that fails to load is kept
+  aside as `.corrupt`, never overwritten.
+- First run seeds the demo snippets. A shared store on the UI thread; the spotlight refreshes when it
+  changes. Edits are saved after a short debounce.
+
+---
+
+## M7: Main window: snippet editor + theme
+
+- Uses `gpui-component` (Apache-2.0, built for GPUI 0.3.0) for inputs, a multi-line editor, buttons and
+  theming. Run the memory test flow right after adding it; drop it if it costs too much.
+- One normal window, opened from the tray (not pre-created; closing it frees it). Sidebar: Snippets and
+  Settings.
+- Snippets page: searchable list; name and body editing; placeholder errors with line/column; live preview;
+  new, duplicate, delete.
+- Light/dark theme following the system, with a manual override. The spotlight uses the same theme.
+
+---
+
+## M8: Settings
+
+- Hotkey (modifiers + key), theme (system/light/dark), insert method (paste/type) and paste delay, start
+  with Windows. Applied immediately; the hotkey is re-registered live.
+
+---
+
+## M9: Form + caret position
 
 **Prompt idea:**
-> Implement M6: the placeholder form, placed near the caret.
+> Implement M9: the placeholder form, placed near the caret.
 
 - A form built from `Template::fields()`: text, multiline, date, select and multi fields. Tab moves between
   fields, Enter (Ctrl+Enter in multiline) inserts, Escape cancels.
 - UI Automation caret fallback in `win` for Chrome, Electron and Office, which don't report a caret through
   `GetGUIThreadInfo`.
 
-**Report:** idle memory, memory after showing both windows, hotkey-to-visible time.
-
 ---
 
-## M7: Next roadmap section
+## M10: Next roadmap section
 
-Write the next roadmap section: storage (SQLite + FTS5), the snippet editor window, settings,
-portable/installed data paths, the installer (Inno Setup or WiX), code signing, scripting/integrations,
-and the UI polish below.
+Plan: the installer (Inno Setup or WiX) and portable build, code signing, the final default hotkey, import/
+export, and scripting/integrations.
 
 ---
 
