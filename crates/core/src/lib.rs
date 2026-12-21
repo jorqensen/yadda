@@ -35,11 +35,13 @@ mod date;
 mod error;
 mod parse;
 mod template;
+mod text;
 
 pub use date::{Date, DateFormat, DateTime};
 pub use error::{ParseError, ParseErrorKind};
 pub use parse::parse;
 pub use template::{Context, Field, FieldKind, Rendered, Template, Value, Values};
+pub use text::caret_steps;
 
 #[cfg(test)]
 mod tests;

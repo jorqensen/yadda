@@ -1,14 +1,12 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! All Win32 code: text injection, focus and clipboard helpers.
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub mod clipboard;
+mod focus;
+mod inject;
+mod input;
+mod time;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use focus::Target;
+pub use inject::{InjectError, Options, Strategy, insert};
+pub use input::INJECTED_TAG;
+pub use time::local_now;

@@ -26,7 +26,7 @@ The grammar is documented in `crates/core/src/lib.rs`.
 
 ---
 
-## M2: Text injection (`win`)
+## M2: Text injection (`win`) ✅
 
 **Prompt idea:**
 > Implement M2: insert text into the target window, with both clipboard-paste and SendInput-unicode strategies.
