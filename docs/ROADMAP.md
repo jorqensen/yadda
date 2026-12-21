@@ -43,13 +43,14 @@ Teams/Slack, and the clipboard is restored.
 
 ---
 
-## M3: App shell (`win` + `app`)
+## M3: App shell (`win` + `app`) ✅
 
 **Prompt idea:**
 > Implement M3: tray icon with a menu (Pause, Quit), global hotkey via `RegisterHotKey`, single-instance guard, caret-position helper, and the thread wiring from CLAUDE.md.
 
 - Until a UI exists, the hotkey inserts a hard-coded snippet into the focused window using M2.
-- Caret position: `GetGUIThreadInfo`, then UI Automation, then the mouse position.
+- Caret position: `GetGUIThreadInfo`, then the mouse position. (The UI Automation fallback moves to M4,
+  where the form first needs it.)
 
 **Manual check:** the hotkey inserts the snippet in the apps from M2; Quit exits cleanly; a second launch
 doesn't start a second instance.
@@ -62,6 +63,9 @@ doesn't start a second instance.
 
 **Prompt idea:**
 > Implement M4 in `crates/spike-slint`: a styled, borderless spotlight window that's created hidden at startup and shown on the hotkey, with fuzzy search over a hard-coded snippet list. Plus a form window built from `Template::fields()`, placed near the caret, that inserts the result and returns focus.
+
+Also add the UI Automation caret fallback in `win` (for Chrome, Electron and Office, which don't report a
+caret through `GetGUIThreadInfo`). Both spikes share it.
 
 **Measure:** idle memory, memory after showing the windows, and time from hotkey to visible. Try both the Skia and FemtoVG renderers.
 

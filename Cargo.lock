@@ -29,6 +29,11 @@ dependencies = [
 [[package]]
 name = "snippets-app"
 version = "0.1.0"
+dependencies = [
+ "log",
+ "snippets-core",
+ "snippets-win",
+]
 
 [[package]]
 name = "snippets-core"
