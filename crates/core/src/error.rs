@@ -48,6 +48,16 @@ pub enum ParseErrorKind {
     /// A repeated field redefines its type or attributes.
     ConflictingDefinition(String),
     MultipleCursors,
+    /// A formula that doesn't parse; the message says why.
+    Formula(String),
+    /// A formula reads a field the snippet doesn't have.
+    UnknownField(String),
+    /// `{{#name}}` where name isn't `if`, `elif` or `else`, or `{{/name}}` that isn't `/if`.
+    UnknownBlock(String),
+    /// `{{#if}}` without its `{{/if}}`.
+    UnclosedBlock,
+    /// A block tag out of place; says which.
+    MisplacedBlock(&'static str),
 }
 
 impl fmt::Display for ParseErrorKind {
@@ -71,6 +81,13 @@ impl fmt::Display for ParseErrorKind {
                 "field '{name}' is already defined; repeat it as {{{{{name}}}}}"
             ),
             Self::MultipleCursors => write!(f, "only one {{{{@cursor}}}} is allowed"),
+            Self::Formula(message) => write!(f, "formula: {message}"),
+            Self::UnknownField(name) => write!(f, "unknown field '{name}'"),
+            Self::UnknownBlock(name) => {
+                write!(f, "unknown block '{name}' (use #if, #elif, #else and /if)")
+            }
+            Self::UnclosedBlock => write!(f, "this {{{{#if}}}} has no {{{{/if}}}}"),
+            Self::MisplacedBlock(what) => write!(f, "{what}"),
         }
     }
 }

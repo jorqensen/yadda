@@ -52,7 +52,16 @@ impl Field {
                 }
                 Some("multi")
             }
+            FieldKind::Toggle { default } => {
+                if *default {
+                    attrs.push(("default", "yes".to_owned()));
+                }
+                Some("toggle")
+            }
         };
+        if !self.insert {
+            attrs.push(("insert", "no".to_owned()));
+        }
         let mut out = format!("{{{{{}", self.name);
         if let Some(ty) = ty {
             out.push(':');
@@ -93,6 +102,11 @@ impl TagKind {
             Self::Time(f) => builtin("time", f, DateFormat::default_time()),
             Self::Clipboard => "{{@clipboard}}".to_owned(),
             Self::Cursor => "{{@cursor}}".to_owned(),
+            Self::Formula(source) => format!("{{{{= {source}}}}}"),
+            Self::If(source) => format!("{{{{#if {source}}}}}"),
+            Self::ElseIf(source) => format!("{{{{#elif {source}}}}}"),
+            Self::Else => "{{#else}}".to_owned(),
+            Self::EndIf => "{{/if}}".to_owned(),
         }
     }
 }

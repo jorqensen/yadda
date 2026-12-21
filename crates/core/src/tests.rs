@@ -99,6 +99,7 @@ fn simple_field() {
         &[Field {
             name: "name".into(),
             label: None,
+            insert: true,
             kind: FieldKind::Text { default: None },
         }]
     );
@@ -635,6 +636,7 @@ fn writes_awkward_values() {
     let field = Field {
         name: "q".into(),
         label: Some("Say \"hi\" \\ there".into()),
+        insert: true,
         kind: FieldKind::Select {
             options: vec!["a|b".into(), "C:\\temp".into(), "{{x}}".into()],
             default: Some(0),
@@ -671,4 +673,435 @@ fn field_names_from_labels() {
         let name = field_name(label, none);
         assert!(parse(&format!("{{{{{name}}}}}")).is_ok(), "{name}");
     }
+}
+
+// --- formulas --------------------------------------------------------------------------------
+
+fn eval(formula: &str, src: &str, pairs: &[(&str, Value)]) -> Result<String, String> {
+    parse(src).unwrap().evaluate(formula, &vals(pairs), &ctx())
+}
+
+fn calc(formula: &str) -> String {
+    eval(formula, "", &[]).unwrap()
+}
+
+fn calc_err(formula: &str) -> String {
+    eval(formula, "", &[]).unwrap_err()
+}
+
+#[test]
+fn formula_literals_and_arithmetic() {
+    assert_eq!(calc("1 + 2 * 3"), "7");
+    assert_eq!(calc("(1 + 2) * 3"), "9");
+    assert_eq!(calc("10 / 4"), "2.5");
+    assert_eq!(calc("0.1 + 0.2"), "0.3");
+    assert_eq!(calc("-3 + 1"), "-2");
+    assert_eq!(calc("7 % 3"), "1");
+    assert_eq!(calc("\"a\" & 1 & yes"), "a1yes");
+    assert_eq!(calc("'single' + \" double\""), "single double");
+    assert_eq!(calc("\"12,5\" + 1"), "13.5");
+    assert_eq!(calc("\"line\\nbreak\""), "line\nbreak");
+    assert_eq!(calc("[1, 2, 3]"), "1, 2, 3");
+    assert_eq!(calc("[\"a\", \"b\"][2]"), "b");
+    assert_eq!(calc("\"hello\"[-1]"), "o");
+}
+
+#[test]
+fn formula_comparisons_and_logic() {
+    assert_eq!(calc("1 = 1"), "yes");
+    assert_eq!(calc("1 == \"1\""), "yes");
+    assert_eq!(calc("\"a\" <> \"A\""), "yes");
+    assert_eq!(calc("\"a\" != \"a\""), "no");
+    assert_eq!(calc("2 < 10"), "yes");
+    assert_eq!(calc("\"2\" < \"10\""), "yes");
+    assert_eq!(calc("\"2026-01-05\" < \"2026-12-01\""), "yes");
+    assert_eq!(calc("yes and not no"), "yes");
+    assert_eq!(calc("no || 1 = 1 && yes"), "yes");
+    assert_eq!(calc("!yes"), "no");
+    assert_eq!(calc("TRUE and Yes"), "yes");
+}
+
+#[test]
+fn formula_errors() {
+    assert_eq!(calc_err("1 / 0"), "division by zero");
+    assert_eq!(calc_err("\"abc\" * 2"), "'abc' is not a number");
+    assert_eq!(calc_err("nope"), "unknown field 'nope'");
+    assert_eq!(calc_err("frob(1)"), "unknown function 'frob'");
+    assert!(calc_err("left(\"a\")").starts_with("wrong number of values"));
+    assert!(calc_err("1 < 2 < 3").contains("chained"));
+    assert!(calc_err("(1 + 2").contains("expected ')'"));
+    assert!(calc_err("1 +").contains("expected a value"));
+    assert!(calc_err("\"open").contains("missing closing"));
+    assert!(calc_err("1 $ 2").contains("unexpected '$'"));
+    assert!(calc_err("[1][5]").contains("no item 5"));
+    assert_eq!(calc_err(""), "expected a formula");
+}
+
+#[test]
+fn text_functions() {
+    assert_eq!(calc("upper(\"æble\")"), "ÆBLE");
+    assert_eq!(calc("lower(\"ÆBLE\")"), "æble");
+    assert_eq!(calc("proper(\"anna o'neil-lee\")"), "Anna O'neil-Lee");
+    assert_eq!(calc("trim(\"  hi  \")"), "hi");
+    assert_eq!(calc("len(\"日本語\")"), "3");
+    assert_eq!(calc("left(\"hello\", 2) & right(\"hello\", 3)"), "hello");
+    assert_eq!(calc("right(\"hi\", 9)"), "hi");
+    assert_eq!(calc("mid(\"hello\", 2, 3)"), "ell");
+    assert_eq!(calc("mid(\"hello\", 3)"), "llo");
+    assert_eq!(calc("replace(\"a-b-c\", \"-\", \"+\")"), "a+b+c");
+    assert_eq!(calc("contains(\"hello\", \"ell\")"), "yes");
+    assert_eq!(calc("contains([\"a\", \"b\"], \"c\")"), "no");
+    assert_eq!(
+        calc("startswith(\"A-12\", \"A-\") and endswith(\"x.dk\", \".dk\")"),
+        "yes"
+    );
+    assert_eq!(calc("split(\"Anna Lee\", \" \")[1]"), "Anna");
+    assert_eq!(calc("join(split(\"a,b\", \",\"), \" & \")"), "a & b");
+    assert_eq!(calc("isempty(\"  \") and not isempty(\"x\")"), "yes");
+    assert_eq!(calc("if(1 > 2, \"big\", \"small\")"), "small");
+    assert_eq!(calc("if(no, 1)"), "");
+    // `if` only evaluates the branch it takes.
+    assert_eq!(calc("if(yes, \"ok\", 1 / 0)"), "ok");
+}
+
+#[test]
+fn number_functions() {
+    assert_eq!(calc("round(2.567, 1)"), "2.6");
+    assert_eq!(calc("round(2.5)"), "3");
+    assert_eq!(calc("floor(2.7) + ceil(2.1) + abs(-4)"), "9");
+    assert_eq!(calc("min(3, 8, -1)"), "-1");
+    assert_eq!(calc("max([3, 8], 5)"), "8");
+    assert_eq!(calc("sum(2, \"3\", [4, 1])"), "10");
+    assert_eq!(calc("number(\"12,5\") * 2"), "25");
+    assert!(calc_err("number(\"x\")").contains("not a number"));
+}
+
+#[test]
+fn date_functions() {
+    assert_eq!(calc("today()"), "2026-12-21");
+    assert_eq!(calc("now()"), "2026-12-21 09:05");
+    assert_eq!(calc("dateadd(today(), 14)"), "2027-01-04");
+    assert_eq!(calc("dateadd(\"2026-01-31\", 1, \"months\")"), "2026-02-28");
+    assert_eq!(calc("dateadd(\"2024-02-29\", 1, \"year\")"), "2025-02-28");
+    assert_eq!(calc("dateadd(\"2026-12-21\", -2, \"weeks\")"), "2026-12-07");
+    assert_eq!(
+        calc("dateadd(\"2026-12-31 23:30\", 45, \"minutes\")"),
+        "2027-01-01 00:15"
+    );
+    assert_eq!(calc("dateadd(today(), 3, \"hours\")"), "2026-12-21 03:00");
+    assert_eq!(calc("datediff(\"2026-12-21\", \"2027-01-04\")"), "14");
+    assert_eq!(calc("datediff(\"2026-12-21\", \"2026-12-01\")"), "-20");
+    assert_eq!(
+        calc("datediff(\"2026-01-31\", \"2026-02-28\", \"months\")"),
+        "0"
+    );
+    assert_eq!(
+        calc("datediff(\"2026-01-15\", \"2026-03-15\", \"months\")"),
+        "2"
+    );
+    assert_eq!(
+        calc("datediff(\"2000-06-01\", \"2026-05-31\", \"years\")"),
+        "25"
+    );
+    assert_eq!(
+        calc("datediff(\"2026-12-21 08:00\", \"2026-12-21 10:30\", \"hours\")"),
+        "2"
+    );
+    assert_eq!(
+        calc("dateformat(\"2026-12-21\", \"%A %e %B\")"),
+        "Monday 21 December"
+    );
+    assert_eq!(calc("dateformat(now(), \"%H.%M\")"), "09.05");
+    assert!(calc_err("dateadd(\"soon\", 1)").contains("not a date"));
+    assert!(calc_err("dateadd(today(), 1, \"fortnights\")").contains("unknown unit"));
+    assert!(calc_err("dateadd(today(), 1.5)").contains("not a whole number"));
+    assert!(calc_err("dateformat(today(), \"%Q\")").contains("%Q"));
+}
+
+#[test]
+fn regex_functions() {
+    assert_eq!(calc(r#"testregex("A-123", "^A-\d+$")"#), "yes");
+    assert_eq!(calc(r#"testregex("a-1", "^A-", "i")"#), "yes");
+    assert_eq!(
+        calc(r#"extractregex("anna@example.com", "@(.+)")"#),
+        "example.com"
+    );
+    assert_eq!(calc(r#"extractregex("order 42 and 7", "\d+")"#), "42");
+    assert_eq!(calc(r#"extractregex("none", "\d+")"#), "");
+    assert_eq!(calc(r#"replaceregex("1 2 3", "\s", "")"#), "12 3");
+    assert_eq!(calc(r#"replaceregex("1 2 3", "\s", "", "g")"#), "123");
+    assert_eq!(
+        calc(r#"replaceregex("Lee, Anna", "(\w+), (\w+)", "$2 $1")"#),
+        "Anna Lee"
+    );
+    assert!(calc_err(r#"testregex("x", "(")"#).starts_with("invalid pattern"));
+}
+
+#[test]
+fn formulas_read_fields() {
+    let src = "{{name}}{{tone:select options=\"Formal|Casual\" default=\"Casual\"}}\
+               {{people:multi options=\"A|B|C\"}}{{when:date}}{{urgent:toggle}}";
+    let e = |f: &str, pairs: &[(&str, Value)]| eval(f, src, pairs).unwrap();
+    assert_eq!(e("upper(name)", &[("name", text("bo"))]), "BO");
+    assert_eq!(e("name", &[]), "");
+    assert_eq!(e("tone", &[]), "Casual");
+    assert_eq!(e("tone", &[("tone", Value::Choice(0))]), "Formal");
+    assert_eq!(
+        e("count(people)", &[("people", Value::Choices(vec![0, 2]))]),
+        "2"
+    );
+    assert_eq!(
+        e(
+            "join(people, \"+\")",
+            &[("people", Value::Choices(vec![2, 0]))]
+        ),
+        "C+A"
+    );
+    assert_eq!(e("contains(people, \"B\")", &[]), "no");
+    assert_eq!(e("when", &[]), "2026-12-21");
+    let date = Value::Date(Date::new(2027, 1, 4).unwrap());
+    assert_eq!(e("datediff(today(), when)", &[("when", date)]), "14");
+    assert_eq!(e("urgent", &[]), "no");
+    assert_eq!(e("urgent", &[("urgent", Value::Toggle(true))]), "yes");
+}
+
+// --- formula and block tags ------------------------------------------------------------------
+
+#[test]
+fn formula_tags() {
+    let src = "Hi {{name}} ({{= len(name)}} letters, {{= upper(name) }})";
+    assert_eq!(
+        render(src, &[("name", text("bo"))]),
+        "Hi bo (2 letters, BO)"
+    );
+    // A `}}` inside quotes doesn't end the tag.
+    assert_eq!(render("{{= \"a}}b\" & '}}'}}", &[]), "a}}b}}");
+}
+
+#[test]
+fn formula_tag_errors() {
+    let e = err("x {{= 1 + }} y");
+    assert!(matches!(e.kind, ParseErrorKind::Formula(_)));
+    assert_eq!(e.span, 9..9);
+    let e = err("{{= upper(nmae)}}{{name}}");
+    assert_eq!(e.kind, ParseErrorKind::UnknownField("nmae".into()));
+    assert_eq!(e.span, 10..14);
+    assert_eq!(kind("{{= \"open}}"), ParseErrorKind::UnterminatedString);
+    assert_eq!(kind("{{= 1 + 1"), ParseErrorKind::UnclosedTag);
+    assert!(matches!(kind("{{=}}"), ParseErrorKind::Formula(_)));
+}
+
+#[test]
+fn failed_formulas_render_nothing_and_report() {
+    let r = render_with("a{{= 1 / 0}}b", &Values::new());
+    assert_eq!(r.text, "ab");
+    assert_eq!(r.errors, vec!["1 / 0: division by zero".to_owned()]);
+    let r = render_with("{{#if 1 / 0}}x{{#else}}y{{/if}}", &Values::new());
+    assert_eq!(r.text, "y");
+    assert_eq!(r.errors.len(), 1);
+}
+
+#[test]
+fn if_elif_else() {
+    let src = "{{tone:select options=\"Formal|Casual|Pirate\"}}\
+               : {{#if tone = \"Formal\"}}Dear{{#elif tone = \"Casual\"}}Hi{{#else}}Ahoy{{/if}} {{name}}";
+    let r = |i| render(src, &[("tone", Value::Choice(i)), ("name", text("Bo"))]);
+    assert_eq!(r(0), "Formal: Dear Bo");
+    assert_eq!(r(1), "Casual: Hi Bo");
+    assert_eq!(r(2), "Pirate: Ahoy Bo");
+    assert_eq!(render("{{x}}{{#if x}}[{{x}}]{{/if}}", &[]), "");
+    assert_eq!(
+        render("{{x}}{{#if x}}[{{x}}]{{/if}}", &[("x", text("a"))]),
+        "a[a]"
+    );
+}
+
+#[test]
+fn nested_blocks() {
+    let src = "{{a:toggle}}{{b:toggle}}{{#if a}}A{{#if b}}B{{#else}}-{{/if}}{{/if}}.";
+    let r = |a, b| render(src, &[("a", Value::Toggle(a)), ("b", Value::Toggle(b))]);
+    assert_eq!(r(false, true), ".");
+    assert_eq!(r(true, false), "A-.");
+    assert_eq!(r(true, true), "AB.");
+}
+
+#[test]
+fn standalone_block_lines_disappear() {
+    let src = "Hi\n{{urgent:toggle label=\"Urgent\"}}\n  {{#if urgent}}  \nUrgent!\n{{#else}}\r\nNo rush.\n{{/if}}\nBye";
+    assert_eq!(
+        render(src, &[("urgent", Value::Toggle(true))]),
+        "Hi\nUrgent!\nBye"
+    );
+    assert_eq!(render(src, &[]), "Hi\nNo rush.\nBye");
+    // Inline blocks keep their surroundings.
+    let src = "a {{#if yes}}b{{/if}} c";
+    assert_eq!(render(src, &[]), "a b c");
+    // A block at the end without a line break.
+    assert_eq!(render("x\n{{#if no}}\ny\n{{/if}}", &[]), "x\n");
+}
+
+#[test]
+fn toggles() {
+    let t = parse("{{p:toggle label=\"Add P.S.\" default=yes}}").unwrap();
+    assert_eq!(t.fields()[0].kind, FieldKind::Toggle { default: true });
+    assert_eq!(t.fields()[0].label(), "Add P.S.");
+    assert_eq!(render("[{{p:toggle default=on}}{{p}}]", &[]), "[]");
+    assert_eq!(
+        kind("{{p:toggle default=maybe}}"),
+        ParseErrorKind::Expected("yes or no")
+    );
+}
+
+#[test]
+fn block_errors() {
+    assert_eq!(err("a {{#if yes}}b").kind, ParseErrorKind::UnclosedBlock);
+    assert_eq!(err("a {{#if yes}}b").span, 2..13);
+    assert!(matches!(kind("{{/if}}"), ParseErrorKind::MisplacedBlock(_)));
+    assert!(matches!(
+        kind("{{#else}}"),
+        ParseErrorKind::MisplacedBlock(_)
+    ));
+    assert!(matches!(
+        kind("{{#if yes}}{{#else}}{{#elif no}}{{/if}}"),
+        ParseErrorKind::MisplacedBlock(_)
+    ));
+    assert!(matches!(
+        kind("{{#if yes}}{{#else}}{{#else}}{{/if}}"),
+        ParseErrorKind::MisplacedBlock(_)
+    ));
+    assert_eq!(
+        kind("{{#unless x}}"),
+        ParseErrorKind::UnknownBlock("#unless".into())
+    );
+    assert_eq!(
+        kind("{{/each}}"),
+        ParseErrorKind::UnknownBlock("/each".into())
+    );
+    assert!(matches!(kind("{{#if}}{{/if}}"), ParseErrorKind::Formula(_)));
+    assert!(matches!(kind("{{#else x}}"), ParseErrorKind::Expected(_)));
+    assert_eq!(
+        kind("{{#if y}}{{/if}}"),
+        ParseErrorKind::UnknownField("y".into())
+    );
+}
+
+#[test]
+fn visible_fields_follow_conditions() {
+    let src = "{{kind:select options=\"Bug|Idea\"}}\
+               {{#if kind = \"Bug\"}}{{steps:multiline}}{{#else}}{{pitch}}{{/if}}\
+               {{#if no}}{{hidden}}{{/if}}{{= len(hidden2)}}{{#if no}}{{hidden2}}{{/if}}";
+    let t = parse(src).unwrap();
+    let names: Vec<&str> = t.fields().iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["kind", "steps", "pitch", "hidden", "hidden2"]);
+    let vis = |i| t.visible_fields(&vals(&[("kind", Value::Choice(i))]), &ctx());
+    assert_eq!(vis(0), [true, true, false, false, true]);
+    assert_eq!(vis(1), [true, false, true, false, true]);
+}
+
+#[test]
+fn fields_defined_after_use_in_formula() {
+    assert_eq!(render("{{= upper(n)}} {{n}}", &[("n", text("x"))]), "X x");
+}
+
+#[test]
+fn block_and_formula_tags_are_listed() {
+    let src = "{{t:toggle}}{{#if t}}a{{#elif not t}}b{{#else}}c{{/if}}{{= 1+1 }}";
+    let kinds: Vec<TagKind> = tags(src).into_iter().map(|t| t.kind).collect();
+    assert_eq!(kinds[1], TagKind::If("t".into()));
+    assert_eq!(kinds[2], TagKind::ElseIf("not t".into()));
+    assert_eq!(kinds[3], TagKind::Else);
+    assert_eq!(kinds[4], TagKind::EndIf);
+    assert_eq!(kinds[5], TagKind::Formula("1+1".into()));
+    // Lenient: a stray block tag is still a tag, a broken formula isn't.
+    assert_eq!(tags("{{/if}}{{= (}}").len(), 1);
+}
+
+#[test]
+fn writes_new_tags() {
+    round_trip("{{t:toggle label=\"Add P.S.\" default=\"yes\"}}");
+    round_trip("{{tone:select options=\"A|B\" insert=\"no\"}}");
+    let t = parse("{{t:toggle default=yes}}").unwrap();
+    assert_eq!(t.fields()[0].to_tag(), "{{t:toggle default=\"yes\"}}");
+    for kind in [
+        TagKind::Formula("1 + 1".into()),
+        TagKind::If("a".into()),
+        TagKind::ElseIf("b".into()),
+        TagKind::Else,
+        TagKind::EndIf,
+    ] {
+        let src = kind.to_tag();
+        let found = tags(&src);
+        assert_eq!(found.len(), 1, "{src}");
+        assert_eq!(found[0].kind, kind);
+    }
+}
+
+// --- condition builder -----------------------------------------------------------------------
+
+#[test]
+fn conditions_round_trip() {
+    use expr::{Condition, Rule, RuleOp};
+    let rule = |field: &str, op, value: &str| Rule {
+        field: field.into(),
+        op,
+        value: value.into(),
+    };
+    let condition = Condition {
+        any: false,
+        rules: vec![
+            rule("tone", RuleOp::Is, "Formal \"x\""),
+            rule("tone", RuleOp::IsNot, "a\\b"),
+            rule("notes", RuleOp::Contains, "line\nbreak"),
+            rule("notes", RuleOp::NotContains, "x"),
+            rule("name", RuleOp::IsEmpty, ""),
+            rule("name", RuleOp::IsFilled, ""),
+            rule("urgent", RuleOp::IsOn, ""),
+            rule("urgent", RuleOp::IsOff, ""),
+        ],
+    };
+    let src = condition.to_source();
+    assert_eq!(Condition::from_source(&src), Some(condition.clone()));
+    let any = Condition {
+        any: true,
+        ..condition
+    };
+    assert_eq!(Condition::from_source(&any.to_source()), Some(any));
+    assert_eq!(Condition::from_source("n = 5").unwrap().rules[0].value, "5");
+    assert_eq!(Condition::from_source("a and b or c"), None);
+    assert_eq!(Condition::from_source("len(a) > 2"), None);
+    assert_eq!(Condition::from_source("a = b"), None);
+    assert_eq!(Condition::from_source("("), None);
+}
+
+#[test]
+fn fields_with_insert_no_are_asked_but_not_inserted() {
+    let src = "{{tone:select options=\"Formal|Casual\" insert=no}}\n{{#if tone = \"Formal\"}}Dear{{#else}}Hi{{/if}} ({{tone}})";
+    let t = parse(src).unwrap();
+    assert!(!t.fields()[0].insert);
+    assert_eq!(render(src, &[("tone", Value::Choice(1))]), "Hi (Casual)");
+    assert!(parse("{{a}}").unwrap().fields()[0].insert);
+    assert_eq!(
+        kind("{{a insert=maybe}}"),
+        ParseErrorKind::Expected("yes or no")
+    );
+    assert_eq!(
+        kind("{{a}}{{a insert=no}}"),
+        ParseErrorKind::ConflictingDefinition("a".into())
+    );
+}
+
+#[test]
+fn string_escapes_keep_unknown_backslashes() {
+    assert_eq!(calc(r#""a\"b\\c\d\'""#), r#"a"b\c\d'"#);
+}
+
+#[test]
+fn clipboard_in_formulas() {
+    assert_eq!(calc("upper(clipboard())"), "CLIP");
+    let mut ctx = ctx();
+    ctx.clipboard = None;
+    let r = parse("[{{= clipboard()}}]")
+        .unwrap()
+        .render(&Values::new(), &ctx);
+    assert_eq!(r.text, "[]");
 }

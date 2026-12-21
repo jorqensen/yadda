@@ -3,6 +3,7 @@ use std::ops::Range;
 
 use crate::date::DateFormat;
 use crate::error::{ParseError, ParseErrorKind as Kind};
+use crate::expr::Expr;
 use crate::template::{Field, FieldKind, Segment, Tag, TagKind, Template};
 
 const DEFAULT_SEPARATOR: &str = ", ";
@@ -12,6 +13,19 @@ pub fn parse(src: &str) -> Result<Template, ParseError> {
     let mut parser = Parser::new(src, None);
     parser.run()?;
     parser.flush_text();
+    if let Some(open) = parser.blocks.first() {
+        return Err(ParseError::new(Kind::UnclosedBlock, open.span.clone()));
+    }
+    if let Some((name, span)) = parser
+        .reads
+        .iter()
+        .find(|(name, _)| !parser.by_name.contains_key(name))
+    {
+        return Err(ParseError::new(
+            Kind::UnknownField(name.clone()),
+            span.clone(),
+        ));
+    }
     Ok(Template {
         segments: parser.segments,
         fields: parser.fields,
@@ -37,6 +51,20 @@ struct Parser<'a> {
     has_cursor: bool,
     /// `Some` in lenient mode: tags are collected and bad ones skipped.
     tags: Option<Vec<Tag>>,
+    /// `{{#if}}` blocks not yet closed, innermost last.
+    blocks: Vec<OpenIf>,
+    /// Field names formulas read, with their spans, checked once every field is known.
+    reads: Vec<(String, Range<usize>)>,
+}
+
+/// An `{{#if}}` being parsed. `segments` collects the current branch meanwhile.
+struct OpenIf {
+    /// What came before the `{{#if}}`.
+    outer: Vec<Segment>,
+    branches: Vec<(Expr, Vec<Segment>)>,
+    /// The current branch's condition; `None` inside `{{#else}}`.
+    condition: Option<Expr>,
+    span: Range<usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -49,6 +77,8 @@ impl<'a> Parser<'a> {
             text: String::new(),
             has_cursor: false,
             tags,
+            blocks: Vec::new(),
+            reads: Vec::new(),
         }
     }
 
@@ -72,6 +102,17 @@ impl<'a> Parser<'a> {
                 match scan_tag(src, open) {
                     Ok(tag) => {
                         pos = tag.span.end;
+                        // A tag that inserts nothing, alone on its line, takes the line with
+                        // it, so blocks don't leave blank lines behind.
+                        if self.is_silent(&tag)
+                            && let Some(end) = standalone(src, open, pos)
+                        {
+                            let lead = &src[src[..open].rfind('\n').map_or(0, |i| i + 1)..open];
+                            if self.text.ends_with(lead) {
+                                self.text.truncate(self.text.len() - lead.len());
+                            }
+                            pos = end;
+                        }
                         match self.add_tag(tag) {
                             Err(_) if lenient => {}
                             result => result?,
@@ -83,6 +124,94 @@ impl<'a> Parser<'a> {
             }
         }
         self.text.push_str(&src[pos..]);
+        Ok(())
+    }
+
+    /// Block tags, toggles and fields defined with `insert=no` insert nothing.
+    fn is_silent(&self, tag: &RawTag) -> bool {
+        match &tag.head {
+            Head::If(_) | Head::Elif(_) | Head::Else | Head::End => true,
+            Head::Field { name, ty } => match self.by_name.get(name) {
+                Some(&i) => matches!(
+                    self.fields.get(i).map(|f| &f.kind),
+                    Some(FieldKind::Toggle { .. })
+                ),
+                None => {
+                    ty.as_ref().is_some_and(|(ty, _)| ty == "toggle")
+                        || tag
+                            .attrs
+                            .iter()
+                            .any(|a| a.key == "insert" && yes_no(&a.value) == Some(false))
+                }
+            },
+            Head::Builtin { .. } | Head::Formula(_) => false,
+        }
+    }
+
+    fn note_reads(&mut self, formula: &Formula) {
+        for (name, span) in formula.expr.variables() {
+            let span = formula.offset + span.start..formula.offset + span.end;
+            self.reads.push((name.to_owned(), span));
+        }
+    }
+
+    fn block(&mut self, tag: &RawTag) -> Result<(), ParseError> {
+        let misplaced = |what| {
+            Err(ParseError::new(
+                Kind::MisplacedBlock(what),
+                tag.span.clone(),
+            ))
+        };
+        let kind = match &tag.head {
+            Head::If(f) => TagKind::If(f.expr.source().to_owned()),
+            Head::Elif(f) => TagKind::ElseIf(f.expr.source().to_owned()),
+            Head::Else => TagKind::Else,
+            _ => TagKind::EndIf,
+        };
+        self.record(tag, kind);
+        if let Head::If(f) | Head::Elif(f) = &tag.head {
+            self.note_reads(f);
+        }
+        self.flush_text();
+        let body = std::mem::take(&mut self.segments);
+        match &tag.head {
+            Head::If(f) => self.blocks.push(OpenIf {
+                outer: body,
+                branches: Vec::new(),
+                condition: Some(f.expr.clone()),
+                span: tag.span.clone(),
+            }),
+            Head::Elif(_) | Head::Else => {
+                let Some(open) = self.blocks.last_mut() else {
+                    return misplaced("{{#elif}} and {{#else}} belong inside {{#if}}…{{/if}}");
+                };
+                let Some(condition) = open.condition.take() else {
+                    return misplaced("nothing can follow {{#else}} before {{/if}}");
+                };
+                open.branches.push((condition, body));
+                if let Head::Elif(f) = &tag.head {
+                    open.condition = Some(f.expr.clone());
+                }
+            }
+            _ => {
+                let Some(mut open) = self.blocks.pop() else {
+                    self.segments = body;
+                    return misplaced("this {{/if}} has no {{#if}}");
+                };
+                let otherwise = match open.condition.take() {
+                    Some(condition) => {
+                        open.branches.push((condition, body));
+                        Vec::new()
+                    }
+                    None => body,
+                };
+                self.segments = open.outer;
+                self.segments.push(Segment::If {
+                    branches: open.branches,
+                    otherwise,
+                });
+            }
+        }
         Ok(())
     }
 
@@ -100,6 +229,12 @@ impl<'a> Parser<'a> {
 
     fn add_tag(&mut self, tag: RawTag) -> Result<(), ParseError> {
         match &tag.head {
+            Head::Formula(f) => {
+                self.note_reads(f);
+                self.record(&tag, TagKind::Formula(f.expr.source().to_owned()));
+                self.push(Segment::Formula(f.expr.clone()));
+            }
+            Head::If(_) | Head::Elif(_) | Head::Else | Head::End => self.block(&tag)?,
             Head::Builtin { name, span } => {
                 let kind = match name.as_str() {
                     "date" => {
@@ -144,16 +279,18 @@ impl<'a> Parser<'a> {
                     None => {
                         let field = new_field(&tag, name, ty.as_ref())?;
                         let index = self.fields.len();
+                        let silent = !field.insert;
                         self.fields.push(field);
                         self.by_name.insert(name.clone(), index);
                         Segment::Field {
                             index,
                             format: None,
+                            silent,
                         }
                     }
                 };
                 if self.tags.is_some()
-                    && let Segment::Field { index, format } = &segment
+                    && let Segment::Field { index, format, .. } = &segment
                     && let Some(field) = self.fields.get(*index)
                 {
                     let kind = TagKind::Field {
@@ -201,6 +338,7 @@ impl<'a> Parser<'a> {
         Ok(Segment::Field {
             index,
             format: attrs.format()?,
+            silent: false,
         })
     }
 }
@@ -213,7 +351,7 @@ fn new_field(
     let ty_name = ty.map_or("text", |(t, _)| t.as_str());
     let (kind, attrs) = match ty_name {
         "text" | "multiline" => {
-            let attrs = Attrs::check(tag, &["label", "default"])?;
+            let attrs = Attrs::check(tag, &["label", "default", "insert"])?;
             let default = attrs.string("default");
             let kind = if ty_name == "text" {
                 FieldKind::Text { default }
@@ -223,12 +361,17 @@ fn new_field(
             (kind, attrs)
         }
         "date" => {
-            let attrs = Attrs::check(tag, &["label", "format"])?;
+            let attrs = Attrs::check(tag, &["label", "format", "insert"])?;
             let format = attrs.format()?.unwrap_or_else(DateFormat::default_date);
             (FieldKind::Date { format }, attrs)
         }
+        "toggle" => {
+            let attrs = Attrs::check(tag, &["label", "default"])?;
+            let default = attrs.flag("default", false)?;
+            (FieldKind::Toggle { default }, attrs)
+        }
         "select" => {
-            let attrs = Attrs::check(tag, &["label", "options", "default"])?;
+            let attrs = Attrs::check(tag, &["label", "options", "default", "insert"])?;
             let options = attrs.options()?;
             let default = match attrs.get("default") {
                 Some(a) => Some(option_index(&options, a.value.trim(), a)?),
@@ -237,7 +380,7 @@ fn new_field(
             (FieldKind::Select { options, default }, attrs)
         }
         "multi" => {
-            let attrs = Attrs::check(tag, &["label", "options", "default", "separator"])?;
+            let attrs = Attrs::check(tag, &["label", "options", "default", "separator", "insert"])?;
             let options = attrs.options()?;
             let mut default = Vec::new();
             if let Some(a) = attrs.get("default") {
@@ -266,8 +409,18 @@ fn new_field(
     Ok(Field {
         name: name.to_owned(),
         label: attrs.string("label"),
+        insert: attrs.flag("insert", true)?,
         kind,
     })
+}
+
+/// `yes` or `no`, also as `true`/`false` or `on`/`off`, ignoring case.
+fn yes_no(value: &str) -> Option<bool> {
+    match value.trim().to_lowercase().as_str() {
+        "yes" | "true" | "on" => Some(true),
+        "no" | "false" | "off" => Some(false),
+        _ => None,
+    }
 }
 
 fn option_index(options: &[String], value: &str, attr: &RawAttr) -> Result<usize, ParseError> {
@@ -343,6 +496,14 @@ impl<'t> Attrs<'t> {
         self.get(key).map(|a| a.value.clone())
     }
 
+    fn flag(&self, key: &str, absent: bool) -> Result<bool, ParseError> {
+        match self.get(key) {
+            None => Ok(absent),
+            Some(a) => yes_no(&a.value)
+                .ok_or_else(|| ParseError::new(Kind::Expected("yes or no"), a.value_span.clone())),
+        }
+    }
+
     fn format(&self) -> Result<Option<DateFormat>, ParseError> {
         let Some(attr) = self.get("format") else {
             return Ok(None);
@@ -393,6 +554,22 @@ enum Head {
         name: String,
         span: Range<usize>,
     },
+    /// `{{= formula}}`
+    Formula(Formula),
+    /// `{{#if formula}}`
+    If(Formula),
+    /// `{{#elif formula}}`
+    Elif(Formula),
+    /// `{{#else}}`
+    Else,
+    /// `{{/if}}`
+    End,
+}
+
+/// A formula in a tag. `offset` is where its source starts, for spans.
+struct Formula {
+    expr: Expr,
+    offset: usize,
 }
 
 struct RawAttr {
@@ -413,6 +590,46 @@ fn scan_tag(src: &str, open: usize) -> Result<RawTag, ParseError> {
     c.skip_ws();
     if c.at_close() {
         return Err(ParseError::new(Kind::EmptyTag, open..c.pos + 2));
+    }
+
+    // Formula and block tags have no attributes: everything up to `}}` is theirs.
+    let head = if c.eat('=') {
+        Some(Head::Formula(c.formula()?))
+    } else if c.eat('#') {
+        let (word, span) = c.word("#if, #elif or #else")?;
+        Some(match word.as_str() {
+            "if" => Head::If(c.formula()?),
+            "elif" => Head::Elif(c.formula()?),
+            "else" => {
+                c.close()?;
+                Head::Else
+            }
+            _ => {
+                return Err(ParseError::new(
+                    Kind::UnknownBlock(format!("#{word}")),
+                    span,
+                ));
+            }
+        })
+    } else if c.eat('/') {
+        let (word, span) = c.word("/if")?;
+        if word != "if" {
+            return Err(ParseError::new(
+                Kind::UnknownBlock(format!("/{word}")),
+                span,
+            ));
+        }
+        c.close()?;
+        Some(Head::End)
+    } else {
+        None
+    };
+    if let Some(head) = head {
+        return Ok(RawTag {
+            span: open..c.pos,
+            head,
+            attrs: Vec::new(),
+        });
     }
 
     let head = if c.eat('@') {
@@ -460,6 +677,21 @@ fn scan_tag(src: &str, open: usize) -> Result<RawTag, ParseError> {
     })
 }
 
+/// If the tag at `open..end` is alone on its line (only spaces or tabs around it), where the
+/// line ends, after its line break.
+fn standalone(src: &str, open: usize, end: usize) -> Option<usize> {
+    let line_start = src[..open].rfind('\n').map_or(0, |i| i + 1);
+    if !src[line_start..open].chars().all(|c| c == ' ' || c == '\t') {
+        return None;
+    }
+    let rest = &src[end..];
+    let line_len = rest.find('\n').map_or(rest.len(), |i| i + 1);
+    rest[..line_len]
+        .chars()
+        .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
+        .then_some(end + line_len)
+}
+
 struct Cursor<'a> {
     src: &'a str,
     pos: usize,
@@ -468,6 +700,61 @@ struct Cursor<'a> {
 }
 
 impl Cursor<'_> {
+    /// A formula up to the tag's `}}`, which is consumed. A `}}` inside quotes doesn't end it.
+    fn formula(&mut self) -> Result<Formula, ParseError> {
+        let start = self.pos;
+        let bytes = self.src.as_bytes();
+        let mut i = start;
+        let mut quote = None;
+        loop {
+            match bytes.get(i) {
+                None | Some(b'\n' | b'\r') => {
+                    return Err(match quote {
+                        Some(_) => ParseError::new(Kind::UnterminatedString, start..i),
+                        None => ParseError::new(Kind::UnclosedTag, self.open..self.open + 2),
+                    });
+                }
+                Some(b'\\')
+                    if quote.is_some() && !matches!(bytes.get(i + 1), Some(b'\n' | b'\r')) =>
+                {
+                    i += 2;
+                }
+                Some(&q @ (b'"' | b'\'')) => {
+                    if quote == Some(q) {
+                        quote = None;
+                    } else if quote.is_none() {
+                        quote = Some(q);
+                    }
+                    i += 1;
+                }
+                Some(b'}') if quote.is_none() && bytes.get(i + 1) == Some(&b'}') => break,
+                Some(_) => i += 1,
+            }
+        }
+        let expr = Expr::parse(&self.src[start..i]).map_err(|e| {
+            ParseError::new(
+                Kind::Formula(e.message),
+                start + e.span.start..start + e.span.end,
+            )
+        })?;
+        self.pos = i + 2;
+        Ok(Formula {
+            expr,
+            offset: start,
+        })
+    }
+
+    /// Optional spaces, then `}}`.
+    fn close(&mut self) -> Result<(), ParseError> {
+        self.skip_ws();
+        if !self.at_close() {
+            self.check_line_end()?;
+            return Err(self.expected("'}}'"));
+        }
+        self.pos += 2;
+        Ok(())
+    }
+
     fn peek(&self) -> Option<char> {
         self.src[self.pos..].chars().next()
     }

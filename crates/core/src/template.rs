@@ -3,6 +3,7 @@ use std::str::FromStr;
 
 use crate::date::{Date, DateFormat, DateTime};
 use crate::error::ParseError;
+use crate::expr::{Env, Expr, Val};
 
 /// A parsed snippet body.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,10 +19,20 @@ pub(crate) enum Segment {
     Field {
         index: usize,
         format: Option<DateFormat>,
+        /// Inserts nothing (a definition with `insert=no`).
+        silent: bool,
     },
     Date(DateFormat),
     Clipboard,
     Cursor,
+    /// `{{= …}}`
+    Formula(Expr),
+    /// `{{#if}}…{{#elif}}…{{#else}}…{{/if}}`: the first branch whose condition holds, else
+    /// `otherwise`.
+    If {
+        branches: Vec<(Expr, Vec<Segment>)>,
+        otherwise: Vec<Segment>,
+    },
 }
 
 /// A form field. Each name appears once, however often the template uses it.
@@ -29,6 +40,9 @@ pub(crate) enum Segment {
 pub struct Field {
     pub name: String,
     pub label: Option<String>,
+    /// Whether the defining tag inserts the answer. With `insert=no` the field is only asked
+    /// (for conditions and formulas); later bare uses still insert it.
+    pub insert: bool,
     pub kind: FieldKind,
 }
 
@@ -62,6 +76,10 @@ pub enum FieldKind {
         default: Vec<usize>,
         separator: String,
     },
+    /// A yes/no checkbox. It inserts nothing itself; conditions and formulas read it.
+    Toggle {
+        default: bool,
+    },
 }
 
 /// A tag found by [`crate::tags`]: where it sits in the source and what it is.
@@ -87,6 +105,16 @@ pub enum TagKind {
     Time(DateFormat),
     Clipboard,
     Cursor,
+    /// `{{= formula}}`, with the formula's trimmed source.
+    Formula(String),
+    /// `{{#if condition}}`
+    If(String),
+    /// `{{#elif condition}}`
+    ElseIf(String),
+    /// `{{#else}}`
+    Else,
+    /// `{{/if}}`
+    EndIf,
 }
 
 /// A value entered in the form.
@@ -99,6 +127,8 @@ pub enum Value {
     Choice(usize),
     /// Indexes into a multi's options, inserted in this order.
     Choices(Vec<usize>),
+    /// A toggle's state.
+    Toggle(bool),
 }
 
 /// Form values by field name.
@@ -117,6 +147,9 @@ pub struct Rendered {
     pub text: String,
     /// Byte offset into `text` where `{{@cursor}}` was, if present.
     pub cursor: Option<usize>,
+    /// Formulas that failed, as `formula: problem`. A failed formula inserts nothing and a
+    /// failed condition counts as false.
+    pub errors: Vec<String>,
 }
 
 impl Template {
@@ -133,23 +166,188 @@ impl Template {
     /// Never fails: a missing or unusable value falls back to the field's default, then to
     /// nothing. A missing date falls back to today.
     pub fn render(&self, values: &Values, ctx: &Context) -> Rendered {
-        let mut text = String::new();
-        let mut cursor = None;
-        for segment in &self.segments {
+        let mut walk = Walk::new(self, values, ctx);
+        walk.segments(&self.segments);
+        Rendered {
+            text: walk.text,
+            cursor: walk.cursor,
+            errors: walk.errors,
+        }
+    }
+
+    /// For each field (as in [`Self::fields`]), whether it matters with these values: it's
+    /// used outside every condition that's false, or a formula or condition that's
+    /// evaluated reads it. The form hides the others.
+    pub fn visible_fields(&self, values: &Values, ctx: &Context) -> Vec<bool> {
+        let mut walk = Walk::new(self, values, ctx);
+        walk.segments(&self.segments);
+        walk.visible
+    }
+
+    /// Evaluates a formula against this template's fields, for showing a live result while
+    /// it's edited. Errors are short messages.
+    pub fn evaluate(
+        &self,
+        formula: &str,
+        values: &Values,
+        ctx: &Context,
+    ) -> Result<String, String> {
+        let expr = Expr::parse(formula).map_err(|e| e.message)?;
+        let vars = self.vars(values, ctx);
+        let env = Env {
+            vars: &vars,
+            now: ctx.now,
+            clipboard: ctx.clipboard.as_deref().unwrap_or(""),
+        };
+        expr.eval(&env).map(|v| v.display())
+    }
+
+    /// Every field's value as formulas see it.
+    fn vars(&self, values: &Values, ctx: &Context) -> HashMap<String, Val> {
+        self.fields
+            .iter()
+            .map(|f| (f.name.clone(), field_val(f, values.get(&f.name), ctx)))
+            .collect()
+    }
+}
+
+/// One pass over the tree: renders text and notes which fields were reached.
+struct Walk<'a> {
+    fields: &'a [Field],
+    values: &'a Values,
+    ctx: &'a Context,
+    vars: HashMap<String, Val>,
+    text: String,
+    cursor: Option<usize>,
+    errors: Vec<String>,
+    visible: Vec<bool>,
+}
+
+impl<'a> Walk<'a> {
+    fn new(template: &'a Template, values: &'a Values, ctx: &'a Context) -> Self {
+        Self {
+            fields: &template.fields,
+            values,
+            ctx,
+            vars: template.vars(values, ctx),
+            text: String::new(),
+            cursor: None,
+            errors: Vec::new(),
+            visible: vec![false; template.fields.len()],
+        }
+    }
+
+    fn segments(&mut self, segments: &[Segment]) {
+        for segment in segments {
             match segment {
-                Segment::Text(s) => text.push_str(s),
-                Segment::Field { index, format } => {
+                Segment::Text(s) => self.text.push_str(s),
+                Segment::Field {
+                    index,
+                    format,
+                    silent,
+                } => {
                     if let Some(field) = self.fields.get(*index) {
-                        let value = values.get(&field.name);
-                        render_field(&mut text, field, value, format.as_ref(), ctx);
+                        if let Some(v) = self.visible.get_mut(*index) {
+                            *v = true;
+                        }
+                        if *silent {
+                            continue;
+                        }
+                        let value = self.values.get(&field.name);
+                        render_field(&mut self.text, field, value, format.as_ref(), self.ctx);
                     }
                 }
-                Segment::Date(format) => format.write(&mut text, ctx.now),
-                Segment::Clipboard => text.push_str(ctx.clipboard.as_deref().unwrap_or("")),
-                Segment::Cursor => cursor = Some(text.len()),
+                Segment::Date(format) => format.write(&mut self.text, self.ctx.now),
+                Segment::Clipboard => self
+                    .text
+                    .push_str(self.ctx.clipboard.as_deref().unwrap_or("")),
+                Segment::Cursor => self.cursor = Some(self.text.len()),
+                Segment::Formula(expr) => {
+                    if let Some(value) = self.eval(expr) {
+                        self.text.push_str(&value.display());
+                    }
+                }
+                Segment::If {
+                    branches,
+                    otherwise,
+                } => {
+                    let taken = branches
+                        .iter()
+                        .find(|(condition, _)| self.eval(condition).is_some_and(|v| v.truthy()));
+                    match taken {
+                        Some((_, body)) => self.segments(body),
+                        None => self.segments(otherwise),
+                    }
+                }
             }
         }
-        Rendered { text, cursor }
+    }
+
+    /// Evaluates a formula and marks the fields it reads as visible. Errors are collected.
+    fn eval(&mut self, expr: &Expr) -> Option<Val> {
+        for (name, _) in expr.variables() {
+            if let Some(i) = self.fields.iter().position(|f| f.name == name)
+                && let Some(v) = self.visible.get_mut(i)
+            {
+                *v = true;
+            }
+        }
+        let env = Env {
+            vars: &self.vars,
+            now: self.ctx.now,
+            clipboard: self.ctx.clipboard.as_deref().unwrap_or(""),
+        };
+        match expr.eval(&env) {
+            Ok(value) => Some(value),
+            Err(problem) => {
+                self.errors.push(format!("{}: {problem}", expr.source()));
+                None
+            }
+        }
+    }
+}
+
+/// A field's value as formulas see it.
+fn field_val(field: &Field, value: Option<&Value>, ctx: &Context) -> Val {
+    match (&field.kind, value) {
+        (FieldKind::Toggle { .. }, Some(Value::Toggle(on))) => Val::Bool(*on),
+        (FieldKind::Toggle { default }, _) => Val::Bool(*default),
+        (_, Some(Value::Text(s))) => Val::Text(s.clone()),
+        (FieldKind::Text { default } | FieldKind::Multiline { default }, _) => {
+            Val::Text(default.clone().unwrap_or_default())
+        }
+        (FieldKind::Date { .. }, Some(Value::Date(d))) => Val::Text(d.to_string()),
+        (FieldKind::Date { .. }, _) => Val::Text(ctx.now.date().to_string()),
+        (FieldKind::Select { options, default }, value) => {
+            let index = match value {
+                Some(Value::Choice(i)) => Some(*i),
+                _ => *default,
+            };
+            Val::Text(
+                index
+                    .and_then(|i| options.get(i))
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+        }
+        (
+            FieldKind::Multi {
+                options, default, ..
+            },
+            value,
+        ) => {
+            let indexes = match value {
+                Some(Value::Choices(v)) => v.as_slice(),
+                Some(Value::Choice(i)) => std::slice::from_ref(i),
+                _ => default.as_slice(),
+            };
+            Val::List(
+                indexes
+                    .iter()
+                    .filter_map(|&i| options.get(i).cloned().map(Val::Text))
+                    .collect(),
+            )
+        }
     }
 }
 
@@ -161,6 +359,7 @@ fn render_field(
     ctx: &Context,
 ) {
     match (&field.kind, value) {
+        (FieldKind::Toggle { .. }, _) => {}
         (_, Some(Value::Text(s))) => out.push_str(s),
         (FieldKind::Text { default } | FieldKind::Multiline { default }, _) => {
             out.push_str(default.as_deref().unwrap_or(""));

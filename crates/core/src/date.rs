@@ -47,7 +47,7 @@ impl Date {
     }
 
     /// Days since 1970-01-01 (Howard Hinnant's `days_from_civil`).
-    fn days_since_epoch(self) -> i64 {
+    pub(crate) fn days_since_epoch(self) -> i64 {
         let (m, d) = (i64::from(self.month), i64::from(self.day));
         let y = i64::from(self.year) - i64::from(m <= 2);
         let era = y.div_euclid(400);
@@ -59,7 +59,7 @@ impl Date {
     }
 
     /// The inverse of `days_since_epoch` (Howard Hinnant's `civil_from_days`).
-    fn from_days_since_epoch(days: i64) -> Option<Self> {
+    pub(crate) fn from_days_since_epoch(days: i64) -> Option<Self> {
         let z = days.checked_add(719_468)?;
         let era = z.div_euclid(146_097);
         let doe = z - era * 146_097;
@@ -75,6 +75,18 @@ impl Date {
     /// `days` later (or earlier, if negative). `None` past the supported range.
     pub fn add_days(self, days: i64) -> Option<Self> {
         Self::from_days_since_epoch(self.days_since_epoch().checked_add(days)?)
+    }
+
+    /// `months` later (or earlier). The day is kept where the month has it, otherwise it's
+    /// the month's last day (January 31st plus one month is February 28th or 29th).
+    pub(crate) fn add_months(self, months: i64) -> Option<Self> {
+        let index = i64::from(self.year)
+            .checked_mul(12)?
+            .checked_add(i64::from(self.month) - 1)?
+            .checked_add(months)?;
+        let year = i32::try_from(index.div_euclid(12)).ok()?;
+        let month = (index.rem_euclid(12) + 1) as u8;
+        Self::new(year, month, self.day.min(days_in_month(year, month)))
     }
 
     /// Parses `YYYY-MM-DD`, ignoring surrounding whitespace. Single-digit months and days

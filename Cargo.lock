@@ -4997,6 +4997,9 @@ dependencies = [
 [[package]]
 name = "snippets-core"
 version = "0.1.0"
+dependencies = [
+ "regex",
+]
 
 [[package]]
 name = "snippets-win"

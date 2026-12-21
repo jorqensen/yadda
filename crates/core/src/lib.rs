@@ -9,16 +9,21 @@
 //! {{when:date format="%d/%m/%Y"}}               date picker (default format %Y-%m-%d)
 //! {{tone:select options="Formal|Casual"}}       dropdown, optional default="Casual"
 //! {{tags:multi options="A|B|C" default="A|C"}}  multiple choice, optional separator=", "
+//! {{urgent:toggle label="Urgent?"}}             yes/no checkbox, optional default=yes;
+//!                                               inserts nothing itself
 //! {{@date format="%d/%m/%Y"}}                   current date (default %Y-%m-%d)
 //! {{@time}}                                     current time (default %H:%M)
 //! {{@clipboard}}                                clipboard text
 //! {{@cursor}}                                   caret position after inserting (at most one)
+//! {{= upper(name)}}                             a formula's result (see [`expr`])
+//! {{#if tone = "Formal"}}…{{#elif …}}…{{#else}}…{{/if}}
+//!                                               conditional text; blocks nest
 //! \{{                                           literal "{{"
 //! ```
 //!
 //! - A tag sits on one line. Whitespace inside it is allowed: `{{ name }}`.
 //! - Names start with a letter or `_`, then letters, digits, `_` or `-`. Unicode letters are
-//!   fine: `{{navn}}`.
+//!   fine: `{{navn}}`. Formulas can't read names containing `-`.
 //! - Attribute values are `"quoted"` (escapes `\"`, `\\`, `\n`) or bare up to whitespace or
 //!   `}`, e.g. `format=%H:%M`.
 //! - In `options` and multi `default`, `|` separates items, `\|` is a literal pipe, and items
@@ -28,11 +33,15 @@
 //!   followed by the field `x`.
 //! - A field used more than once is filled once. Later uses must be bare `{{name}}`,
 //!   except that a date field may add `format=`.
-//! - Unknown types, built-ins and attributes are errors.
+//! - Formulas may read any field of the snippet, wherever it's defined.
+//! - A tag that inserts nothing (`#if`, `#elif`, `#else`, `/if`, a toggle) alone on its
+//!   line removes that line, line break included.
+//! - Unknown types, built-ins, attributes, fields and functions are errors.
 //! - Date formats are strftime-style: `%Y %y %m %d %e %H %I %M %S %p %A %a %B %b %j %%`.
 
 mod date;
 mod error;
+pub mod expr;
 mod fuzzy;
 mod parse;
 mod template;
