@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = ["crates/app","crates/core", "crates/win"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
