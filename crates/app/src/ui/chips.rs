@@ -1,11 +1,13 @@
-//! Tags shown as chips: a field or built-in drawn as an icon and a plain-language name
-//! instead of its `{{…}}` source.
+//! Tags shown as chips: a field, built-in, formula or condition drawn as an icon and a
+//! plain-language name instead of its `{{…}}` source.
 
 use std::ops::Range;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{App, FontWeight, IntoElement, ParentElement, Pixels, SharedString, Styled, div, px};
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
-use snippets_core::{FieldKind, TagKind, tags};
+use snippets_core::expr::Condition;
+use snippets_core::{FieldKind, Tag, TagKind, tags};
 
 use super::icons::AppIcon;
 
@@ -17,23 +19,43 @@ pub enum ChipKind {
     Date,
     Select,
     Multi,
+    Toggle,
     Today,
     Time,
     Clipboard,
     Cursor,
+    Formula,
+    If,
+    ElseIf,
+    Else,
+    EndIf,
+}
+
+/// How a chip is tinted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    /// Asked in the form.
+    Field,
+    /// Filled in when inserting.
+    Automatic,
+    /// Conditions and formulas.
+    Logic,
 }
 
 impl ChipKind {
     /// Kinds the form asks the user to fill in.
-    pub const ASKED: [Self; 5] = [
+    pub const ASKED: [Self; 6] = [
         Self::Text,
         Self::Multiline,
         Self::Date,
         Self::Select,
         Self::Multi,
+        Self::Toggle,
     ];
     /// Kinds filled in automatically when inserting.
     pub const AUTOMATIC: [Self; 4] = [Self::Today, Self::Time, Self::Clipboard, Self::Cursor];
+    /// Logic that can be added on its own; `ElseIf`, `Else` and `EndIf` belong to an `If`.
+    pub const LOGIC: [Self; 2] = [Self::If, Self::Formula];
 
     pub fn of(tag: &TagKind) -> Self {
         match tag {
@@ -43,16 +65,37 @@ impl ChipKind {
                 FieldKind::Date { .. } => Self::Date,
                 FieldKind::Select { .. } => Self::Select,
                 FieldKind::Multi { .. } => Self::Multi,
+                FieldKind::Toggle { .. } => Self::Toggle,
             },
             TagKind::Date(_) => Self::Today,
             TagKind::Time(_) => Self::Time,
             TagKind::Clipboard => Self::Clipboard,
             TagKind::Cursor => Self::Cursor,
+            TagKind::Formula(_) => Self::Formula,
+            TagKind::If(_) => Self::If,
+            TagKind::ElseIf(_) => Self::ElseIf,
+            TagKind::Else => Self::Else,
+            TagKind::EndIf => Self::EndIf,
+        }
+    }
+
+    pub fn family(self) -> Family {
+        if Self::ASKED.contains(&self) {
+            Family::Field
+        } else if Self::AUTOMATIC.contains(&self) {
+            Family::Automatic
+        } else {
+            Family::Logic
         }
     }
 
     pub fn is_field(self) -> bool {
-        Self::ASKED.contains(&self)
+        self.family() == Family::Field
+    }
+
+    /// Part of an if-block.
+    pub fn is_block(self) -> bool {
+        matches!(self, Self::If | Self::ElseIf | Self::Else | Self::EndIf)
     }
 
     pub fn icon(self) -> AppIcon {
@@ -62,14 +105,19 @@ impl ChipKind {
             Self::Date => AppIcon::Calendar,
             Self::Select => AppIcon::ChevronDown,
             Self::Multi => AppIcon::ListChecks,
+            Self::Toggle => AppIcon::SquareCheck,
             Self::Today => AppIcon::Calendar,
             Self::Time => AppIcon::Clock,
             Self::Clipboard => AppIcon::Clipboard,
             Self::Cursor => AppIcon::TextCursorInput,
+            Self::Formula => AppIcon::Sigma,
+            Self::If => AppIcon::GitBranch,
+            Self::ElseIf | Self::Else => AppIcon::CornerDownRight,
+            Self::EndIf => AppIcon::CornerDownLeft,
         }
     }
 
-    /// The kind's name, for the field dialog.
+    /// The kind's name, for the editor.
     pub fn name(self) -> &'static str {
         match self {
             Self::Text => "Text",
@@ -77,10 +125,16 @@ impl ChipKind {
             Self::Date => "Date",
             Self::Select => "Dropdown",
             Self::Multi => "Multiple choice",
+            Self::Toggle => "Checkbox",
             Self::Today => "Today's date",
             Self::Time => "Current time",
             Self::Clipboard => "Clipboard",
             Self::Cursor => "Cursor position",
+            Self::Formula => "Formula",
+            Self::If => "Condition",
+            Self::ElseIf => "Otherwise if",
+            Self::Else => "Otherwise",
+            Self::EndIf => "End of condition",
         }
     }
 
@@ -92,10 +146,16 @@ impl ChipKind {
             Self::Date => "date",
             Self::Select => "select",
             Self::Multi => "multi",
+            Self::Toggle => "toggle",
             Self::Today => "today",
             Self::Time => "time",
             Self::Clipboard => "clipboard",
             Self::Cursor => "cursor",
+            Self::Formula => "formula",
+            Self::If => "if",
+            Self::ElseIf => "elif",
+            Self::Else => "else",
+            Self::EndIf => "endif",
         }
     }
 
@@ -103,45 +163,127 @@ impl ChipKind {
         Self::ASKED
             .into_iter()
             .chain(Self::AUTOMATIC)
+            .chain([
+                Self::Formula,
+                Self::If,
+                Self::ElseIf,
+                Self::Else,
+                Self::EndIf,
+            ])
             .find(|k| k.key() == key)
     }
 }
 
-/// What a chip says: the field's label, or the built-in's name.
-pub fn label(tag: &TagKind) -> String {
+/// The label of the field called `name`, from the snippet's tags.
+fn field_label(name: &str, all: &[Tag]) -> String {
+    all.iter()
+        .find_map(|t| match &t.kind {
+            TagKind::Field { field, .. } if field.name == name => Some(field.label().to_owned()),
+            _ => None,
+        })
+        .unwrap_or_else(|| name.to_owned())
+}
+
+/// A condition in words, e.g. `Tone is Formal and Urgent is on`. A formula the builder
+/// can't show is given as written.
+pub fn describe_condition(source: &str, all: &[Tag]) -> String {
+    let Some(condition) = Condition::from_source(source) else {
+        return source.to_owned();
+    };
+    let join = if condition.any { " or " } else { " and " };
+    condition
+        .rules
+        .iter()
+        .map(|rule| {
+            let field = field_label(&rule.field, all);
+            if rule.op.takes_value() {
+                format!("{field} {} {}", rule.op.label(), rule.value)
+            } else {
+                format!("{field} {}", rule.op.label())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(join)
+}
+
+fn shorten(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_owned();
+    }
+    let cut: String = s.chars().take(max - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// What a chip says: the field's label, the built-in's name, the condition in words.
+/// `all` is every tag of the snippet, for field labels.
+pub fn label(tag: &TagKind, all: &[Tag]) -> String {
     match tag {
         TagKind::Field { field, .. } => field.label().to_owned(),
         TagKind::Cursor => "Cursor".to_owned(),
+        TagKind::Formula(source) => format!("= {}", shorten(source, 32)),
+        TagKind::If(source) => format!("If {}", shorten(&describe_condition(source, all), 40)),
+        TagKind::ElseIf(source) => {
+            format!(
+                "Otherwise if {}",
+                shorten(&describe_condition(source, all), 32)
+            )
+        }
+        TagKind::Else => "Otherwise".to_owned(),
+        TagKind::EndIf => "End".to_owned(),
         other => ChipKind::of(other).name().to_owned(),
     }
 }
 
-/// An inline token ID for a tag: its kind and position, e.g. `date:2`.
-pub fn token_id(kind: ChipKind, index: usize) -> String {
-    format!("{}:{index}", kind.key())
+/// Whether a tag inserts nothing where it stands: a checkbox, a block marker, or a field
+/// defined with "insert the answer" off.
+pub fn is_silent(tag: &TagKind) -> bool {
+    match tag {
+        TagKind::Field {
+            field, first_use, ..
+        } => matches!(field.kind, FieldKind::Toggle { .. }) || (*first_use && !field.insert),
+        other => ChipKind::of(other).is_block(),
+    }
 }
 
-/// The kind encoded in a [`token_id`].
-pub fn kind_of_token(id: &str) -> Option<ChipKind> {
-    ChipKind::from_key(id.split(':').next()?)
+/// An inline token ID for a tag: its kind and position, e.g. `date:2`. A `~` after the kind
+/// marks a field that's asked but not inserted there.
+pub fn token_id(tag: &TagKind, index: usize) -> String {
+    let kind = ChipKind::of(tag);
+    let hidden = kind.is_field() && kind != ChipKind::Toggle && is_silent(tag);
+    format!("{}{}:{index}", kind.key(), if hidden { "~" } else { "" })
 }
 
-/// A chip: the kind's icon and `label`. `height` matches the surrounding line.
+/// The kind encoded in a [`token_id`], and whether it's marked as not inserted.
+pub fn kind_of_token(id: &str) -> Option<(ChipKind, bool)> {
+    let key = id.split(':').next()?;
+    let hidden = key.ends_with('~');
+    Some((ChipKind::from_key(key.trim_end_matches('~'))?, hidden))
+}
+
+/// A chip: the kind's icon and `label`. `height` matches the surrounding line. `hidden`
+/// draws a field that isn't inserted where it stands as an outline.
 pub fn chip(
     kind: ChipKind,
     label: SharedString,
     selected: bool,
+    hidden: bool,
     height: Pixels,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    // Fields (asked for) are tinted with the accent colour; automatic values are neutral.
-    // Selected (e.g. by Shift+arrows) shows as a stronger tint.
-    let (bg, fg) = match (kind.is_field(), selected) {
-        (true, false) => (theme.blue.opacity(0.12), theme.blue),
-        (true, true) => (theme.blue.opacity(0.3), theme.blue),
-        (false, false) => (theme.muted.opacity(0.8), theme.foreground.opacity(0.75)),
-        (false, true) => (
+    // Fields (asked for) are blue, logic magenta, automatic values neutral. Selected (e.g. by
+    // Shift+arrows) shows as a stronger tint.
+    let tint = match kind.family() {
+        Family::Field => Some(theme.blue),
+        Family::Logic if kind == ChipKind::Formula => Some(theme.cyan),
+        Family::Logic => Some(theme.magenta),
+        Family::Automatic => None,
+    };
+    let (bg, fg) = match (tint, selected) {
+        (Some(c), false) => (c.opacity(0.12), c),
+        (Some(c), true) => (c.opacity(0.3), c),
+        (None, false) => (theme.muted.opacity(0.8), theme.foreground.opacity(0.75)),
+        (None, true) => (
             theme.foreground.opacity(0.18),
             theme.foreground.opacity(0.9),
         ),
@@ -153,7 +295,13 @@ pub fn chip(
         .px(px(3.))
         .gap(px(3.))
         .rounded(px(4.))
-        .bg(bg)
+        .map(|d| {
+            if hidden {
+                d.border_1().border_dashed().border_color(fg.opacity(0.6))
+            } else {
+                d.bg(bg)
+            }
+        })
         .text_color(fg)
         .font_weight(FontWeight::MEDIUM)
         .child(Icon::new(kind.icon()).xsmall())
@@ -161,22 +309,32 @@ pub fn chip(
 }
 
 /// A line of `body` for a one-line summary, with each tag replaced by its chip label.
-/// Returns the text and the ranges of the labels, for highlighting.
+/// Tags that insert nothing are left out. Returns the text and the ranges of the labels,
+/// for highlighting.
 pub fn summary_line(body: &str) -> (String, Vec<Range<usize>>) {
-    let line = body.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let all = tags(body);
+    let line_start = body
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .map_or(0, |l| l.as_ptr() as usize - body.as_ptr() as usize);
+    let line = body[line_start..].lines().next().unwrap_or("");
+    let line_end = line_start + line.len();
     let mut text = String::new();
     let mut labels = Vec::new();
-    let mut pos = 0;
-    for tag in tags(line) {
-        text.push_str(&line[pos..tag.range.start]);
-        if tag.kind != TagKind::Cursor {
+    let mut pos = line_start;
+    for tag in all
+        .iter()
+        .filter(|t| t.range.start >= line_start && t.range.end <= line_end)
+    {
+        text.push_str(&body[pos..tag.range.start]);
+        if tag.kind != TagKind::Cursor && !is_silent(&tag.kind) {
             let start = text.len();
-            text.push_str(&label(&tag.kind));
+            text.push_str(&label(&tag.kind, &all));
             labels.push(start..text.len());
         }
         pos = tag.range.end;
     }
-    text.push_str(&line[pos..]);
+    text.push_str(&body[pos..line_end]);
     (text, labels)
 }
 
@@ -194,10 +352,45 @@ mod tests {
     }
 
     #[test]
+    fn summary_skips_silent_tags() {
+        let (text, _) = summary_line("{{u:toggle}}{{#if u}}Urgent: {{= upper(\"x\")}}{{/if}}");
+        assert_eq!(text, "Urgent: = upper(\"x\")");
+    }
+
+    #[test]
+    fn conditions_in_words() {
+        let all = tags("{{tone:select label=\"Tone\" options=\"A|B\"}}{{u:toggle}}");
+        assert_eq!(
+            describe_condition("tone = \"A\" and u", &all),
+            "Tone is A and u is on"
+        );
+        assert_eq!(describe_condition("len(x) > 2", &all), "len(x) > 2");
+    }
+
+    #[test]
     fn token_ids_round_trip() {
-        for kind in ChipKind::ASKED.into_iter().chain(ChipKind::AUTOMATIC) {
-            assert_eq!(kind_of_token(&token_id(kind, 3)), Some(kind));
-        }
+        let all = tags(
+            "{{a}}{{b insert=no}}{{b}}{{t:toggle}}{{#if t}}{{#elif t}}{{#else}}{{/if}}{{= 1}}",
+        );
+        let ids: Vec<_> = all
+            .iter()
+            .enumerate()
+            .map(|(i, t)| kind_of_token(&token_id(&t.kind, i)).unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                (ChipKind::Text, false),
+                (ChipKind::Text, true),
+                (ChipKind::Text, false),
+                (ChipKind::Toggle, false),
+                (ChipKind::If, false),
+                (ChipKind::ElseIf, false),
+                (ChipKind::Else, false),
+                (ChipKind::EndIf, false),
+                (ChipKind::Formula, false),
+            ]
+        );
         assert_eq!(kind_of_token("nope:1"), None);
     }
 }

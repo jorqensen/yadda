@@ -29,6 +29,58 @@ pub struct SnippetRecord {
     /// The folder it's in; `None` for the top level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<u64>,
+    /// The language `body` is written in, e.g. "English". Optional, even with translations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// The same snippet in other languages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub translations: Vec<Translation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Translation {
+    pub language: String,
+    pub body: String,
+}
+
+/// One language version of a snippet: the main body first, then each translation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    pub language: Option<String>,
+    pub body: String,
+}
+
+impl Version {
+    /// The name shown on a tab or badge.
+    pub fn label(&self) -> &str {
+        self.language.as_deref().unwrap_or("Default")
+    }
+}
+
+impl SnippetRecord {
+    /// Every language version, the main body first.
+    pub fn versions(&self) -> Vec<Version> {
+        std::iter::once(Version {
+            language: self.language.clone(),
+            body: self.body.clone(),
+        })
+        .chain(self.translations.iter().map(|t| Version {
+            language: Some(t.language.clone()),
+            body: t.body.clone(),
+        }))
+        .collect()
+    }
+
+    /// The version in `preferred` if there is one, else the main body's.
+    pub fn preferred_version(&self, preferred: Option<&str>) -> usize {
+        let Some(preferred) = preferred else {
+            return 0;
+        };
+        self.versions()
+            .iter()
+            .position(|v| v.language.as_deref() == Some(preferred))
+            .unwrap_or(0)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,9 +200,35 @@ impl Store {
             name,
             body,
             folder,
+            language: None,
+            translations: Vec::new(),
         });
         self.library_changed(cx);
         id
+    }
+
+    /// Replaces a snippet's language versions: the first is the main body.
+    pub fn set_versions(&mut self, id: u64, versions: Vec<Version>, cx: &mut Context<Self>) {
+        let mut versions = versions.into_iter();
+        let Some(main) = versions.next() else {
+            return;
+        };
+        let translations: Vec<Translation> = versions
+            .map(|v| Translation {
+                language: v.language.unwrap_or_default(),
+                body: v.body,
+            })
+            .collect();
+        if let Some(s) = self.snippets.iter_mut().find(|s| s.id == id)
+            && (s.body != main.body
+                || s.language != main.language
+                || s.translations != translations)
+        {
+            s.body = main.body;
+            s.language = main.language;
+            s.translations = translations;
+            self.library_changed(cx);
+        }
     }
 
     pub fn set_name(&mut self, id: u64, name: String, cx: &mut Context<Self>) {
@@ -158,15 +236,6 @@ impl Store {
             && s.name != name
         {
             s.name = name;
-            self.library_changed(cx);
-        }
-    }
-
-    pub fn set_body(&mut self, id: u64, body: String, cx: &mut Context<Self>) {
-        if let Some(s) = self.snippets.iter_mut().find(|s| s.id == id)
-            && s.body != body
-        {
-            s.body = body;
             self.library_changed(cx);
         }
     }
@@ -284,14 +353,28 @@ fn seed() -> (Vec<SnippetRecord>, FolderRecord) {
         name: EXAMPLES_FOLDER.to_owned(),
         collapsed: true,
     };
-    let snippets = crate::snippets::STARTER
+    let plain = crate::snippets::STARTER
         .iter()
+        .map(|&(name, body)| (name, None, body, &[][..]));
+    let translated = crate::snippets::TRANSLATED
+        .iter()
+        .map(|&(name, language, body, translations)| (name, Some(language), body, translations));
+    let snippets = plain
+        .chain(translated)
         .zip(1..)
-        .map(|(&(name, body), id)| SnippetRecord {
+        .map(|((name, language, body, translations), id)| SnippetRecord {
             id,
             name: name.to_owned(),
             body: body.to_owned(),
             folder: Some(folder.id),
+            language: language.map(str::to_owned),
+            translations: translations
+                .iter()
+                .map(|&(language, body)| Translation {
+                    language: language.to_owned(),
+                    body: body.to_owned(),
+                })
+                .collect(),
         })
         .collect();
     (snippets, folder)

@@ -1,6 +1,6 @@
+pub mod body_edit;
 pub mod chips;
 pub mod chrome;
-pub mod field_editor;
 pub mod form;
 pub mod icons;
 pub mod library;
@@ -9,6 +9,7 @@ pub mod palette;
 pub mod settings_view;
 
 pub mod spotlight;
+pub mod tag_editor;
 pub mod text_input;
 
 use std::cell::Cell;

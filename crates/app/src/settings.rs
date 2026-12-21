@@ -23,6 +23,9 @@ pub struct Settings {
     pub theme: ThemePref,
     pub insert_method: InsertMethod,
     pub start_with_windows: bool,
+    /// The language last picked for a snippet with translations; preferred from then on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_language: Option<String>,
 }
 
 impl Default for Settings {
@@ -32,6 +35,7 @@ impl Default for Settings {
             theme: ThemePref::System,
             insert_method: InsertMethod::Paste,
             start_with_windows: false,
+            preferred_language: None,
         }
     }
 }

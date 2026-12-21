@@ -14,9 +14,12 @@ use super::text_input::TextInput;
 use crate::engine::Command;
 use crate::settings::ThemePref;
 use crate::state::{self, AppState};
-use crate::store::Store;
+use crate::store::{Store, Version};
 
-actions!(spotlight, [Dismiss, Confirm, SelectPrev, SelectNext]);
+actions!(
+    spotlight,
+    [Dismiss, Confirm, SelectPrev, SelectNext, NextLanguage]
+);
 
 const CONTEXT: &str = "Spotlight";
 const MAX_RESULTS: usize = 6;
@@ -29,6 +32,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", SelectNext, Some(CONTEXT)),
         KeyBinding::new("ctrl-p", SelectPrev, Some(CONTEXT)),
         KeyBinding::new("ctrl-n", SelectNext, Some(CONTEXT)),
+        KeyBinding::new("tab", NextLanguage, Some(CONTEXT)),
     ]);
 }
 
@@ -36,6 +40,10 @@ pub struct Spotlight {
     popup: Rc<Popup>,
     store: Entity<Store>,
     snippets: Vec<Snippet>,
+    /// Each snippet's language versions, by the same index as `snippets`.
+    versions: Vec<Vec<Version>>,
+    /// The version to insert, by snippet index: the preferred language unless Tab changed it.
+    chosen: Vec<usize>,
     input: Entity<TextInput>,
     query: String,
     results: Vec<Match>,
@@ -76,6 +84,8 @@ impl Spotlight {
             popup,
             store,
             snippets: Vec::new(),
+            versions: Vec::new(),
+            chosen: Vec::new(),
             input,
             query: String::new(),
             results: Vec::new(),
@@ -87,17 +97,43 @@ impl Spotlight {
     }
 
     fn load_snippets(&mut self, cx: &App) {
-        self.snippets = self
-            .store
-            .read(cx)
-            .snippets()
+        let store = self.store.read(cx);
+        let preferred = store.settings().preferred_language.as_deref();
+        let records = store.snippets();
+        self.snippets = records
             .iter()
             .map(|s| Snippet {
                 name: s.name.clone(),
                 body: s.body.clone(),
             })
             .collect();
+        self.versions = records.iter().map(|s| s.versions()).collect();
+        self.chosen = records
+            .iter()
+            .map(|s| s.preferred_version(preferred))
+            .collect();
         self.refresh();
+    }
+
+    /// The selected snippet's index and the version chosen for it.
+    fn selected_version(&self) -> Option<(usize, &Version)> {
+        let index = self.results.get(self.selected)?.index;
+        let chosen = self.chosen.get(index).copied().unwrap_or(0);
+        Some((index, self.versions.get(index)?.get(chosen)?))
+    }
+
+    /// Tab: the selected snippet's next language.
+    fn next_language(&mut self, _: &NextLanguage, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.results.get(self.selected).map(|m| m.index) else {
+            return;
+        };
+        let count = self.versions.get(index).map_or(0, Vec::len);
+        if let Some(chosen) = self.chosen.get_mut(index)
+            && count > 1
+        {
+            *chosen = (*chosen + 1) % count;
+            cx.notify();
+        }
     }
 
     fn refresh(&mut self) {
@@ -111,7 +147,7 @@ impl Spotlight {
             // Every show starts fresh.
             self.input.update(cx, |input, cx| input.clear(cx));
             self.query.clear();
-            self.refresh();
+            self.load_snippets(cx);
             let focus = self.input.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
             cx.notify();
@@ -126,24 +162,35 @@ impl Spotlight {
     }
 
     fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(m) = self.results.get(self.selected) else {
+        let Some((index, version)) = self.selected_version() else {
             return;
         };
-        let Some(snippet) = self.snippets.get(m.index) else {
+        let Some(snippet) = self.snippets.get(index) else {
             return;
         };
+        let versions = self.versions.get(index).cloned().unwrap_or_default();
+        let active = self.chosen.get(index).copied().unwrap_or(0);
+        let body = version.body.clone();
+        // Picking a language makes it the preferred one from now on.
+        if versions.len() > 1 {
+            let language = version.language.clone();
+            self.store.update(cx, |s, cx| {
+                s.update_settings(|s| s.preferred_language = language, cx)
+            });
+        }
         let Some(target) = self.popup.target() else {
             self.popup.hide(false);
             log::warn!("no target window to insert into");
             return;
         };
         // A snippet that doesn't parse goes to the engine anyway, which logs why.
-        if let Ok(template) = parse(&snippet.body)
-            && template.needs_form()
+        if let Ok(template) = parse(&body)
+            && (template.needs_form() || versions.len() > 1)
         {
             let request = form::Request {
                 name: snippet.name.clone(),
-                body: snippet.body.clone(),
+                versions,
+                active,
                 template,
                 target,
                 caret: self.popup.caret(),
@@ -157,7 +204,7 @@ impl Spotlight {
         self.popup.hide(false);
         let command = Command::Insert {
             target,
-            body: snippet.body.clone(),
+            body,
             values: Values::new(),
             options: self.store.read(cx).settings().insert_options(),
         };
@@ -179,6 +226,11 @@ impl Spotlight {
     fn row(&self, i: usize, m: &Match, cx: &App) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let snippet = &self.snippets[m.index];
+        let versions = self.versions.get(m.index).map_or(&[][..], Vec::as_slice);
+        let chosen = self.chosen.get(m.index).copied().unwrap_or(0);
+        let body = versions
+            .get(chosen)
+            .map_or(snippet.body.as_str(), |v| v.body.as_str());
         let selected = i == self.selected;
         let highlight = HighlightStyle {
             color: Some(theme.blue),
@@ -188,14 +240,14 @@ impl Spotlight {
         let name = StyledText::new(SharedString::from(snippet.name.clone()))
             .with_highlights(m.highlights.iter().map(move |r| (r.clone(), highlight)));
         // Fields read as their labels, set apart, instead of `{{…}}`.
-        let (line, labels) = chips::summary_line(&snippet.body);
+        let (line, labels) = chips::summary_line(body);
         let label_style = HighlightStyle {
             font_weight: Some(FontWeight::MEDIUM),
             ..Default::default()
         };
         let first_line = StyledText::new(SharedString::from(line))
             .with_highlights(labels.into_iter().map(move |r| (r, label_style)));
-        let icon = if snippet.body.contains("{{") {
+        let icon = if body.contains("{{") {
             AppIcon::Braces
         } else {
             AppIcon::FileText
@@ -227,7 +279,36 @@ impl Spotlight {
                     .text_color(muted)
                     .child(first_line),
             )
+            .when(versions.len() > 1, |d| {
+                d.child(
+                    h_flex()
+                        .flex_none()
+                        .gap_0p5()
+                        .children(versions.iter().enumerate().map(|(j, v)| {
+                            let on = j == chosen;
+                            div()
+                                .px_1()
+                                .rounded_sm()
+                                .text_xs()
+                                .when(on, |d| {
+                                    d.bg(theme.blue.opacity(0.15)).text_color(theme.blue)
+                                })
+                                .when(!on, |d| d.text_color(muted))
+                                .child(short_language(v))
+                        })),
+                )
+            })
     }
+}
+
+/// A language's short form for a badge, e.g. `EN` for English.
+fn short_language(version: &Version) -> String {
+    version
+        .label()
+        .chars()
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
 }
 
 /// A key hint for the footer, e.g. `↵` `Insert`.
@@ -256,6 +337,7 @@ impl Render for Spotlight {
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::next_language))
             .size_full()
             .font_family(theme.font_family.clone())
             .bg(theme.popover)
@@ -322,6 +404,12 @@ impl Render for Spotlight {
                     .border_color(theme.border.opacity(0.6))
                     .text_xs()
                     .text_color(theme.muted_foreground)
+                    .when(
+                        self.selected_version().is_some_and(|(i, _)| {
+                            self.versions.get(i).is_some_and(|v| v.len() > 1)
+                        }),
+                        |d| d.child(hint("Tab", "Language", cx)),
+                    )
                     .child(hint("↵", "Insert", cx))
                     .child(hint("Esc", "Close", cx)),
             )

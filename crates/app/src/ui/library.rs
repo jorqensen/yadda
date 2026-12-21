@@ -14,18 +14,36 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use snippets_core::{Context as RenderContext, Tag, TagKind, Values, parse, tags};
+use snippets_core::{Context as RenderContext, Field, Tag, TagKind, Values, parse, tags};
 
+use super::body_edit::{self, removal};
 use super::chips::{self, ChipKind};
-use super::field_editor::FieldEditor;
 use super::icons::AppIcon;
 use super::settings_view::SettingsView;
+use super::tag_editor::{self, Built, TagEditor};
 use crate::state::AppState;
-use crate::store::{FolderRecord, SnippetRecord, Store};
+use crate::store::{FolderRecord, SnippetRecord, Store, Version};
 
 actions!(library, [CloseSnippet, SaveSnippet]);
 
 const CONTEXT: &str = "Library";
+/// Width of the editor's side panel.
+const PANEL_W: f32 = 320.;
+/// Offered first when adding a language; any other can be typed.
+const COMMON_LANGUAGES: &[&str] = &[
+    "English",
+    "Dansk",
+    "Deutsch",
+    "Svenska",
+    "Norsk",
+    "Suomi",
+    "Nederlands",
+    "Français",
+    "Español",
+    "Italiano",
+    "Português",
+    "Polski",
+];
 
 pub fn bind_keys(cx: &mut App) {
     // Esc that an input doesn't use (or with nothing focused) closes the open snippet.
@@ -52,7 +70,20 @@ pub struct Library {
     filter: Entity<InputState>,
     name: Entity<InputState>,
     body: Entity<TextareaState>,
+    /// The tag being added or edited in the side panel.
+    panel: Option<PanelEdit>,
+    /// The open snippet's language versions as edited; the one at `active` is in `body`.
+    versions: Vec<Version>,
+    active: usize,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A tag open in the side panel.
+struct PanelEdit {
+    editor: Entity<TagEditor>,
+    /// The edited tag's range and source when the panel opened, or `None` for a new tag.
+    /// The body can change meanwhile, so it's found again by its source when applied.
+    target: Option<(Range<usize>, String)>,
 }
 
 impl Library {
@@ -62,7 +93,7 @@ impl Library {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Untitled"));
         let body = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Write your snippet. Use Insert field to add something to fill in.")
+                .placeholder("Write your snippet. Add fields and conditions from the panel.")
         });
         let subscriptions = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
@@ -96,6 +127,9 @@ impl Library {
             filter,
             name,
             body,
+            panel: None,
+            versions: Vec::new(),
+            active: 0,
             _subscriptions: subscriptions,
         };
         // Closing the window with unsaved edits asks first.
@@ -124,9 +158,20 @@ impl Library {
     fn select(&mut self, id: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = id;
         let record = id.and_then(|id| self.store.read(cx).get(id).cloned());
+        self.versions = record.as_ref().map_or_else(
+            || {
+                vec![Version {
+                    language: None,
+                    body: String::new(),
+                }]
+            },
+            SnippetRecord::versions,
+        );
+        self.active = 0;
         let (name, body, folder) =
             record.map_or_else(Default::default, |r| (r.name, r.body, r.folder));
         self.draft_folder = folder;
+        self.panel = None;
         self.name.update(cx, |s, cx| s.set_value(name, window, cx));
         self.body.update(cx, |s, cx| s.set_value(body, window, cx));
         self.refresh_chips(cx);
@@ -138,12 +183,13 @@ impl Library {
         self.body.update(cx, |state, cx| {
             let text = state.value();
             let mut content = InputContent::new(text.clone());
-            for (i, tag) in tags(&text).into_iter().enumerate() {
+            let all = tags(&text);
+            for (i, tag) in all.iter().enumerate() {
                 let source = &text[tag.range.clone()];
-                let token = InlineToken::new(chips::token_id(ChipKind::of(&tag.kind), i), source)
-                    .with_label(chips::label(&tag.kind));
+                let token = InlineToken::new(chips::token_id(&tag.kind, i), source)
+                    .with_label(chips::label(&tag.kind, &all));
                 // A tag holding a tab can't be a token; it stays text.
-                if let Ok(with) = content.clone().with_token(tag.range, token) {
+                if let Ok(with) = content.clone().with_token(tag.range.clone(), token) {
                     content = with;
                 }
             }
@@ -171,22 +217,35 @@ impl Library {
         cx.notify();
     }
 
-    /// Opens the field dialog: for a new tag at the caret, or for the tag at `range`.
-    fn open_field_dialog(
+    /// Opens the side panel: for the tag at `range`, or for a new tag of `kind` that goes in
+    /// at the caret (a new condition wraps the selection).
+    fn edit_tag(
         &mut self,
         range: Option<Range<usize>>,
+        kind: ChipKind,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let body = self.body.read(cx).value().to_string();
         let all = tags(&body);
-        // A reused field is edited where it's defined: its first use.
-        let editing = range.clone().and_then(|range| {
-            let tag = all.iter().find(|t| t.range == range)?;
+        let clicked = range
+            .as_ref()
+            .and_then(|range| all.iter().position(|t| t.range == *range));
+        // A reused field is edited where it's defined (its first use); the parts of a
+        // condition at its `{{#if}}`, except an "otherwise if", which has its own condition.
+        let editing = clicked.and_then(|i| {
+            let tag = all.get(i)?;
             match &tag.kind {
-                TagKind::Field { field, first_use: false, .. } => all.iter().find(|t| {
+                TagKind::Field {
+                    field,
+                    first_use: false,
+                    ..
+                } => all.iter().find(|t| {
                     matches!(&t.kind, TagKind::Field { field: f, first_use: true, .. } if f.name == field.name)
                 }),
+                TagKind::Else | TagKind::EndIf => {
+                    body_edit::block_of(&all, i).and_then(|b| all.get(b.open))
+                }
                 _ => Some(tag),
             }
         });
@@ -194,96 +253,678 @@ impl Library {
             TagKind::Field { field, .. } => Some(field.name.clone()),
             _ => None,
         });
-        let taken: Vec<String> = all
+        let fields: Vec<Field> = all
             .iter()
             .filter_map(|t| match &t.kind {
-                TagKind::Field { field, .. } => Some(field.name.clone()),
+                TagKind::Field {
+                    field,
+                    first_use: true,
+                    ..
+                } => Some(field.clone()),
                 _ => None,
             })
-            .filter(|n| Some(n) != editing_name.as_ref())
             .collect();
-        let cursor_taken = all.iter().any(|t| t.kind == TagKind::Cursor);
-        let removal = range.as_ref().and_then(|r| removal(&body, &all, r));
-        let target = editing.map(|t| t.range.clone());
-        let editor = cx
-            .new(|cx| FieldEditor::new(editing.map(|t| &t.kind), taken, cursor_taken, window, cx));
-        let insert_at = self.body.read(cx).selected_range();
+        let snippet = tag_editor::Snippet {
+            taken: fields
+                .iter()
+                .map(|f| f.name.clone())
+                .filter(|n| Some(n) != editing_name.as_ref())
+                .collect(),
+            cursor_taken: all.iter().any(|t| t.kind == TagKind::Cursor),
+            fields,
+        };
+        let kind = editing.map_or(kind, |t| ChipKind::of(&t.kind));
+        let editor =
+            cx.new(|cx| TagEditor::new(kind, editing.map(|t| &t.kind), snippet, window, cx));
+        TagEditor::focus(&editor, window, cx);
+        self.panel = Some(PanelEdit {
+            editor,
+            target: editing.map(|t| (t.range.clone(), body[t.range.clone()].to_owned())),
+        });
+        cx.notify();
+    }
+
+    /// Where the panel's tag is now: the tag with its source nearest to where it was.
+    fn locate(&self, cx: &App) -> Option<(Range<usize>, Vec<Tag>, String)> {
+        let (range, source) = self.panel.as_ref()?.target.clone()?;
+        let body = self.body.read(cx).value().to_string();
+        let all = tags(&body);
+        let found = all
+            .iter()
+            .filter(|t| body.get(t.range.clone()) == Some(source.as_str()))
+            .min_by_key(|t| t.range.start.abs_diff(range.start))?
+            .range
+            .clone();
+        Some((found, all, body))
+    }
+
+    fn close_panel(&mut self, cx: &mut Context<Self>) {
+        self.panel = None;
+        cx.notify();
+    }
+
+    /// Puts the panel's tag into the body and closes the panel. Stays open if something is
+    /// missing or the tag can no longer be found.
+    fn apply_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &self.panel else {
+            return;
+        };
+        let editor = panel.editor.clone();
+        let editing = panel.target.is_some();
+        let Some(built) = editor.update(cx, |e, cx| e.build(cx)) else {
+            return;
+        };
+        let target = if editing {
+            match self.locate(cx) {
+                Some((range, _, _)) => Some(range),
+                None => {
+                    log::warn!("edited tag is gone from the body");
+                    self.close_panel(cx);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let selection = self.body.read(cx).selected_range();
+        match built {
+            Built::Tag(tag) => {
+                self.replace_body(target.unwrap_or(selection), tag, window, cx);
+            }
+            Built::NewBlock { open, with_else } => {
+                let body = self.body.read(cx).value().to_string();
+                let inner = body.get(selection.clone()).unwrap_or("").to_owned();
+                let otherwise = if with_else {
+                    TagKind::Else.to_tag()
+                } else {
+                    String::new()
+                };
+                let text = format!("{open}{inner}{otherwise}{}", TagKind::EndIf.to_tag());
+                let caret = selection.start + open.len() + inner.len();
+                self.replace_body(selection, text, window, cx);
+                // The caret goes inside the condition, ready to type what it shows.
+                self.body
+                    .update(cx, |s, cx| s.set_selected_range(caret..caret, cx));
+            }
+        }
+        self.close_panel(cx);
+    }
+
+    /// Removes the panel's tag. A condition goes with its other parts, keeping the text shown
+    /// when it holds.
+    fn remove_panel_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((range, all, body)) = self.locate(cx) else {
+            self.close_panel(cx);
+            return;
+        };
+        let index = all.iter().position(|t| t.range == range);
+        let edit = match index.and_then(|i| all.get(i).map(|t| (i, &t.kind))) {
+            Some((i, TagKind::If(_))) => body_edit::block_of(&all, i)
+                .and_then(|block| body_edit::remove_block(&body, &all, &block)),
+            _ => removal(&body, &all, &range),
+        };
+        if let Some((range, text)) = edit {
+            self.replace_body(range, text, window, cx);
+        }
+        self.close_panel(cx);
+    }
+
+    /// Adds an "otherwise if" or "otherwise" to the condition in the panel. An "otherwise
+    /// if" opens next, to set its condition.
+    fn add_branch(&mut self, otherwise: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((range, all, _)) = self.locate(cx) else {
+            return;
+        };
+        let Some(block) = all
+            .iter()
+            .position(|t| t.range == range)
+            .and_then(|i| body_edit::block_of(&all, i))
+        else {
+            return;
+        };
+        let Some((at, tag)) = body_edit::add_branch(&all, &block, otherwise) else {
+            return;
+        };
+        let len = tag.len();
+        self.replace_body(at..at, tag, window, cx);
+        if otherwise {
+            self.close_panel(cx);
+        } else {
+            self.edit_tag(Some(at..at + len), ChipKind::ElseIf, window, cx);
+        }
+    }
+
+    /// The side panel: what can be added, and what the snippet has; or the tag being edited.
+    fn panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let shell = v_flex()
+            .w(px(PANEL_W))
+            .flex_none()
+            .h_full()
+            .border_l_1()
+            .border_color(theme.border.opacity(0.5));
+        let Some(panel) = &self.panel else {
+            return shell.child(self.overview(cx)).into_any_element();
+        };
+        let editor = panel.editor.read(cx);
+        let kind = editor.kind();
+        let is_new = editor.is_new();
+        let title = if is_new {
+            format!("Add {}", kind.name().to_lowercase())
+        } else {
+            kind.name().to_owned()
+        };
+        let is_if = kind == ChipKind::If && !is_new;
+        let remove_label = if is_if { "Remove condition" } else { "Remove" };
+        shell
+            .child(
+                h_flex()
+                    .h(px(48.))
+                    .flex_none()
+                    .px_3()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border.opacity(0.5))
+                    .child(
+                        Button::new("panel-back")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ArrowLeft)
+                            .tooltip("Back")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_panel(cx))),
+                    )
+                    .child(Icon::new(kind.icon()).small().text_color(theme.muted_foreground))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    ),
+            )
+            .child(
+                div()
+                    .id("panel-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_4()
+                    .child(panel.editor.clone())
+                    .when(is_if, |d| {
+                        d.child(
+                            h_flex()
+                                .mt_4()
+                                .flex_wrap()
+                                .gap_1()
+                                .child(
+                                    Button::new("add-elif")
+                                        .small()
+                                        .outline()
+                                        .icon(AppIcon::Plus)
+                                        .label("Otherwise if")
+                                        .tooltip("Add another condition, tried when this one doesn't hold")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.add_branch(false, window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("add-else")
+                                        .small()
+                                        .outline()
+                                        .icon(AppIcon::Plus)
+                                        .label("Otherwise")
+                                        .tooltip("Add text for when no condition holds")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.add_branch(true, window, cx)
+                                        })),
+                                ),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .px_3()
+                    .py_2p5()
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(theme.border.opacity(0.5))
+                    .when(!is_new, |d| {
+                        d.child(
+                            Button::new("panel-remove")
+                                .ghost()
+                                .small()
+                                .icon(AppIcon::Trash)
+                                .label(remove_label)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.remove_panel_tag(window, cx)
+                                })),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("panel-cancel")
+                            .ghost()
+                            .small()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_panel(cx))),
+                    )
+                    .child(
+                        Button::new("panel-apply")
+                            .primary()
+                            .small()
+                            .label(if is_new { "Insert" } else { "Apply" })
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.apply_panel(window, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The panel with nothing open: buttons to add things, then the snippet's outline.
+    fn overview(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let body = self.body.read(cx).value().to_string();
+        let all = tags(&body);
+        let depths = body_edit::depths(&all);
+        let group = |title: &'static str, kinds: &[ChipKind], cx: &mut Context<Self>| {
+            v_flex()
+                .gap_1p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.muted_foreground)
+                        .child(title),
+                )
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(kinds.iter().map(|&kind| {
+                            let id = ElementId::Name(format!("add-{}", kind.name()).into());
+                            tag_editor::pill(id, kind.name(), Some(kind.icon()), false, true, cx)
+                                .h(px(26.))
+                                .px_2()
+                                .text_xs()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.edit_tag(None, kind, window, cx)
+                                }))
+                        })),
+                )
+        };
+        let rows: Vec<AnyElement> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                !matches!(
+                    t.kind,
+                    TagKind::EndIf
+                        | TagKind::Field {
+                            first_use: false,
+                            ..
+                        }
+                )
+            })
+            .map(|(i, tag)| {
+                let kind = ChipKind::of(&tag.kind);
+                let range = tag.range.clone();
+                let depth = depths.get(i).copied().unwrap_or(0);
+                let detail = match &tag.kind {
+                    TagKind::Field { .. }
+                        if kind != ChipKind::Toggle && chips::is_silent(&tag.kind) =>
+                    {
+                        format!("{} · asked only", kind.name())
+                    }
+                    TagKind::Field { .. } => kind.name().to_owned(),
+                    _ => String::new(),
+                };
+                h_flex()
+                    .id(("outline", i))
+                    .pl(px(8. + 14. * depth as f32))
+                    .pr_2()
+                    .py_1()
+                    .gap_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme.accent))
+                    .child(
+                        Icon::new(kind.icon())
+                            .small()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .child(chips::label(&tag.kind, &all)),
+                    )
+                    .when(!detail.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(detail),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_tag(Some(range.clone()), kind, window, cx)
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .id("overview")
+            .size_full()
+            .overflow_y_scroll()
+            .p_4()
+            .gap_5()
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Add"))
+                    .child(group("Ask when inserting", &ChipKind::ASKED, cx))
+                    .child(group("Logic", &ChipKind::LOGIC, cx))
+                    .child(group("Fill in automatically", &ChipKind::AUTOMATIC, cx)),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .pb_1()
+                            .child("In this snippet"),
+                    )
+                    .map(|d| {
+                        if rows.is_empty() {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Nothing yet. What you add shows up here."),
+                            )
+                        } else {
+                            d.children(rows)
+                        }
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// The language versions as edited: the open one's body comes from the editor.
+    fn draft_versions(&self, cx: &App) -> Vec<Version> {
+        let mut versions = self.versions.clone();
+        if let Some(v) = versions.get_mut(self.active) {
+            v.body = self.body.read(cx).value().to_string();
+        }
+        versions
+    }
+
+    /// Shows language version `index` in the editor.
+    fn switch_version(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.versions.len() || index == self.active {
+            return;
+        }
+        self.versions = self.draft_versions(cx);
+        self.active = index;
+        let body = self.versions[index].body.clone();
+        self.body.update(cx, |s, cx| s.set_value(body, window, cx));
+        self.panel = None;
+        self.refresh_chips(cx);
+        cx.notify();
+    }
+
+    /// Adds a version in `language`, starting as a copy of the main body to translate, and
+    /// opens it. A language the snippet already has is just opened.
+    fn add_language(&mut self, language: String, window: &mut Window, cx: &mut Context<Self>) {
+        let versions = self.draft_versions(cx);
+        if let Some(i) = versions
+            .iter()
+            .position(|v| v.language.as_deref() == Some(language.as_str()))
+        {
+            self.switch_version(i, window, cx);
+            return;
+        }
+        self.versions = versions;
+        let body = self
+            .versions
+            .first()
+            .map(|v| v.body.clone())
+            .unwrap_or_default();
+        self.versions.push(Version {
+            language: Some(language),
+            body,
+        });
+        self.switch_version(self.versions.len() - 1, window, cx);
+    }
+
+    fn rename_version(&mut self, index: usize, language: String, cx: &mut Context<Self>) {
+        let taken = self
+            .versions
+            .iter()
+            .enumerate()
+            .any(|(i, v)| i != index && v.language.as_deref() == Some(language.as_str()));
+        if let Some(v) = self.versions.get_mut(index)
+            && !taken
+        {
+            v.language = Some(language);
+            cx.notify();
+        }
+    }
+
+    /// Removes a translation (not the main version).
+    fn remove_version(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index == 0 || index >= self.versions.len() {
+            return;
+        }
+        if self.active == index {
+            self.switch_version(0, window, cx);
+        }
+        self.versions.remove(index);
+        if self.active > index {
+            self.active -= 1;
+        }
+        cx.notify();
+    }
+
+    /// Asks for a language name: a new language, or a new name for version `existing`.
+    fn language_dialog(
+        &mut self,
+        existing: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = existing
+            .and_then(|i| self.versions.get(i))
+            .and_then(|v| v.language.clone())
+            .unwrap_or_default();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("e.g. Español")
+                .default_value(current)
+        });
         let library = cx.entity().downgrade();
         let first_build = std::cell::Cell::new(true);
+        let submit = {
+            let (input, library) = (input.clone(), library.clone());
+            Rc::new(move |window: &mut Window, cx: &mut App| -> bool {
+                let name = input.read(cx).value().trim().to_owned();
+                if name.is_empty() {
+                    return false;
+                }
+                let _ = library.update(cx, |lib, cx| match existing {
+                    Some(i) => lib.rename_version(i, name, cx),
+                    None => lib.add_language(name, window, cx),
+                });
+                true
+            })
+        };
         window.open_dialog(cx, move |dialog, window, cx| {
             if first_build.replace(false) {
-                FieldEditor::focus(&editor, window, cx);
+                input.update(cx, |s, cx| {
+                    s.focus(window, cx);
+                    s.select_all(window, cx);
+                });
             }
-            let editing = target.is_some();
-            let save = {
-                let (editor, library, target, insert_at) = (
-                    editor.clone(),
-                    library.clone(),
-                    target.clone(),
-                    insert_at.clone(),
-                );
-                // Inserts the tag. False (dialog stays open) if something is missing.
-                Rc::new(move |window: &mut Window, cx: &mut App| -> bool {
-                    let Some(tag) = editor.update(cx, |e, cx| e.build(cx)) else {
-                        return false;
-                    };
-                    let range = target.clone().unwrap_or(insert_at.clone());
-                    let _ = library.update(cx, |lib, cx| lib.replace_body(range, tag, window, cx));
-                    true
-                })
-            };
-            let on_enter = save.clone();
-            let remove = removal.clone().map(|(range, text)| {
-                let library = library.clone();
-                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                    window.close_dialog(cx);
-                    let _ = library.update(cx, |lib, cx| {
-                        lib.replace_body(range.clone(), text.clone(), window, cx)
-                    });
-                }
-            });
+            let on_ok = submit.clone();
+            let on_click = submit.clone();
             dialog
-                .title(if editing {
-                    "Edit field"
+                .title(if existing.is_some() {
+                    "Rename language"
                 } else {
-                    "Insert field"
+                    "Add a language"
                 })
-                .w(px(560.))
-                .child(editor.clone())
-                // Enter confirms, like the Insert button.
-                .on_ok(move |_, window, cx| on_enter(window, cx))
+                .w(px(380.))
+                .child(Input::new(&input))
+                .on_ok(move |_, window, cx| on_ok(window, cx))
                 .footer(
                     h_flex()
                         .w_full()
                         .gap_2()
-                        .when_some(remove, |d, remove| {
-                            d.child(
-                                Button::new("remove-field")
-                                    .ghost()
-                                    .icon(AppIcon::Trash)
-                                    .label("Remove")
-                                    .on_click(remove),
-                            )
-                        })
-                        .child(div().flex_1())
+                        .justify_end()
                         .child(
-                            Button::new("cancel-field")
+                            Button::new("cancel-language")
                                 .ghost()
                                 .label("Cancel")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
-                            Button::new("save-field")
+                            Button::new("save-language")
                                 .primary()
-                                .label(if editing { "Save" } else { "Insert" })
+                                .label(if existing.is_some() { "Rename" } else { "Add" })
                                 .on_click(move |_, window, cx| {
-                                    if save(window, cx) {
+                                    if on_click(window, cx) {
                                         window.close_dialog(cx);
                                     }
                                 }),
                         ),
                 )
         });
+    }
+
+    /// The toolbar's language button: common languages, or any other.
+    fn language_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let used: Vec<String> = self
+            .versions
+            .iter()
+            .filter_map(|v| v.language.clone())
+            .collect();
+        let library = cx.entity().downgrade();
+        Button::new("language")
+            .icon(AppIcon::Globe)
+            .ghost()
+            .tooltip("Add a language")
+            .dropdown_menu(move |mut menu, _, _| {
+                for &language in COMMON_LANGUAGES {
+                    if used.iter().any(|u| u == language) {
+                        continue;
+                    }
+                    let library = library.clone();
+                    menu =
+                        menu.item(PopupMenuItem::new(language).on_click(move |_, window, cx| {
+                            let _ = library.update(cx, |lib, cx| {
+                                lib.add_language(language.to_owned(), window, cx)
+                            });
+                        }));
+                }
+                let library = library.clone();
+                menu.separator()
+                    .item(
+                        PopupMenuItem::new("Other language…").on_click(move |_, window, cx| {
+                            let _ =
+                                library.update(cx, |lib, cx| lib.language_dialog(None, window, cx));
+                        }),
+                    )
+            })
+            .into_any_element()
+    }
+
+    /// Tabs for the language versions, shown once there's more than one.
+    fn language_tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.versions.len() < 2 {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let library = cx.entity().downgrade();
+        let tabs = self.versions.iter().enumerate().map(|(i, version)| {
+            let active = i == self.active;
+            let library = library.clone();
+            h_flex()
+                .id(("language", i))
+                .h(px(28.))
+                .pl_2p5()
+                .pr(px(if active { 2. } else { 10. }))
+                .gap_1()
+                .rounded_md()
+                .text_sm()
+                .cursor_pointer()
+                .map(|d| {
+                    if active {
+                        d.bg(theme.secondary).font_weight(FontWeight::MEDIUM)
+                    } else {
+                        d.text_color(theme.muted_foreground)
+                            .hover(|d| d.bg(theme.secondary.opacity(0.6)))
+                    }
+                })
+                .child(version.label().to_owned())
+                .when(i == 0, |d| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("main"),
+                    )
+                })
+                .when(active, |d| {
+                    d.child(
+                        Button::new(("language-menu", i))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::ChevronDown)
+                            .dropdown_menu(move |menu, _, _| {
+                                let rename = library.clone();
+                                let menu = menu.item(PopupMenuItem::new("Rename…").on_click(
+                                    move |_, window, cx| {
+                                        let _ = rename.update(cx, |lib, cx| {
+                                            lib.language_dialog(Some(i), window, cx)
+                                        });
+                                    },
+                                ));
+                                if i == 0 {
+                                    return menu;
+                                }
+                                let remove = library.clone();
+                                menu.item(PopupMenuItem::new("Remove this language").on_click(
+                                    move |_, window, cx| {
+                                        let _ = remove.update(cx, |lib, cx| {
+                                            lib.remove_version(i, window, cx)
+                                        });
+                                    },
+                                ))
+                            }),
+                    )
+                })
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.switch_version(i, window, cx)),
+                )
+        });
+        Some(
+            h_flex()
+                .px_6()
+                .pt_3()
+                .gap_1()
+                .flex_wrap()
+                .children(tabs)
+                .into_any_element(),
+        )
     }
 
     /// A new snippet goes at the top level; the user picks a folder for it explicitly.
@@ -293,6 +934,10 @@ impl Library {
 
     /// Back to the empty state: no snippet open.
     fn close_snippet(&mut self, _: &CloseSnippet, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.is_some() {
+            self.close_panel(cx);
+            return;
+        }
         self.request_select(None, window, cx);
     }
 
@@ -335,12 +980,14 @@ impl Library {
             return;
         };
         let id = self.store.update(cx, |s, cx| {
-            s.add(
+            let id = s.add(
                 format!("{} (copy)", record.name),
-                record.body,
+                record.body.clone(),
                 record.folder,
                 cx,
-            )
+            );
+            s.set_versions(id, record.versions(), cx);
+            id
         });
         self.select(Some(id), window, cx);
         self.scroll_to(id, cx);
@@ -386,9 +1033,15 @@ impl Library {
         let folder = self
             .draft_folder
             .filter(|f| self.store.read(cx).folder(*f).is_some());
+        // Line endings may be normalised by the editor; they don't count as an edit.
+        let normalised = |versions: Vec<Version>| {
+            versions
+                .into_iter()
+                .map(|v| (v.language, v.body.replace('\r', "")))
+                .collect::<Vec<_>>()
+        };
         *self.name.read(cx).value() != *record.name
-            // Line endings may be normalised by the editor; they don't count as an edit.
-            || self.body.read(cx).value().replace('\r', "") != record.body.replace('\r', "")
+            || normalised(self.draft_versions(cx)) != normalised(record.versions())
             || folder != record.folder
     }
 
@@ -398,12 +1051,12 @@ impl Library {
             return;
         };
         let name = self.name.read(cx).value().to_string();
-        let body = self.body.read(cx).value().to_string();
+        let versions = self.draft_versions(cx);
         let folder = self.draft_folder;
         let moved = self.selected_record(cx).is_some_and(|r| r.folder != folder);
         self.store.update(cx, |s, cx| {
             s.set_name(id, name, cx);
-            s.set_body(id, body, cx);
+            s.set_versions(id, versions, cx);
             s.set_folder(id, folder, cx);
         });
         if moved {
@@ -417,7 +1070,11 @@ impl Library {
         if !self.is_dirty(cx) {
             return;
         }
-        if parse(&self.body.read(cx).value()).is_ok() {
+        if self
+            .draft_versions(cx)
+            .iter()
+            .all(|v| parse(&v.body).is_ok())
+        {
             self.save(cx);
             return;
         }
@@ -1023,8 +1680,9 @@ impl Library {
             )
     }
 
-    /// Parse status and a preview with default values (no form yet, no clipboard).
-    fn preview(&self, cx: &mut Context<Self>) -> (String, bool, Option<String>) {
+    /// Parse status, a preview with default values (no form yet, no clipboard), and the
+    /// first formula problem in it.
+    fn preview(&self, cx: &mut Context<Self>) -> (String, bool, Option<(String, Option<String>)>) {
         let body = self.body.read(cx).value().to_string();
         match parse(&body) {
             Ok(template) => {
@@ -1038,9 +1696,14 @@ impl Library {
                         now,
                         clipboard: Some("‹clipboard›".into()),
                     };
-                    template.render(&Values::new(), &ctx).text
+                    let rendered = template.render(&Values::new(), &ctx);
+                    (rendered.text, rendered.errors.into_iter().next())
                 });
-                (summary, false, preview.filter(|p| !p.is_empty()))
+                (
+                    summary,
+                    false,
+                    preview.filter(|(p, e)| !p.is_empty() || e.is_some()),
+                )
             }
             Err(e) => {
                 let (line, col) = e.line_col(&body);
@@ -1092,6 +1755,8 @@ impl Library {
         let library = cx.entity().downgrade();
         let (summary, error, preview) = self.preview(cx);
         let folder_button = self.folder_button(cx);
+        let language_button = self.language_button(cx);
+        let language_tabs = self.language_tabs(cx);
         let dirty = self.is_dirty(cx);
         let theme = cx.theme();
         let status_color = if error {
@@ -1099,8 +1764,10 @@ impl Library {
         } else {
             theme.muted_foreground
         };
-        v_flex()
-            .size_full()
+        let column = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .child(
                 h_flex()
                     .px_6()
@@ -1159,15 +1826,7 @@ impl Library {
                                 )
                                 .child(div().w(px(8.)))
                             })
-                            .child(
-                                Button::new("insert-field")
-                                    .icon(AppIcon::Plus)
-                                    .label("Insert field")
-                                    .outline()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_field_dialog(None, window, cx)
-                                    })),
-                            )
+                            .child(language_button)
                             .child(
                                 Button::new("duplicate")
                                     .icon(AppIcon::Copy)
@@ -1197,18 +1856,20 @@ impl Library {
                             ),
                     ),
             )
+            .children(language_tabs)
             .child(
                 div().flex_1().min_h_0().px_6().pt_4().pb_4().child(
                     Textarea::new(&self.body)
                         .appearance(false)
                         .h_full()
                         .token(|token, _, cx| {
-                            let kind =
-                                chips::kind_of_token(token.token().id()).unwrap_or(ChipKind::Text);
+                            let (kind, hidden) = chips::kind_of_token(token.token().id())
+                                .unwrap_or((ChipKind::Text, false));
                             chips::chip(
                                 kind,
                                 token.token().label().clone(),
                                 token.is_selected(),
+                                hidden,
                                 token.line_height(),
                                 cx,
                             )
@@ -1216,12 +1877,12 @@ impl Library {
                         .on_token_click(move |event, window, cx| {
                             let range = event.range();
                             let _ = library.update(cx, |lib, cx| {
-                                lib.open_field_dialog(Some(range), window, cx)
+                                lib.edit_tag(Some(range), ChipKind::Text, window, cx)
                             });
                         }),
                 ),
             )
-            .when_some(preview, |d, text| {
+            .when_some(preview, |d, (text, problem)| {
                 d.child(
                     v_flex()
                         .px_9()
@@ -1246,9 +1907,23 @@ impl Library {
                                 .line_height(rems(1.5))
                                 .text_color(theme.foreground.opacity(0.8))
                                 .child(text),
-                        ),
+                        )
+                        .when_some(problem, |d, problem| {
+                            d.child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .text_xs()
+                                    .text_color(theme.danger)
+                                    .child(Icon::new(IconName::TriangleAlert).xsmall())
+                                    .child(problem),
+                            )
+                        }),
                 )
-            })
+            });
+        h_flex()
+            .size_full()
+            .child(column)
+            .child(self.panel(cx))
             .into_any_element()
     }
 }
@@ -1283,36 +1958,6 @@ impl Render for Library {
                 ),
             )
     }
-}
-
-/// The edit that removes the chip at `range`: the range to replace and its replacement.
-/// Removing a field's first use moves its definition (label, type, choices) to the next use,
-/// so the uses that remain keep their settings.
-fn removal(body: &str, all: &[Tag], range: &Range<usize>) -> Option<(Range<usize>, String)> {
-    let clicked = all.iter().find(|t| t.range == *range)?;
-    let TagKind::Field {
-        field,
-        first_use: true,
-        ..
-    } = &clicked.kind
-    else {
-        return Some((range.clone(), String::new()));
-    };
-    let next = all.iter().find(|t| {
-        t.range.start > range.start
-            && matches!(&t.kind, TagKind::Field { field: f, .. } if f.name == field.name)
-    });
-    Some(match next {
-        Some(next) => {
-            let between = body.get(range.end..next.range.start)?;
-            let definition = body.get(range.clone())?;
-            (
-                range.start..next.range.end,
-                format!("{between}{definition}"),
-            )
-        }
-        None => (range.clone(), String::new()),
-    })
 }
 
 /// Height of a sidebar row, and of its highlight inside it.
@@ -1410,31 +2055,4 @@ fn snippet_row(
         })
         .child(row)
         .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::removal;
-    use snippets_core::tags;
-
-    fn remove(body: &str, nth: usize) -> String {
-        let all = tags(body);
-        let (range, text) = removal(body, &all, &all[nth].range).unwrap();
-        let mut out = body.to_owned();
-        out.replace_range(range, &text);
-        out
-    }
-
-    #[test]
-    fn removes_a_chip() {
-        assert_eq!(remove("a {{x}} b {{@date}}", 1), "a {{x}} b ");
-        assert_eq!(remove("a {{x}} b", 0), "a  b");
-    }
-
-    #[test]
-    fn keeps_a_reused_field_defined() {
-        let body = "{{n label=\"Name\"}} and {{n}} and {{n}}";
-        assert_eq!(remove(body, 0), " and {{n label=\"Name\"}} and {{n}}");
-        assert_eq!(remove(body, 1), "{{n label=\"Name\"}} and  and {{n}}");
-    }
 }

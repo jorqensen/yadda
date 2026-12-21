@@ -70,7 +70,60 @@ pub const STARTER: &[(&str, &str)] = &[
     ),
     (
         "Form: Every kind",
-        "Text: {{text label=\"Text\" default=\"hello\"}}\nLong text: {{long:multiline label=\"Long text\"}}\nDate: {{day:date label=\"Date\"}}\nDropdown: {{one:select label=\"Dropdown\" options=\"Red|Green|Blue\"}}\nChoices: {{many:multi label=\"Choices\" options=\"A|B|C\" default=\"B\"}}\nToday: {{@date format=\"%e %B %Y\"}} at {{@time format=\"%I:%M %p\"}}\nClipboard: {{@clipboard}}\nCursor here: {{@cursor}}",
+        "Text: {{text label=\"Text\" default=\"hello\"}}\nLong text: {{long:multiline label=\"Long text\"}}\nDate: {{day:date label=\"Date\"}}\nDropdown: {{one:select label=\"Dropdown\" options=\"Red|Green|Blue\"}}\nChoices: {{many:multi label=\"Choices\" options=\"A|B|C\" default=\"B\"}}\nCheckbox: {{check:toggle label=\"Checkbox\"}}\nToday: {{@date format=\"%e %B %Y\"}} at {{@time format=\"%I:%M %p\"}}\nClipboard: {{@clipboard}}\nCursor here: {{@cursor}}",
+    ),
+    // Logic examples: conditions, checkboxes and formulas.
+    (
+        "Logic: Reply by tone",
+        "{{tone:select label=\"Tone\" options=\"Formal|Friendly|Short\" default=\"Friendly\" insert=no}}\n{{#if tone = \"Formal\"}}\nDear {{name label=\"Name\"}},\n\nThank you for your enquiry. We will get back to you shortly.\n\nKind regards\n{{#elif tone = \"Friendly\"}}\nHi {{name}}!\n\nThanks for reaching out, we'll be in touch soon.\n\nBest\n{{#else}}\nThanks {{name}}, on it.\n{{/if}}",
+    ),
+    (
+        "Logic: Optional P.S.",
+        "Hi {{name label=\"Name\"}},\n\n{{body:multiline label=\"Message\"}}\n\nBest regards\n{{ps:toggle label=\"Add a P.S.\"}}\n{{#if ps}}\n\nP.S. {{psnote label=\"P.S. text\" default=\"Have a great weekend!\"}}\n{{/if}}",
+    ),
+    (
+        "Logic: Invoice reminder",
+        "{{invoice label=\"Invoice number\" insert=no}}\nHi {{name label=\"Name\"}},\n\nInvoice {{= upper(invoice)}} for {{amount label=\"Amount (DKK)\" default=\"1000\"}} DKK was due on {{due:date label=\"Due date\" format=\"%e %B\"}}. {{#if datediff(due, today()) > 14}}It is now {{= datediff(due, today())}} days overdue, so a fee of {{= round(number(amount) * 0.02, 2)}} DKK has been added.{{#else}}Please pay by {{= dateformat(dateadd(today(), 7), \"%A %e %B\")}}.{{/if}}",
+    ),
+    (
+        "Logic: Order number from clipboard",
+        "Your order {{= if(testregex(clipboard(), \"\\d{6}\"), extractregex(clipboard(), \"\\d{6}\"), \"(not found)\")}} has shipped.",
+    ),
+];
+
+/// A name, the main body's language, the main body, and translations.
+pub type Translated = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+/// Starter snippets written in several languages.
+pub const TRANSLATED: &[Translated] = &[
+    (
+        "Languages: Thanks for your order",
+        "English",
+        "Hi {{name label=\"Name\"}},\n\nThank you for your order! It ships on {{ship:date label=\"Ship date\" format=\"%e %B\"}}.\n\nBest regards",
+        &[
+            (
+                "Dansk",
+                "Hej {{name label=\"Navn\"}},\n\nTak for din bestilling! Den bliver sendt {{ship:date label=\"Afsendelse\" format=\"%d/%m\"}}.\n\nVenlig hilsen",
+            ),
+            (
+                "Deutsch",
+                "Hallo {{name label=\"Name\"}},\n\nvielen Dank für Ihre Bestellung! Sie wird am {{ship:date label=\"Versanddatum\" format=\"%d.%m.\"}} versandt.\n\nMit freundlichen Grüßen",
+            ),
+        ],
+    ),
+    (
+        "Languages: Out of office",
+        "English",
+        "I'm out of the office and back on {{back:date label=\"Back on\" format=\"%e %B\"}}.",
+        &[(
+            "Dansk",
+            "Jeg er ikke på kontoret og er tilbage {{back:date label=\"Tilbage\" format=\"%d/%m\"}}.",
+        )],
     ),
 ];
 
@@ -80,6 +133,11 @@ mod tests {
     fn starters_parse() {
         for (name, body) in super::STARTER {
             assert!(snippets_core::parse(body).is_ok(), "{name}: {body}");
+        }
+        for (name, _, body, translations) in super::TRANSLATED {
+            for body in std::iter::once(body).chain(translations.iter().map(|(_, b)| b)) {
+                assert!(snippets_core::parse(body).is_ok(), "{name}: {body}");
+            }
         }
     }
 }

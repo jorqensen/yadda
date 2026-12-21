@@ -12,12 +12,16 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
-use snippets_core::{Context as RenderContext, Date, Field, FieldKind, Template, Value, Values};
+use snippets_core::{
+    Context as RenderContext, Date, Field, FieldKind, Rendered, Template, Value, Values, parse,
+};
 use snippets_win::{CaretLookup, Target};
+use std::collections::HashMap;
 
 use super::Popup;
 use crate::engine::Command;
 use crate::state::AppState;
+use crate::store::Version;
 
 actions!(
     form,
@@ -30,7 +34,8 @@ actions!(
         ChoiceNext,
         ChoiceToggle,
         DateNext,
-        DatePrev
+        DatePrev,
+        NextLanguage
     ]
 );
 
@@ -50,6 +55,7 @@ pub fn bind_keys(cx: &mut App) {
         // Single-line fields only; Enter adds a line in a multiline field.
         KeyBinding::new("enter", Submit, Some("FormLine > Input")),
         KeyBinding::new("escape", Cancel, Some(CONTEXT)),
+        KeyBinding::new("alt-l", NextLanguage, Some(CONTEXT)),
         KeyBinding::new("escape", Cancel, Some("Form > Input")),
         KeyBinding::new("left", ChoicePrev, Some("FormChoice")),
         KeyBinding::new("up", ChoicePrev, Some("FormChoice")),
@@ -75,11 +81,19 @@ const CHIP_H: f32 = 26.;
 const CHIP_GAP: f32 = 6.;
 const PREVIEW_LINES: usize = 4;
 const PREVIEW_LINE_H: f32 = 18.;
+const TOGGLE_H: f32 = 28.;
+/// The language switcher's row, for a snippet with translations.
+const LANGUAGE_H: f32 = 40.;
+/// Formula problems listed under the preview.
+const MAX_ERRORS: usize = 3;
 
 /// What the spotlight hands over when a snippet needs a form.
 pub struct Request {
     pub name: String,
-    pub body: String,
+    /// The snippet's language versions, and the one to start with.
+    pub versions: Vec<Version>,
+    pub active: usize,
+    /// The active version, parsed.
     pub template: Template,
     pub target: Target,
     pub caret: CaretLookup,
@@ -98,6 +112,10 @@ enum Control {
         cursor: usize,
         chosen: Vec<bool>,
     },
+    Toggle {
+        focus: FocusHandle,
+        on: bool,
+    },
 }
 
 struct FieldUi {
@@ -107,10 +125,14 @@ struct FieldUi {
 
 struct Open {
     name: SharedString,
-    body: String,
+    versions: Vec<Version>,
+    active: usize,
+    /// The active version, parsed.
     template: Template,
     target: Target,
     fields: Vec<FieldUi>,
+    /// Logical window height for the fields shown now; the window follows it.
+    height: f32,
 }
 
 pub struct Form {
@@ -149,70 +171,24 @@ impl Form {
 
     /// Fills the form for `request` and shows it next to the caret.
     pub fn open(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
-        let today = snippets_win::local_now().map(|now| now.date());
-        let mut subscriptions = Vec::new();
-        let fields: Vec<FieldUi> = request
-            .template
-            .fields()
-            .iter()
-            .map(|field| {
-                let control = match &field.kind {
-                    FieldKind::Text { default } => {
-                        let state = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .default_value(default.clone().unwrap_or_default())
-                        });
-                        subscriptions.push(observe_input(&state, cx));
-                        Control::Text(state)
-                    }
-                    FieldKind::Multiline { default } => {
-                        let state = cx.new(|cx| {
-                            TextareaState::new(window, cx)
-                                .default_value(default.clone().unwrap_or_default())
-                        });
-                        subscriptions.push(observe_input(&state, cx));
-                        Control::Multiline(state)
-                    }
-                    FieldKind::Date { .. } => {
-                        let value = today.map(|d| d.to_string()).unwrap_or_default();
-                        let state = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder("YYYY-MM-DD")
-                                .default_value(value)
-                        });
-                        subscriptions.push(observe_input(&state, cx));
-                        Control::Date(state)
-                    }
-                    FieldKind::Select { default, .. } => Control::Select {
-                        focus: cx.focus_handle(),
-                        chosen: *default,
-                    },
-                    FieldKind::Multi {
-                        options, default, ..
-                    } => Control::Multi {
-                        focus: cx.focus_handle(),
-                        cursor: 0,
-                        chosen: (0..options.len()).map(|i| default.contains(&i)).collect(),
-                    },
-                };
-                FieldUi {
-                    field: field.clone(),
-                    control,
-                }
-            })
-            .collect();
-        let size = (WIDTH, height(&fields, &request.template));
-        self.open = Some(Open {
+        let (fields, subscriptions) = build_fields(&request.template, &Carry::new(), window, cx);
+        let mut open = Open {
             name: request.name.into(),
-            body: request.body,
+            versions: request.versions,
+            active: request.active,
             template: request.template,
             target: request.target,
             fields,
-        });
+            height: 0.,
+        };
+        let shown = visible(&open, cx);
+        open.height = height(&open, &shown, cx);
+        let size = (WIDTH, open.height);
+        self.open = Some(open);
         self._field_subscriptions = subscriptions;
         self.target_gone = false;
         self.invalid = None;
-        self.focus_field(0, window, cx);
+        self.step_focus_from(None, 1, window, cx);
         cx.notify();
         self.generation += 1;
         let lookup = request.caret;
@@ -234,6 +210,55 @@ impl Form {
         .detach();
     }
 
+    /// Switches to language version `index`. Answers carry over to fields of the same name;
+    /// a choice by its text, or by position when the options are translated.
+    fn switch_language(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        if index == open.active {
+            return;
+        }
+        let Some(version) = open.versions.get(index) else {
+            return;
+        };
+        let template = match parse(&version.body) {
+            Ok(t) => t,
+            Err(e) => {
+                log::warn!("{} version doesn't parse: {e}", version.label());
+                return;
+            }
+        };
+        let language = version.language.clone();
+        let carry = carry(open, cx);
+        let focused = self.focused(window, cx);
+        let (fields, subscriptions) = build_fields(&template, &carry, window, cx);
+        if let Some(open) = &mut self.open {
+            open.template = template;
+            open.fields = fields;
+            open.active = index;
+        }
+        self._field_subscriptions = subscriptions;
+        self.invalid = None;
+        self.step_focus_from(focused.map(|i| i.saturating_sub(1)), 1, window, cx);
+        // The language picked becomes the preferred one.
+        let store = cx.global::<AppState>().store.clone();
+        store.update(cx, |s, cx| {
+            s.update_settings(|s| s.preferred_language = language, cx)
+        });
+        cx.notify();
+    }
+
+    fn next_language(&mut self, _: &NextLanguage, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let count = open.versions.len();
+        if count > 1 {
+            self.switch_language((open.active + 1) % count, window, cx);
+        }
+    }
+
     fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Losing focus is fine: the user may be copying something for a field.
         if !window.is_window_active() {
@@ -246,7 +271,7 @@ impl Form {
             cx.notify();
         }
         if self.focused(window, cx).is_none() {
-            self.focus_field(0, window, cx);
+            self.step_focus_from(None, 1, window, cx);
         }
     }
 
@@ -287,7 +312,11 @@ impl Form {
         let state = cx.global::<AppState>();
         let command = Command::Insert {
             target: open.target,
-            body: open.body.clone(),
+            body: open
+                .versions
+                .get(open.active)
+                .map(|v| v.body.clone())
+                .unwrap_or_default(),
             values,
             options: state.store.read(cx).settings().insert_options(),
         };
@@ -315,20 +344,38 @@ impl Form {
                 s.select_all(window, cx);
             }),
             Control::Multiline(state) => state.update(cx, |s, cx| s.focus(window, cx)),
-            Control::Select { focus, .. } | Control::Multi { focus, .. } => focus.focus(window, cx),
+            Control::Select { focus, .. }
+            | Control::Multi { focus, .. }
+            | Control::Toggle { focus, .. } => focus.focus(window, cx),
         }
     }
 
     fn step_focus(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(len) = self.open.as_ref().map(|o| o.fields.len()) else {
+        let current = self.focused(window, cx);
+        self.step_focus_from(current, delta, window, cx);
+    }
+
+    /// Focuses the next shown field after `current` (or the first, from `None`), wrapping
+    /// around. Fields hidden by a condition are skipped.
+    fn step_focus_from(
+        &mut self,
+        current: Option<usize>,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else {
             return;
         };
-        if len == 0 {
-            return;
+        let shown = visible(open, cx);
+        let len = shown.len() as isize;
+        let start = current.map_or(if delta > 0 { -1 } else { 0 }, |c| c as isize);
+        let next = (1..=len)
+            .map(|step| (start + delta * step).rem_euclid(len.max(1)) as usize)
+            .find(|&i| shown.get(i).copied().unwrap_or(false));
+        if let Some(next) = next {
+            self.focus_field(next, window, cx);
         }
-        let current = self.focused(window, cx).unwrap_or(0) as isize;
-        let next = (current + delta).rem_euclid(len as isize) as usize;
-        self.focus_field(next, window, cx);
     }
 
     fn next_field(&mut self, _: &NextField, window: &mut Window, cx: &mut Context<Self>) {
@@ -375,6 +422,17 @@ impl Form {
     }
 
     fn choice_toggle(&mut self, _: &ChoiceToggle, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.focused(window, cx)
+            && let Some(Control::Toggle { on, .. }) = self
+                .open
+                .as_mut()
+                .and_then(|o| o.fields.get_mut(index))
+                .map(|f| &mut f.control)
+        {
+            *on = !*on;
+            cx.notify();
+            return;
+        }
         let Some((field, _)) = self.focused_choice(window, cx) else {
             return;
         };
@@ -399,6 +457,7 @@ impl Form {
         };
         match &mut field.control {
             Control::Select { chosen, .. } => *chosen = Some(option),
+            Control::Toggle { on, .. } => *on = !*on,
             Control::Multi { cursor, chosen, .. } => {
                 *cursor = option;
                 if let Some(c) = chosen.get_mut(option) {
@@ -449,6 +508,9 @@ impl Form {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Control::Toggle { focus, on } = &ui.control {
+            return self.toggle(index, ui.field.label(), focus, *on, window, cx);
+        }
         let theme = cx.theme();
         let label = div()
             .h(px(LABEL_H))
@@ -505,6 +567,7 @@ impl Form {
                     cx,
                 )
             }
+            Control::Toggle { .. } => div().into_any_element(),
             Control::Multi {
                 focus,
                 cursor,
@@ -528,6 +591,104 @@ impl Form {
             .gap_1()
             .child(label)
             .child(control)
+            .into_any_element()
+    }
+
+    /// The language switcher, for a snippet with translations.
+    fn languages(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.open.as_ref()?;
+        if open.versions.len() < 2 {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        Some(
+            h_flex()
+                .h(px(LANGUAGE_H))
+                .flex_none()
+                .px(px(BODY_PAD))
+                .gap_1()
+                .border_b_1()
+                .border_color(theme.border.opacity(0.6))
+                .children(open.versions.iter().enumerate().map(|(i, v)| {
+                    let active = i == open.active;
+                    div()
+                        .id(("language", i))
+                        .h(px(CHIP_H))
+                        .px_2p5()
+                        .flex()
+                        .items_center()
+                        .rounded_md()
+                        .text_sm()
+                        .cursor_pointer()
+                        .map(|d| {
+                            if active {
+                                d.bg(theme.secondary).font_weight(FontWeight::MEDIUM)
+                            } else {
+                                d.text_color(theme.muted_foreground)
+                                    .hover(|d| d.bg(theme.accent))
+                            }
+                        })
+                        .child(SharedString::from(v.label().to_owned()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.switch_language(i, window, cx)
+                        }))
+                }))
+                .child(div().flex_1())
+                .child(hint("Alt L", "Switch", &theme))
+                .into_any_element(),
+        )
+    }
+
+    /// A checkbox with its label beside it. Space or a click flips it.
+    fn toggle(
+        &self,
+        index: usize,
+        label: &str,
+        focus: &FocusHandle,
+        on: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let focused = focus.is_focused(window);
+        h_flex()
+            .id(("toggle", index))
+            .key_context("FormChoice")
+            .track_focus(focus)
+            .h(px(TOGGLE_H))
+            .px_1()
+            .gap_2()
+            .rounded_md()
+            .border_1()
+            .border_color(if focused {
+                theme.ring
+            } else {
+                theme.transparent
+            })
+            .cursor_pointer()
+            .child(
+                div()
+                    .size(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_sm()
+                    .border_1()
+                    .map(|d| {
+                        if on {
+                            d.bg(theme.primary)
+                                .border_color(theme.primary)
+                                .text_color(theme.primary_foreground)
+                                .child(Icon::new(IconName::Check).xsmall())
+                        } else {
+                            d.bg(theme.background).border_color(theme.input)
+                        }
+                    }),
+            )
+            .child(div().text_sm().child(SharedString::from(label.to_owned())))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.click_choice(index, 0, window, cx)),
+            )
             .into_any_element()
     }
 
@@ -601,6 +762,147 @@ impl Form {
     }
 }
 
+/// An answer kept while switching languages.
+enum Carried {
+    Text(String),
+    /// A choice's position and text.
+    Choice(usize, String),
+    Choices(Vec<(usize, String)>),
+    Toggle(bool),
+}
+
+type Carry = HashMap<String, Carried>;
+
+/// The answers in the form now, by field name.
+fn carry(open: &Open, cx: &App) -> Carry {
+    open.fields
+        .iter()
+        .filter_map(|f| {
+            let options = options(&f.field);
+            let option = |i: usize| (i, options.get(i).cloned().unwrap_or_default());
+            let carried = match &f.control {
+                Control::Text(s) | Control::Date(s) => {
+                    Carried::Text(s.read(cx).value().to_string())
+                }
+                Control::Multiline(s) => Carried::Text(s.read(cx).value().to_string()),
+                Control::Select { chosen, .. } => {
+                    let (i, text) = option((*chosen)?);
+                    Carried::Choice(i, text)
+                }
+                Control::Multi { chosen, .. } => Carried::Choices(
+                    chosen
+                        .iter()
+                        .enumerate()
+                        .filter(|&(_, &c)| c)
+                        .map(|(i, _)| option(i))
+                        .collect(),
+                ),
+                Control::Toggle { on, .. } => Carried::Toggle(*on),
+            };
+            Some((f.field.name.clone(), carried))
+        })
+        .collect()
+}
+
+/// Where a carried choice goes among `options`: the option with the same text, or else
+/// the one at the same position (a translated option).
+fn place(options: &[String], position: usize, text: &str) -> Option<usize> {
+    options
+        .iter()
+        .position(|o| o == text)
+        .or(Some(position))
+        .filter(|&i| i < options.len())
+}
+
+/// One control per field, starting from `carry` where it has an answer for the field.
+fn build_fields(
+    template: &Template,
+    carry: &Carry,
+    window: &mut Window,
+    cx: &mut Context<Form>,
+) -> (Vec<FieldUi>, Vec<Subscription>) {
+    let today = snippets_win::local_now().map(|now| now.date());
+    let mut subscriptions = Vec::new();
+    let fields = template
+        .fields()
+        .iter()
+        .map(|field| {
+            let carried = carry.get(&field.name);
+            let text = |default: &Option<String>| match carried {
+                Some(Carried::Text(s)) => s.clone(),
+                _ => default.clone().unwrap_or_default(),
+            };
+            let control = match &field.kind {
+                FieldKind::Text { default } => {
+                    let value = text(default);
+                    let state = cx.new(|cx| InputState::new(window, cx).default_value(value));
+                    subscriptions.push(observe_input(&state, cx));
+                    Control::Text(state)
+                }
+                FieldKind::Multiline { default } => {
+                    let value = text(default);
+                    let state = cx.new(|cx| TextareaState::new(window, cx).default_value(value));
+                    subscriptions.push(observe_input(&state, cx));
+                    Control::Multiline(state)
+                }
+                FieldKind::Date { .. } => {
+                    let value = match carried {
+                        Some(Carried::Text(s)) => s.clone(),
+                        _ => today.map(|d| d.to_string()).unwrap_or_default(),
+                    };
+                    let state = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("YYYY-MM-DD")
+                            .default_value(value)
+                    });
+                    subscriptions.push(observe_input(&state, cx));
+                    Control::Date(state)
+                }
+                FieldKind::Select { options, default } => Control::Select {
+                    focus: cx.focus_handle(),
+                    chosen: match carried {
+                        Some(Carried::Choice(i, text)) => place(options, *i, text).or(*default),
+                        _ => *default,
+                    },
+                },
+                FieldKind::Multi {
+                    options, default, ..
+                } => {
+                    let mut chosen: Vec<bool> =
+                        (0..options.len()).map(|i| default.contains(&i)).collect();
+                    if let Some(Carried::Choices(items)) = carried {
+                        chosen.iter_mut().for_each(|c| *c = false);
+                        for (i, text) in items {
+                            if let Some(i) = place(options, *i, text)
+                                && let Some(c) = chosen.get_mut(i)
+                            {
+                                *c = true;
+                            }
+                        }
+                    }
+                    Control::Multi {
+                        focus: cx.focus_handle(),
+                        cursor: 0,
+                        chosen,
+                    }
+                }
+                FieldKind::Toggle { default } => Control::Toggle {
+                    focus: cx.focus_handle(),
+                    on: match carried {
+                        Some(Carried::Toggle(on)) => *on,
+                        _ => *default,
+                    },
+                },
+            };
+            FieldUi {
+                field: field.clone(),
+                control,
+            }
+        })
+        .collect();
+    (fields, subscriptions)
+}
+
 fn observe_input<S: gpui::EventEmitter<InputEvent>>(
     state: &Entity<S>,
     cx: &mut Context<Form>,
@@ -616,7 +918,9 @@ fn focus_handle(control: &Control, cx: &App) -> FocusHandle {
     match control {
         Control::Text(state) | Control::Date(state) => state.read(cx).focus_handle(cx),
         Control::Multiline(state) => state.read(cx).focus_handle(cx),
-        Control::Select { focus, .. } | Control::Multi { focus, .. } => focus.clone(),
+        Control::Select { focus, .. }
+        | Control::Multi { focus, .. }
+        | Control::Toggle { focus, .. } => focus.clone(),
     }
 }
 
@@ -633,15 +937,20 @@ fn weekday(date: Date) -> &'static str {
     NAMES[date.weekday() % 7]
 }
 
-/// The first date field that holds text but no valid date.
+/// The first shown date field that holds text but no valid date.
 fn invalid_date(open: &Open, cx: &App) -> Option<usize> {
-    open.fields.iter().position(|f| match &f.control {
-        Control::Date(state) => {
-            let value = state.read(cx).value();
-            !value.trim().is_empty() && Date::parse_iso(&value).is_none()
-        }
-        _ => false,
-    })
+    let shown = visible(open, cx);
+    open.fields
+        .iter()
+        .enumerate()
+        .position(|(i, f)| match &f.control {
+            _ if !shown.get(i).copied().unwrap_or(true) => false,
+            Control::Date(state) => {
+                let value = state.read(cx).value();
+                !value.trim().is_empty() && Date::parse_iso(&value).is_none()
+            }
+            _ => false,
+        })
 }
 
 fn values(open: &Open, cx: &App) -> Values {
@@ -654,6 +963,7 @@ fn values(open: &Open, cx: &App) -> Values {
                 // Empty or invalid: leave it out, so the template uses today.
                 Control::Date(state) => Value::Date(Date::parse_iso(&state.read(cx).value())?),
                 Control::Select { chosen, .. } => Value::Choice((*chosen)?),
+                Control::Toggle { on, .. } => Value::Toggle(*on),
                 Control::Multi { chosen, .. } => Value::Choices(
                     chosen
                         .iter()
@@ -669,51 +979,66 @@ fn values(open: &Open, cx: &App) -> Values {
 
 /// Renders for the preview (`clipboard` is a stand-in) or for copying (`None`: the real
 /// clipboard isn't read on the UI thread, so `{{@clipboard}}` stays empty).
-fn render(
-    template: &Template,
-    values: &Values,
-    clipboard: Option<&str>,
-) -> snippets_core::Rendered {
-    let now = snippets_win::local_now();
-    match now {
-        Some(now) => template.render(
-            values,
-            &RenderContext {
-                now,
-                clipboard: clipboard.map(str::to_owned),
-            },
-        ),
-        None => snippets_core::Rendered {
+fn render(template: &Template, values: &Values, clipboard: Option<&str>) -> Rendered {
+    match context(clipboard) {
+        Some(ctx) => template.render(values, &ctx),
+        None => Rendered {
             text: String::new(),
             cursor: None,
+            errors: Vec::new(),
         },
+    }
+}
+
+fn context(clipboard: Option<&str>) -> Option<RenderContext> {
+    Some(RenderContext {
+        now: snippets_win::local_now()?,
+        clipboard: clipboard.map(str::to_owned),
+    })
+}
+
+/// Which fields to show for the values entered so far: a field inside a condition that's
+/// false is hidden.
+fn visible(open: &Open, cx: &App) -> Vec<bool> {
+    match context(None) {
+        Some(ctx) => open.template.visible_fields(&values(open, cx), &ctx),
+        None => vec![true; open.fields.len()],
     }
 }
 
 /// Logical window height for these fields: everything fits without scrolling, up to
 /// [`MAX_HEIGHT`].
-fn height(fields: &[FieldUi], template: &Template) -> f32 {
+fn height(open: &Open, shown: &[bool], cx: &App) -> f32 {
     let inner = WIDTH - 2. * BODY_PAD;
+    let fields: Vec<&FieldUi> = open
+        .fields
+        .iter()
+        .zip(shown)
+        .filter_map(|(f, &shown)| shown.then_some(f))
+        .collect();
     let controls: f32 = fields
         .iter()
-        .map(|f| {
-            LABEL_H
-                + 4.
-                + match &f.control {
-                    Control::Text(_) | Control::Date(_) => LINE_H,
-                    Control::Multiline(_) => MULTILINE_H,
-                    Control::Select { .. } | Control::Multi { .. } => {
-                        let rows = chip_rows(options(&f.field), inner) as f32;
-                        rows * CHIP_H + (rows - 1.) * CHIP_GAP + 4.
-                    }
-                }
+        .map(|f| match &f.control {
+            Control::Toggle { .. } => TOGGLE_H,
+            Control::Text(_) | Control::Date(_) => LABEL_H + 4. + LINE_H,
+            Control::Multiline(_) => LABEL_H + 4. + MULTILINE_H,
+            Control::Select { .. } | Control::Multi { .. } => {
+                let rows = chip_rows(options(&f.field), inner) as f32;
+                LABEL_H + 4. + rows * CHIP_H + (rows - 1.) * CHIP_GAP + 4.
+            }
         })
         .sum::<f32>()
         + FIELD_GAP * fields.len().saturating_sub(1) as f32;
-    let preview = render(template, &Values::new(), Some("‹clipboard›"));
+    let preview = render(&open.template, &values(open, cx), Some("‹clipboard›"));
     let lines = preview.text.lines().count().clamp(1, PREVIEW_LINES) as f32;
-    let preview_h = LABEL_H + 4. + lines * PREVIEW_LINE_H + 16.;
-    let total = HEADER_H + 2. * BODY_PAD + controls + FIELD_GAP + preview_h + FOOTER_H;
+    let errors = preview.errors.len().min(MAX_ERRORS) as f32 * PREVIEW_LINE_H;
+    let preview_h = LABEL_H + 4. + lines * PREVIEW_LINE_H + 16. + errors;
+    let languages = if open.versions.len() > 1 {
+        LANGUAGE_H
+    } else {
+        0.
+    };
+    let total = HEADER_H + languages + 2. * BODY_PAD + controls + FIELD_GAP + preview_h + FOOTER_H;
     total.min(MAX_HEIGHT).ceil()
 }
 
@@ -738,11 +1063,25 @@ impl Render for Form {
         let Some(open) = &self.open else {
             return div().size_full().bg(theme.popover).into_any_element();
         };
-        let preview = render(&open.template, &values(open, cx), Some("‹clipboard›")).text;
+        let preview = render(&open.template, &values(open, cx), Some("‹clipboard›"));
+        let errors = preview.errors;
+        let preview = preview.text;
         let title = open.name.clone();
-        let field_count = open.fields.len();
-        let fields: Vec<AnyElement> = (0..field_count)
-            .filter_map(|i| {
+        let languages = self.languages(cx);
+        let shown = visible(open, cx);
+        // Fields come and go with conditions; the window follows their height.
+        let wanted = height(open, &shown, cx);
+        if (wanted - open.height).abs() > 0.5 {
+            if let Some(open) = &mut self.open {
+                open.height = wanted;
+            }
+            window.resize(gpui::size(px(WIDTH), px(wanted)));
+        }
+        let fields: Vec<AnyElement> = shown
+            .iter()
+            .enumerate()
+            .filter(|(_, shown)| **shown)
+            .filter_map(|(i, _)| {
                 let open = self.open.as_ref()?;
                 let ui = open.fields.get(i)?;
                 Some(self.field(i, ui, window, cx))
@@ -774,6 +1113,7 @@ impl Render for Form {
             .on_action(cx.listener(Self::choice_toggle))
             .on_action(cx.listener(Self::date_next))
             .on_action(cx.listener(Self::date_prev))
+            .on_action(cx.listener(Self::next_language))
             .size_full()
             .font_family(theme.font_family.clone())
             .bg(theme.popover)
@@ -826,6 +1166,7 @@ impl Render for Form {
                             ),
                     ),
             )
+            .children(languages)
             .child(
                 v_flex()
                     .id("fields")
@@ -859,7 +1200,16 @@ impl Render for Form {
                                     .line_height(rems(1.125))
                                     .text_color(theme.foreground.opacity(0.8))
                                     .child(preview),
-                            ),
+                            )
+                            .children(errors.into_iter().take(MAX_ERRORS).map(|e| {
+                                h_flex()
+                                    .h(px(PREVIEW_LINE_H))
+                                    .gap_1p5()
+                                    .text_xs()
+                                    .text_color(theme.danger)
+                                    .child(Icon::new(IconName::TriangleAlert).xsmall())
+                                    .child(div().truncate().child(e))
+                            })),
                     ),
             )
             .child(
