@@ -187,6 +187,33 @@ The audience isn't technical: nobody should have to type `{{…}}` or know about
 
 ---
 
+## M11: Logic, formulas and languages
+
+Text Blaze–style dynamic snippets, without making the user write code.
+
+- **Grammar (`core`).** `{{= formula}}` inserts a computed value; `{{#if …}}…{{#elif …}}…{{#else}}…{{/if}}`
+  inserts text conditionally; `{{name: toggle}}` is a checkbox; `insert="no"` asks a field without inserting
+  it (for fields only used by conditions). Lines holding only block tags or silent fields disappear.
+  Formulas: text, numbers, yes/no and lists; `=`/`==`, `<>`/`!=`, `and`/`&&`, `or`/`||`, `not`/`!`, `&`
+  joins text, `[i]` indexes. Functions in six groups (logic, text, numbers, dates, lists, patterns),
+  including `clipboard()` and regex (`testregex`, `extractregex`, `replaceregex`, via `regex` with size
+  limits). Unknown fields and wrong argument counts are parse errors; runtime problems show under the form
+  preview instead of failing the insert.
+- **Form.** Checkboxes; fields inside a false branch are hidden and skipped by Tab; the window resizes to fit.
+- **Editor.** The modal is replaced by a side panel: an overview ("Add" groups: Ask, Automatic, Logic, and
+  an outline of the snippet) and an editor per tag. Conditions are built from rules (field, is/is not/
+  contains/is empty/is on…, value; all or any), with "Write as a formula" for anything else. Formulas get a
+  live result, field pills and a function reference. If-blocks get "Otherwise if"/"Otherwise", and
+  removing one keeps its first branch's text. Logic chips are magenta, formulas cyan, silent fields dashed.
+- **Languages.** A snippet can have versions per language (`language` + `translations` in
+  `snippets.json`; older files load unchanged). The editor shows tabs once there is more than one, and
+  "Add language" copies the current text. The spotlight shows a language badge and Tab switches it; the
+  form switches with Alt+L, carrying answers over (choices by text, else by position). The last language
+  picked is remembered globally (`preferred_language` in settings), not per snippet.
+- Starters: four "Logic: …" and two "Languages: …" examples.
+
+---
+
 ## M10: Next roadmap section
 
 Plan: the installer (Inno Setup or WiX) and portable build, code signing, the final default hotkey, import/
