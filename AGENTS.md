@@ -1,6 +1,7 @@
 # Snippets: project context for Claude Code
 
-A free, open source text expander / snippet manager for **Windows only** (like TextExpander, Espanso, Text Blaze).
+A free, open source snippet manager for **Windows only**, inserting snippets through a spotlight-style search
+(in the space of TextExpander, Espanso, Text Blaze, but without hijacking typing by default).
 It replaces an earlier Go + Wails version that used ~136 MB across 7 processes. About 92 MB of that was WebView2.
 The main goal of this rewrite is a **tiny, stable, always-on footprint** with an instant UI.
 
@@ -8,7 +9,7 @@ The main goal of this rewrite is a **tiny, stable, always-on footprint** with an
 
 ## Goals (in priority order)
 
-1. **Stability.** The keyboard hook never misses keys, never lags typing, and never gets removed by Windows.
+1. **Stability.** Never interfere with the user's typing. If the optional keyboard hook is enabled, it never misses keys, never lags typing, and never gets removed by Windows.
 2. **Footprint.** One process, target **< 25 MB idle** (private working set in Task Manager). No WebView, no Electron, no runtime to install.
 3. **Speed.** The spotlight appears within one or two frames of the hotkey press. Forms open next to the caret.
 4. **Flexibility.** Dynamic placeholder forms now; scripting and integrations later.
@@ -16,10 +17,18 @@ The main goal of this rewrite is a **tiny, stable, always-on footprint** with an
 
 ## Required scope
 
-- Snippet expansion from typed triggers (e.g. `;hi`)
-- Spotlight search window (global hotkey, fuzzy search, insert on Enter)
+- Spotlight search window (global hotkey, fuzzy search, insert on Enter). This is **the** way snippets get inserted.
 - Dynamic forms for placeholders (`Hi {{name}}`), with window management: position near the caret, return focus, then insert
 - Installer + portable version
+
+## Optional scope: typed triggers (opt-in)
+
+Expanding snippets from typed triggers (e.g. `;hi`) is allowed only as an **opt-in** setting, **off by default**.
+The app must never watch the user's keystrokes unless they deliberately turned this on.
+
+- While it's off, **no keyboard hook is installed** at all (no `WH_KEYBOARD_LL`, no hook thread).
+- Turning it on or off takes effect at runtime by installing or removing the hook.
+- Everything else (spotlight, forms, injection) must work fully without it.
 
 ## Stack
 
@@ -33,25 +42,29 @@ The main goal of this rewrite is a **tiny, stable, always-on footprint** with an
 ```
 crates/
   core/   snippets-core   Pure Rust, NO Windows dependencies. Snippet model, placeholder
-                          parser, trigger matcher, rendering. Fully unit tested.
-  win/    snippets-win    All Win32: keyboard hook thread, text injection (clipboard +
-                          SendInput), focus/caret helpers, global hotkey, tray icon.
+                          parser, rendering, optional trigger matcher. Fully unit tested.
+  win/    snippets-win    All Win32: text injection (clipboard + SendInput), focus/caret
+                          helpers, global hotkey, tray icon, optional keyboard hook thread.
   app/    snippets-app    The binary. Wires threads together and owns the UI.
 ```
 
 UI spikes may live in `crates/spike-slint` and `crates/spike-gpui` until one is chosen.
 
-## Architecture: one process, three threads
+## Architecture: one process, two threads (three with typed triggers)
 
 ```
-Hook thread ──(channel)──▶ Engine thread ──(invoke on UI loop)──▶ UI thread
-WH_KEYBOARD_LL +            trigger matching, placeholder        spotlight + form windows,
-own message loop.           parsing, storage, injection          created at startup and
-Only copies events out.                                          kept HIDDEN, shown on demand
+UI thread ◀──(invoke on UI loop)── Engine thread ◀──(channel)── Hook thread (opt-in only)
+spotlight + form windows,          placeholder parsing,         WH_KEYBOARD_LL + own message
+created at startup and kept        storage, injection,          loop. Only copies events out.
+HIDDEN, shown on demand.           trigger matching (opt-in)    Not started unless enabled.
+Global hotkey via RegisterHotKey.
 ```
+
+The spotlight hotkey uses `RegisterHotKey`, never a keyboard hook.
 
 ## Hard rules
 
+- **No keyboard hook unless typed triggers are enabled.** It's opt-in, off by default, and never installed implicitly.
 - **Never do work inside the low-level keyboard hook callback.** Copy the event, send it on a channel, return immediately. Windows silently removes hooks that exceed `LowLevelHooksTimeout`.
 - **No panics across FFI.** No `unwrap()`/`expect()` in the hook, engine or injection paths. Return `Result`s and log errors.
 - **`snippets-core` must stay platform-free** so it can be tested with plain `cargo test`.
@@ -66,7 +79,7 @@ Only copies events out.                                          kept HIDDEN, sh
 - A normal-privilege app can't inject into elevated (admin) windows because of UIPI. `uiAccess` requires a signed exe installed in Program Files, so it's never possible in portable mode.
 - `SetForegroundWindow` has restrictions. Remember the target HWND before showing any window, and restore it before injecting.
 - For caret position, try `GetGUIThreadInfo` first, then UI Automation, then fall back to the mouse position.
-- Unsigned apps with keyboard hooks get flagged by antivirus. Plan for code signing (e.g. SignPath for OSS) before public releases.
+- Unsigned apps with keyboard hooks get flagged by antivirus. Keeping the hook opt-in helps, but plan for code signing (e.g. SignPath for OSS) before public releases.
 
 ## Conventions
 
