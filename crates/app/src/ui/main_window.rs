@@ -21,6 +21,10 @@ impl MainWindow {
         self.library
             .update(cx, |library, cx| library.set_page(page, cx));
     }
+
+    pub fn library(&self) -> &Entity<Library> {
+        &self.library
+    }
 }
 
 impl Render for MainWindow {

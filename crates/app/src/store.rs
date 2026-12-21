@@ -26,20 +26,40 @@ pub struct SnippetRecord {
     pub id: u64,
     pub name: String,
     pub body: String,
+    /// The folder it's in; `None` for the top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderRecord {
+    pub id: u64,
+    pub name: String,
+    /// Collapsed in the sidebar.
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 struct LibraryFile {
     version: u32,
+    /// Added after version 1 shipped; older files have none.
+    #[serde(default)]
+    folders: Vec<FolderRecord>,
     snippets: Vec<SnippetRecord>,
 }
+
+/// The folder the starter snippets go in on first run.
+pub const EXAMPLES_FOLDER: &str = "Examples";
 
 /// All persistent state. Lives in a GPUI entity on the UI thread; views observe it.
 pub struct Store {
     dir: PathBuf,
     snippets: Vec<SnippetRecord>,
+    folders: Vec<FolderRecord>,
     settings: Settings,
     next_id: u64,
+    next_folder_id: u64,
     library_dirty: bool,
     save_task: Option<Task<()>>,
 }
@@ -48,7 +68,7 @@ impl Store {
     /// Loads both files, seeding the starter snippets on first run.
     pub fn load(dir: &Path) -> Self {
         let library_path = dir.join(LIBRARY_FILE);
-        let (snippets, seeded) = match load_json::<LibraryFile>(&library_path) {
+        let (snippets, folders, seeded) = match load_json::<LibraryFile>(&library_path) {
             Some(lib) => {
                 if lib.version > LIBRARY_VERSION {
                     log::warn!(
@@ -56,20 +76,26 @@ impl Store {
                         lib.version
                     );
                 }
-                (lib.snippets, false)
+                (lib.snippets, lib.folders, false)
             }
             None if library_path.exists() || backup(&library_path).exists() => {
                 // Unreadable files were set aside; start empty rather than seeding demo data
                 // over what the user may want to recover.
-                (Vec::new(), false)
+                (Vec::new(), Vec::new(), false)
             }
-            None => (seed(), true),
+            None => {
+                let (snippets, folder) = seed();
+                (snippets, vec![folder], true)
+            }
         };
         let settings = load_json::<Settings>(&dir.join(SETTINGS_FILE)).unwrap_or_default();
         let next_id = snippets.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+        let next_folder_id = folders.iter().map(|f| f.id).max().unwrap_or(0) + 1;
         let mut store = Self {
             dir: dir.to_owned(),
             snippets,
+            folders,
+            next_folder_id,
             settings,
             next_id,
             library_dirty: seeded,
@@ -98,11 +124,31 @@ impl Store {
         &self.dir
     }
 
-    /// Adds a snippet at the end and returns its id.
-    pub fn add(&mut self, name: String, body: String, cx: &mut Context<Self>) -> u64 {
+    pub fn folders(&self) -> &[FolderRecord] {
+        &self.folders
+    }
+
+    pub fn folder(&self, id: u64) -> Option<&FolderRecord> {
+        self.folders.iter().find(|f| f.id == id)
+    }
+
+    /// Adds a snippet at the end of `folder` (or the top level) and returns its id.
+    pub fn add(
+        &mut self,
+        name: String,
+        body: String,
+        folder: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.snippets.push(SnippetRecord { id, name, body });
+        let folder = folder.filter(|f| self.folder(*f).is_some());
+        self.snippets.push(SnippetRecord {
+            id,
+            name,
+            body,
+            folder,
+        });
         self.library_changed(cx);
         id
     }
@@ -133,6 +179,64 @@ impl Store {
         }
     }
 
+    pub fn set_folder(&mut self, id: u64, folder: Option<u64>, cx: &mut Context<Self>) {
+        let folder = folder.filter(|f| self.folder(*f).is_some());
+        if let Some(s) = self.snippets.iter_mut().find(|s| s.id == id)
+            && s.folder != folder
+        {
+            s.folder = folder;
+            self.library_changed(cx);
+        }
+    }
+
+    /// Adds an empty folder at the end, expanded, and returns its id.
+    pub fn add_folder(&mut self, name: String, cx: &mut Context<Self>) -> u64 {
+        let id = self.next_folder_id;
+        self.next_folder_id += 1;
+        self.folders.push(FolderRecord {
+            id,
+            name,
+            collapsed: false,
+        });
+        self.library_changed(cx);
+        id
+    }
+
+    pub fn rename_folder(&mut self, id: u64, name: String, cx: &mut Context<Self>) {
+        if let Some(f) = self.folders.iter_mut().find(|f| f.id == id)
+            && f.name != name
+        {
+            f.name = name;
+            self.library_changed(cx);
+        }
+    }
+
+    pub fn set_collapsed(&mut self, id: u64, collapsed: bool, cx: &mut Context<Self>) {
+        if let Some(f) = self.folders.iter_mut().find(|f| f.id == id)
+            && f.collapsed != collapsed
+        {
+            f.collapsed = collapsed;
+            self.library_changed(cx);
+        }
+    }
+
+    /// Removes a folder. Its snippets are deleted with it, or moved to the top level.
+    pub fn remove_folder(&mut self, id: u64, delete_snippets: bool, cx: &mut Context<Self>) {
+        let before = self.folders.len();
+        self.folders.retain(|f| f.id != id);
+        if self.folders.len() == before {
+            return;
+        }
+        if delete_snippets {
+            self.snippets.retain(|s| s.folder != Some(id));
+        } else {
+            for s in self.snippets.iter_mut().filter(|s| s.folder == Some(id)) {
+                s.folder = None;
+            }
+        }
+        self.library_changed(cx);
+    }
+
     /// Changes settings and saves them right away (they change rarely).
     pub fn update_settings(&mut self, f: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         let before = self.settings.clone();
@@ -153,6 +257,7 @@ impl Store {
         }
         let file = LibraryFile {
             version: LIBRARY_VERSION,
+            folders: self.folders.clone(),
             snippets: self.snippets.clone(),
         };
         match save_json(&self.dir.join(LIBRARY_FILE), &file) {
@@ -172,16 +277,24 @@ impl Store {
     }
 }
 
-fn seed() -> Vec<SnippetRecord> {
-    crate::snippets::STARTER
+/// The starter snippets, in an Examples folder (closed, so the sidebar starts tidy).
+fn seed() -> (Vec<SnippetRecord>, FolderRecord) {
+    let folder = FolderRecord {
+        id: 1,
+        name: EXAMPLES_FOLDER.to_owned(),
+        collapsed: true,
+    };
+    let snippets = crate::snippets::STARTER
         .iter()
         .zip(1..)
         .map(|(&(name, body), id)| SnippetRecord {
             id,
             name: name.to_owned(),
             body: body.to_owned(),
+            folder: Some(folder.id),
         })
-        .collect()
+        .collect();
+    (snippets, folder)
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -276,6 +389,20 @@ mod tests {
         assert_eq!(load_json::<Vec<i32>>(&path), Some(vec![1]));
         assert!(with_suffix(&path, ".corrupt").exists());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reads_libraries_without_folders() {
+        let old = r#"{"version":1,"snippets":[{"id":3,"name":"a","body":"b"}]}"#;
+        let lib: LibraryFile = serde_json::from_str(old).unwrap();
+        assert!(lib.folders.is_empty());
+        assert_eq!(lib.snippets[0].folder, None);
+        // Top-level snippets don't write a folder key.
+        assert!(
+            !serde_json::to_string(&lib.snippets[0])
+                .unwrap()
+                .contains("folder")
+        );
     }
 
     #[test]

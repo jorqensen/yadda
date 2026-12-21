@@ -1,18 +1,39 @@
 //! The library: the snippet tree in a sidebar, and the editor or settings in a card.
 
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, FontWeight, ScrollHandle, SharedString,
-    Subscription, Window, div, prelude::*, px, rems,
+    AnyElement, App, Context, ElementId, Entity, FontWeight, KeyBinding, ScrollHandle,
+    SharedString, Subscription, Window, actions, div, prelude::*, px, rems,
 };
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
-use snippets_core::{Context as RenderContext, Values, parse};
+use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_component::input::{
+    InlineToken, Input, InputContent, InputEvent, InputState, Textarea, TextareaState,
+};
+use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable, Theme, WindowExt, h_flex, v_flex};
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
 
+use snippets_core::{Context as RenderContext, Tag, TagKind, Values, parse, tags};
+
+use super::chips::{self, ChipKind};
+use super::field_editor::FieldEditor;
 use super::icons::AppIcon;
 use super::settings_view::SettingsView;
 use crate::state::AppState;
-use crate::store::{SnippetRecord, Store};
+use crate::store::{FolderRecord, SnippetRecord, Store};
+
+actions!(library, [CloseSnippet, SaveSnippet]);
+
+const CONTEXT: &str = "Library";
+
+pub fn bind_keys(cx: &mut App) {
+    // Esc that an input doesn't use (or with nothing focused) closes the open snippet.
+    cx.bind_keys([
+        KeyBinding::new("escape", CloseSnippet, Some(CONTEXT)),
+        KeyBinding::new("ctrl-s", SaveSnippet, Some(CONTEXT)),
+    ]);
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -26,6 +47,8 @@ pub struct Library {
     settings: Entity<SettingsView>,
     tree_scroll: ScrollHandle,
     selected: Option<u64>,
+    /// The open snippet's folder as edited; saved with the name and body.
+    draft_folder: Option<u64>,
     filter: Entity<InputState>,
     name: Entity<InputState>,
     body: Entity<TextareaState>,
@@ -39,7 +62,7 @@ impl Library {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Untitled"));
         let body = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Write your snippet. Use {{name}} for a field, {{@date}} for today.")
+                .placeholder("Write your snippet. Use Insert field to add something to fill in.")
         });
         let subscriptions = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
@@ -48,16 +71,17 @@ impl Library {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&name, |this, input, event: &InputEvent, cx| {
-                if let (InputEvent::Change, Some(id)) = (event, this.selected) {
-                    let value = input.read(cx).value().to_string();
-                    this.store.update(cx, |s, cx| s.set_name(id, value, cx));
+            // Edits stay in the editor (a draft) until saved; the spotlight keeps using the
+            // saved snippet meanwhile.
+            cx.subscribe(&name, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
                 }
             }),
-            cx.subscribe(&body, |this, input, event: &InputEvent, cx| {
-                if let (InputEvent::Change, Some(id)) = (event, this.selected) {
-                    let value = input.read(cx).value().to_string();
-                    this.store.update(cx, |s, cx| s.set_body(id, value, cx));
+            cx.subscribe(&body, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.refresh_chips(cx);
+                    cx.notify();
                 }
             }),
         ];
@@ -68,13 +92,28 @@ impl Library {
             settings,
             tree_scroll: ScrollHandle::new(),
             selected: None,
+            draft_folder: None,
             filter,
             name,
             body,
             _subscriptions: subscriptions,
         };
-        let first = library.store.read(cx).snippets().first().map(|s| s.id);
-        library.select(first, window, cx);
+        // Closing the window with unsaved edits asks first.
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            let Some(this) = this.upgrade() else {
+                return true;
+            };
+            if !this.read(cx).is_dirty(cx) {
+                return true;
+            }
+            this.update(cx, |lib, cx| {
+                lib.confirm_leave(|_, window, _| window.remove_window(), window, cx)
+            });
+            false
+        });
+        // Opens on the empty state; nothing is being edited until the user picks a snippet.
+        library.select(None, window, cx);
         library
     }
 
@@ -85,17 +124,191 @@ impl Library {
     fn select(&mut self, id: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = id;
         let record = id.and_then(|id| self.store.read(cx).get(id).cloned());
-        let (name, body) = record.map_or_else(Default::default, |r| (r.name, r.body));
-        // set_value doesn't emit Change, so this doesn't write back to the store.
+        let (name, body, folder) =
+            record.map_or_else(Default::default, |r| (r.name, r.body, r.folder));
+        self.draft_folder = folder;
         self.name.update(cx, |s, cx| s.set_value(name, window, cx));
         self.body.update(cx, |s, cx| s.set_value(body, window, cx));
+        self.refresh_chips(cx);
         cx.notify();
     }
 
+    /// Shows every valid tag in the body as a chip. The text itself keeps the `{{…}}` source.
+    fn refresh_chips(&self, cx: &mut Context<Self>) {
+        self.body.update(cx, |state, cx| {
+            let text = state.value();
+            let mut content = InputContent::new(text.clone());
+            for (i, tag) in tags(&text).into_iter().enumerate() {
+                let source = &text[tag.range.clone()];
+                let token = InlineToken::new(chips::token_id(ChipKind::of(&tag.kind), i), source)
+                    .with_label(chips::label(&tag.kind));
+                // A tag holding a tab can't be a token; it stays text.
+                if let Ok(with) = content.clone().with_token(tag.range, token) {
+                    content = with;
+                }
+            }
+            if let Err(e) = state.set_tokens(content, cx) {
+                // E.g. the caret is inside a tag being typed; the next change retries.
+                log::debug!("chips not updated: {e}");
+            }
+        });
+    }
+
+    /// Replaces `range` of the body with `text` (undoable), and saves.
+    fn replace_body(
+        &mut self,
+        range: Range<usize>,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.body.update(cx, |s, cx| {
+            s.set_selected_range(range, cx);
+            s.replace(text, window, cx);
+            s.focus(window, cx);
+        });
+        self.refresh_chips(cx);
+        cx.notify();
+    }
+
+    /// Opens the field dialog: for a new tag at the caret, or for the tag at `range`.
+    fn open_field_dialog(
+        &mut self,
+        range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let body = self.body.read(cx).value().to_string();
+        let all = tags(&body);
+        // A reused field is edited where it's defined: its first use.
+        let editing = range.clone().and_then(|range| {
+            let tag = all.iter().find(|t| t.range == range)?;
+            match &tag.kind {
+                TagKind::Field { field, first_use: false, .. } => all.iter().find(|t| {
+                    matches!(&t.kind, TagKind::Field { field: f, first_use: true, .. } if f.name == field.name)
+                }),
+                _ => Some(tag),
+            }
+        });
+        let editing_name = editing.and_then(|t| match &t.kind {
+            TagKind::Field { field, .. } => Some(field.name.clone()),
+            _ => None,
+        });
+        let taken: Vec<String> = all
+            .iter()
+            .filter_map(|t| match &t.kind {
+                TagKind::Field { field, .. } => Some(field.name.clone()),
+                _ => None,
+            })
+            .filter(|n| Some(n) != editing_name.as_ref())
+            .collect();
+        let cursor_taken = all.iter().any(|t| t.kind == TagKind::Cursor);
+        let removal = range.as_ref().and_then(|r| removal(&body, &all, r));
+        let target = editing.map(|t| t.range.clone());
+        let editor = cx
+            .new(|cx| FieldEditor::new(editing.map(|t| &t.kind), taken, cursor_taken, window, cx));
+        let insert_at = self.body.read(cx).selected_range();
+        let library = cx.entity().downgrade();
+        let first_build = std::cell::Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first_build.replace(false) {
+                FieldEditor::focus(&editor, window, cx);
+            }
+            let editing = target.is_some();
+            let save = {
+                let (editor, library, target, insert_at) = (
+                    editor.clone(),
+                    library.clone(),
+                    target.clone(),
+                    insert_at.clone(),
+                );
+                // Inserts the tag. False (dialog stays open) if something is missing.
+                Rc::new(move |window: &mut Window, cx: &mut App| -> bool {
+                    let Some(tag) = editor.update(cx, |e, cx| e.build(cx)) else {
+                        return false;
+                    };
+                    let range = target.clone().unwrap_or(insert_at.clone());
+                    let _ = library.update(cx, |lib, cx| lib.replace_body(range, tag, window, cx));
+                    true
+                })
+            };
+            let on_enter = save.clone();
+            let remove = removal.clone().map(|(range, text)| {
+                let library = library.clone();
+                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                    window.close_dialog(cx);
+                    let _ = library.update(cx, |lib, cx| {
+                        lib.replace_body(range.clone(), text.clone(), window, cx)
+                    });
+                }
+            });
+            dialog
+                .title(if editing {
+                    "Edit field"
+                } else {
+                    "Insert field"
+                })
+                .w(px(560.))
+                .child(editor.clone())
+                // Enter confirms, like the Insert button.
+                .on_ok(move |_, window, cx| on_enter(window, cx))
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .when_some(remove, |d, remove| {
+                            d.child(
+                                Button::new("remove-field")
+                                    .ghost()
+                                    .icon(AppIcon::Trash)
+                                    .label("Remove")
+                                    .on_click(remove),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("cancel-field")
+                                .ghost()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("save-field")
+                                .primary()
+                                .label(if editing { "Save" } else { "Insert" })
+                                .on_click(move |_, window, cx| {
+                                    if save(window, cx) {
+                                        window.close_dialog(cx);
+                                    }
+                                }),
+                        ),
+                )
+        });
+    }
+
+    /// A new snippet goes at the top level; the user picks a folder for it explicitly.
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self
-            .store
-            .update(cx, |s, cx| s.add("New snippet".into(), String::new(), cx));
+        self.add_in(None, window, cx);
+    }
+
+    /// Back to the empty state: no snippet open.
+    fn close_snippet(&mut self, _: &CloseSnippet, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_select(None, window, cx);
+    }
+
+    /// A new snippet in `folder`, once the open one's edits are saved or discarded.
+    fn add_in(&mut self, folder: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_leave(
+            move |lib, window, cx| lib.create_in(folder, window, cx),
+            window,
+            cx,
+        );
+    }
+
+    fn create_in(&mut self, folder: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.store.update(cx, |s, cx| {
+            s.add("New snippet".into(), String::new(), folder, cx)
+        });
         self.page = Page::Snippets;
         self.filter.update(cx, |s, cx| s.set_value("", window, cx));
         self.select(Some(id), window, cx);
@@ -103,15 +316,31 @@ impl Library {
         self.name.update(cx, |s, cx| s.focus(window, cx));
     }
 
-    fn duplicate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(record) = self
-            .selected
+    fn selected_record(&self, cx: &App) -> Option<SnippetRecord> {
+        self.selected
             .and_then(|id| self.store.read(cx).get(id).cloned())
-        else {
+    }
+
+    fn duplicate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_leave(
+            |lib, window, cx| lib.duplicate_saved(window, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// Copies the open snippet as saved.
+    fn duplicate_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(record) = self.selected_record(cx) else {
             return;
         };
         let id = self.store.update(cx, |s, cx| {
-            s.add(format!("{} (copy)", record.name), record.body, cx)
+            s.add(
+                format!("{} (copy)", record.name),
+                record.body,
+                record.folder,
+                cx,
+            )
         });
         self.select(Some(id), window, cx);
         self.scroll_to(id, cx);
@@ -121,39 +350,376 @@ impl Library {
         let Some(id) = self.selected else {
             return;
         };
-        // Select the neighbour that takes its place in the list.
-        let snippets = self.store.read(cx).snippets();
-        let pos = snippets.iter().position(|s| s.id == id);
+        // Select the neighbour that takes its place in the sidebar.
+        let order: Vec<u64> = self
+            .rows(cx)
+            .into_iter()
+            .filter_map(|r| match r {
+                Row::Snippet { record, .. } => Some(record.id),
+                Row::Folder { .. } => None,
+            })
+            .collect();
+        let pos = order.iter().position(|&s| s == id);
         let next = pos.and_then(|p| {
-            snippets
+            order
                 .get(p + 1)
-                .or_else(|| p.checked_sub(1).and_then(|p| snippets.get(p)))
-                .map(|s| s.id)
+                .or_else(|| p.checked_sub(1).and_then(|p| order.get(p)))
+                .copied()
         });
         self.store.update(cx, |s, cx| s.remove(id, cx));
         self.select(next, window, cx);
     }
 
-    /// Scrolls the tree so the snippet is visible. Child 0 is the section header.
-    fn scroll_to(&self, id: u64, cx: &App) {
-        if let Some(ix) = self.visible(cx).iter().position(|s| s.id == id) {
+    /// Puts the open snippet in `folder` (`None`: the top level) once saved.
+    fn move_selected(&mut self, folder: Option<u64>, cx: &mut Context<Self>) {
+        if self.selected.is_some() {
+            self.draft_folder = folder;
+            cx.notify();
+        }
+    }
+
+    /// Whether the open snippet has edits that aren't saved.
+    pub fn is_dirty(&self, cx: &App) -> bool {
+        let Some(record) = self.selected_record(cx) else {
+            return false;
+        };
+        let folder = self
+            .draft_folder
+            .filter(|f| self.store.read(cx).folder(*f).is_some());
+        *self.name.read(cx).value() != *record.name
+            // Line endings may be normalised by the editor; they don't count as an edit.
+            || self.body.read(cx).value().replace('\r', "") != record.body.replace('\r', "")
+            || folder != record.folder
+    }
+
+    /// Saves the open snippet's name, body and folder.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        let name = self.name.read(cx).value().to_string();
+        let body = self.body.read(cx).value().to_string();
+        let folder = self.draft_folder;
+        let moved = self.selected_record(cx).is_some_and(|r| r.folder != folder);
+        self.store.update(cx, |s, cx| {
+            s.set_name(id, name, cx);
+            s.set_body(id, body, cx);
+            s.set_folder(id, folder, cx);
+        });
+        if moved {
+            self.scroll_to(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// Save (Ctrl+S). A snippet with a broken field is saved only after a warning.
+    fn save_action(&mut self, _: &SaveSnippet, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_dirty(cx) {
+            return;
+        }
+        if parse(&self.body.read(cx).value()).is_ok() {
+            self.save(cx);
+            return;
+        }
+        let library = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let library = library.clone();
+            alert
+                .title("Save with a broken field?")
+                .description(
+                    "Part of this snippet isn't a valid field, so it will be inserted as plain text.",
+                )
+                .ok_text("Save anyway")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    let _ = library.update(cx, |lib, cx| lib.save(cx));
+                    true
+                })
+        });
+    }
+
+    /// Throws away unsaved edits: back to the saved snippet.
+    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(self.selected, window, cx);
+    }
+
+    /// Runs `then` once the open snippet's unsaved edits are saved or discarded. Asks
+    /// first if there are any; Cancel leaves everything as it is.
+    pub fn confirm_leave(
+        &mut self,
+        then: impl FnOnce(&mut Library, &mut Window, &mut Context<Library>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_dirty(cx) {
+            then(self, window, cx);
+            return;
+        }
+        type Then = Box<dyn FnOnce(&mut Library, &mut Window, &mut Context<Library>)>;
+        let then: Rc<RefCell<Option<Then>>> = Rc::new(RefCell::new(Some(Box::new(then))));
+        let library = cx.entity().downgrade();
+        let name = self.name.read(cx).value().trim().to_owned();
+        let name = if name.is_empty() {
+            "Untitled".to_owned()
+        } else {
+            name
+        };
+        window.open_dialog(cx, move |dialog, _, _| {
+            let finish = |save: bool| {
+                let (library, then) = (library.clone(), then.clone());
+                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                    window.close_dialog(cx);
+                    let Some(then) = then.borrow_mut().take() else {
+                        return;
+                    };
+                    let _ = library.update(cx, |lib, cx| {
+                        if save {
+                            lib.save(cx);
+                        }
+                        then(lib, window, cx);
+                    });
+                }
+            };
+            dialog
+                .title("Unsaved changes")
+                .w(px(420.))
+                .child(format!(
+                    "\u{201c}{name}\u{201d} has changes that aren't saved yet."
+                ))
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(
+                            Button::new("leave-discard")
+                                .ghost()
+                                .label("Discard")
+                                .on_click(finish(false)),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("leave-cancel")
+                                .ghost()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("leave-save")
+                                .primary()
+                                .label("Save")
+                                .on_click(finish(true)),
+                        ),
+                )
+        });
+    }
+
+    /// Opens another snippet (or none), asking about unsaved edits first.
+    fn request_select(&mut self, id: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        if id == self.selected {
+            return;
+        }
+        self.confirm_leave(
+            move |lib, window, cx| lib.select(id, window, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// Asks for a folder name: to rename `existing`, or to create a folder (and move the
+    /// selected snippet into it, if `move_selected`).
+    fn folder_dialog(
+        &mut self,
+        existing: Option<u64>,
+        move_selected: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = existing
+            .and_then(|id| self.store.read(cx).folder(id))
+            .map(|f| f.name.clone())
+            .unwrap_or_default();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Folder name")
+                .default_value(current)
+        });
+        let library = cx.entity().downgrade();
+        let first_build = std::cell::Cell::new(true);
+        let submit = {
+            let (input, library) = (input.clone(), library.clone());
+            move |cx: &mut App| -> bool {
+                let name = input.read(cx).value().trim().to_owned();
+                if name.is_empty() {
+                    return false;
+                }
+                let _ = library.update(cx, |lib, cx| {
+                    let store = lib.store.clone();
+                    match existing {
+                        Some(id) => store.update(cx, |s, cx| s.rename_folder(id, name, cx)),
+                        None => {
+                            let id = store.update(cx, |s, cx| s.add_folder(name, cx));
+                            if move_selected {
+                                lib.move_selected(Some(id), cx);
+                            }
+                        }
+                    }
+                });
+                true
+            }
+        };
+        let submit = std::rc::Rc::new(submit);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first_build.replace(false) {
+                input.update(cx, |s, cx| {
+                    s.focus(window, cx);
+                    s.select_all(window, cx);
+                });
+            }
+            let on_ok = submit.clone();
+            let on_click = submit.clone();
+            dialog
+                .title(if existing.is_some() {
+                    "Rename folder"
+                } else {
+                    "New folder"
+                })
+                .w(px(380.))
+                .child(Input::new(&input))
+                // Enter confirms.
+                .on_ok(move |_, _, cx| on_ok(cx))
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new("cancel-folder")
+                                .ghost()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("save-folder")
+                                .primary()
+                                .label(if existing.is_some() {
+                                    "Rename"
+                                } else {
+                                    "Create"
+                                })
+                                .on_click(move |_, window, cx| {
+                                    if on_click(cx) {
+                                        window.close_dialog(cx);
+                                    }
+                                }),
+                        ),
+                )
+        });
+    }
+
+    /// Deletes a folder. Deleting its snippets too asks first.
+    fn delete_folder(
+        &mut self,
+        id: u64,
+        with_snippets: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let store = self.store.clone();
+        if !with_snippets {
+            store.update(cx, |s, cx| s.remove_folder(id, false, cx));
+            return;
+        }
+        let Some(folder) = store.read(cx).folder(id).cloned() else {
+            return;
+        };
+        let count = store
+            .read(cx)
+            .snippets()
+            .iter()
+            .filter(|s| s.folder == Some(id))
+            .count();
+        let library = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (store, library) = (store.clone(), library.clone());
+            alert
+                .title(format!("Delete \u{201c}{}\u{201d}?", folder.name))
+                .description(match count {
+                    1 => "Its snippet is deleted too.".to_owned(),
+                    n => format!("Its {n} snippets are deleted too."),
+                })
+                .ok_text("Delete")
+                .ok_variant(ButtonVariant::Danger)
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    store.update(cx, |s, cx| s.remove_folder(id, true, cx));
+                    let _ = library.update(cx, |lib, cx| {
+                        if lib.selected_record(cx).is_none() {
+                            lib.select(None, window, cx);
+                        }
+                    });
+                    true
+                })
+        });
+    }
+
+    /// Scrolls the tree so the snippet is visible, opening its folder if it's collapsed.
+    /// Child 0 is the section header.
+    fn scroll_to(&self, id: u64, cx: &mut Context<Self>) {
+        let folder = self.store.read(cx).get(id).and_then(|s| s.folder);
+        if let Some(folder) = folder {
+            self.store
+                .update(cx, |s, cx| s.set_collapsed(folder, false, cx));
+        }
+        let ix = self
+            .rows(cx)
+            .iter()
+            .position(|r| matches!(r, Row::Snippet { record, .. } if record.id == id));
+        if let Some(ix) = ix {
             self.tree_scroll.scroll_to_item(ix + 1);
         }
     }
 
-    fn visible(&self, cx: &App) -> Vec<SnippetRecord> {
+    /// The sidebar's rows: folders (each followed by its snippets when open), then the
+    /// snippets outside any folder. While searching, only matches show, folders opened.
+    fn rows(&self, cx: &App) -> Vec<Row> {
         let filter = self.filter.read(cx).value().to_lowercase();
-        self.store
-            .read(cx)
-            .snippets()
-            .iter()
-            .filter(|s| {
-                filter.is_empty()
-                    || s.name.to_lowercase().contains(&filter)
-                    || s.body.to_lowercase().contains(&filter)
-            })
-            .cloned()
-            .collect()
+        let store = self.store.read(cx);
+        let matches = |s: &&SnippetRecord| {
+            filter.is_empty()
+                || s.name.to_lowercase().contains(&filter)
+                || s.body.to_lowercase().contains(&filter)
+        };
+        let in_folder = |folder: Option<u64>| {
+            store
+                .snippets()
+                .iter()
+                .filter(move |s| s.folder == folder)
+                .filter(matches)
+        };
+        let mut rows = Vec::new();
+        for folder in store.folders() {
+            let children: Vec<&SnippetRecord> = in_folder(Some(folder.id)).collect();
+            if !filter.is_empty() && children.is_empty() {
+                continue;
+            }
+            let open = !filter.is_empty() || !folder.collapsed;
+            rows.push(Row::Folder {
+                folder: folder.clone(),
+                count: children.len(),
+                open,
+            });
+            if open {
+                rows.extend(children.into_iter().map(|s| Row::Snippet {
+                    record: s.clone(),
+                    nested: true,
+                }));
+            }
+        }
+        rows.extend(in_folder(None).map(|s| Row::Snippet {
+            record: s.clone(),
+            nested: false,
+        }));
+        rows
     }
 
     fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -163,84 +729,119 @@ impl Library {
         }
     }
 
-    /// The snippet tree. One section for now; folders become more (collapsible) sections.
+    /// Shows the selected snippet's folder; its menu moves the snippet.
+    fn folder_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let current = self.draft_folder.filter(|f| store.folder(*f).is_some());
+        let label = current
+            .and_then(|id| store.folder(id))
+            .map_or_else(|| "No folder".to_owned(), |f| f.name.clone());
+        let folders: Vec<(u64, String)> = store
+            .folders()
+            .iter()
+            .map(|f| (f.id, f.name.clone()))
+            .collect();
+        let library = cx.entity().downgrade();
+        Button::new("folder")
+            .ghost()
+            .xsmall()
+            .icon(AppIcon::Folder)
+            .label(label)
+            .dropdown_caret(true)
+            .tooltip("Move to folder")
+            .dropdown_menu(move |menu, _, _| {
+                let move_to = |folder: Option<u64>| {
+                    let library = library.clone();
+                    move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                        let _ = library.update(cx, |lib, cx| lib.move_selected(folder, cx));
+                    }
+                };
+                let mut menu = menu.item(
+                    PopupMenuItem::new("No folder")
+                        .checked(current.is_none())
+                        .on_click(move_to(None)),
+                );
+                for (id, name) in &folders {
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(current == Some(*id))
+                            .on_click(move_to(Some(*id))),
+                    );
+                }
+                let library = library.clone();
+                menu.separator().item(
+                    PopupMenuItem::new("New folder…")
+                        .icon(AppIcon::FolderPlus)
+                        .on_click(move |_, window, cx| {
+                            let _ = library
+                                .update(cx, |lib, cx| lib.folder_dialog(None, true, window, cx));
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The snippet tree: collapsible folders, then snippets outside any folder.
     fn tree(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let visible = self.visible(cx);
+        let rows = self.rows(cx);
         let total = self.store.read(cx).snippets().len();
-        let theme = cx.theme();
+        let shown = rows
+            .iter()
+            .filter(|r| matches!(r, Row::Snippet { .. }))
+            .count();
+        let theme = cx.theme().clone();
         let filtering = !self.filter.read(cx).value().is_empty();
+        let dirty = if self.is_dirty(cx) {
+            self.selected
+        } else {
+            None
+        };
         let on_editor = self.page == Page::Snippets;
 
         let header = h_flex()
             .px_2()
             .pt_1()
             .pb_1p5()
+            .flex_none()
             .justify_between()
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.muted_foreground)
             .child(if filtering { "Results" } else { "All snippets" })
             .child(if filtering {
-                format!("{} of {total}", visible.len())
+                format!("{shown} of {total}")
             } else {
                 total.to_string()
             });
 
-        let empty = visible.is_empty().then(|| {
+        let empty = rows.is_empty().then(|| {
             div()
                 .px_2()
                 .py_4()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(if total == 0 {
-                    "No snippets yet"
-                } else {
+                .child(if filtering {
                     "Nothing matches your search"
+                } else {
+                    "No snippets yet"
                 })
         });
 
-        let rows = visible.into_iter().map(|s| {
-            let selected = on_editor && self.selected == Some(s.id);
-            let id = s.id;
-            let name = if s.name.trim().is_empty() {
-                SharedString::from("Untitled")
-            } else {
-                SharedString::from(s.name)
-            };
-            // Snippets with fields get a different icon, so they're easy to spot.
-            let icon = if s.body.contains("{{") {
-                AppIcon::Braces
-            } else {
-                AppIcon::FileText
-            };
-            let (fg, icon_fg) = if selected {
-                (
-                    theme.sidebar_accent_foreground,
-                    theme.sidebar_accent_foreground,
-                )
-            } else {
-                (theme.sidebar_foreground, theme.muted_foreground)
-            };
-            h_flex()
-                .id(ElementId::Integer(id))
-                .h(px(32.))
-                .px_2()
-                .gap_2p5()
-                .rounded_md()
-                .cursor_pointer()
-                .text_sm()
-                .text_color(fg)
-                .when(selected, |d| d.bg(theme.sidebar_accent))
-                .when(!selected, |d| {
-                    d.hover(|st| st.bg(theme.sidebar_accent.opacity(0.5)))
-                })
-                .child(Icon::new(icon).small().text_color(icon_fg))
-                .child(div().flex_1().min_w_0().truncate().child(name))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_page(Page::Snippets, cx);
-                    this.select(Some(id), window, cx);
-                }))
-        });
+        let rows: Vec<AnyElement> = rows
+            .into_iter()
+            .map(|row| match row {
+                Row::Folder {
+                    folder,
+                    count,
+                    open,
+                } => self.folder_row(folder, count, open, filtering, &theme, cx),
+                Row::Snippet { record, nested } => {
+                    let selected = on_editor && self.selected == Some(record.id);
+                    let unsaved = dirty == Some(record.id);
+                    snippet_row(record, nested, selected, unsaved, &theme, cx)
+                }
+            })
+            .collect();
 
         div()
             .id("snippet-tree")
@@ -251,10 +852,107 @@ impl Library {
             .px_3()
             .flex()
             .flex_col()
-            .gap_px()
             .child(header)
             .children(empty)
             .children(rows)
+    }
+
+    fn folder_row(
+        &self,
+        folder: FolderRecord,
+        count: usize,
+        open: bool,
+        filtering: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = folder.id;
+        let library = cx.entity().downgrade();
+        h_flex()
+            .id(ElementId::NamedInteger("folder".into(), id))
+            // Rows keep their height; the tree scrolls instead of squeezing them.
+            .flex_none()
+            .h(px(ROW_INNER_H))
+            .my(px((ROW_H - ROW_INNER_H) / 2.))
+            .px_2()
+            .gap_2()
+            .rounded_md()
+            .cursor_pointer()
+            .text_sm()
+            .text_color(theme.sidebar_foreground)
+            .hover(|st| st.bg(theme.sidebar_accent.opacity(0.5)))
+            .child(
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .xsmall()
+                .text_color(theme.muted_foreground),
+            )
+            .child(
+                Icon::new(if open {
+                    AppIcon::FolderOpen
+                } else {
+                    AppIcon::Folder
+                })
+                .small()
+                .text_color(theme.muted_foreground),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(SharedString::from(folder.name)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(count.to_string()),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                // While searching, every folder with results is shown open.
+                if !filtering {
+                    this.store.update(cx, |s, cx| s.set_collapsed(id, open, cx));
+                }
+            }))
+            .context_menu(move |menu, _, _| {
+                let action = |f: fn(&mut Library, u64, &mut Window, &mut Context<Library>)| {
+                    let library = library.clone();
+                    move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                        let _ = library.update(cx, |lib, cx| f(lib, id, window, cx));
+                    }
+                };
+                menu.item(
+                    PopupMenuItem::new("New snippet here")
+                        .icon(AppIcon::Plus)
+                        .on_click(action(|lib, id, window, cx| {
+                            lib.add_in(Some(id), window, cx)
+                        })),
+                )
+                .item(
+                    PopupMenuItem::new("Rename…").on_click(action(|lib, id, window, cx| {
+                        lib.folder_dialog(Some(id), false, window, cx)
+                    })),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Delete folder, keep its snippets").on_click(action(
+                        |lib, id, window, cx| lib.delete_folder(id, false, window, cx),
+                    )),
+                )
+                .item(
+                    PopupMenuItem::new("Delete folder and its snippets…")
+                        .danger()
+                        .on_click(action(|lib, id, window, cx| {
+                            lib.delete_folder(id, true, window, cx)
+                        })),
+                )
+            })
+            .into_any_element()
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -284,6 +982,15 @@ impl Library {
                                     .text_color(theme.muted_foreground),
                             ),
                         ),
+                    )
+                    .child(
+                        Button::new("new-folder")
+                            .icon(AppIcon::FolderPlus)
+                            .ghost()
+                            .tooltip("New folder")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.folder_dialog(None, false, window, cx)
+                            })),
                     )
                     .child(
                         Button::new("new")
@@ -382,7 +1089,10 @@ impl Library {
                 .into_any_element();
         }
 
+        let library = cx.entity().downgrade();
         let (summary, error, preview) = self.preview(cx);
+        let folder_button = self.folder_button(cx);
+        let dirty = self.is_dirty(cx);
         let theme = cx.theme();
         let status_color = if error {
             theme.danger
@@ -409,24 +1119,55 @@ impl Library {
                                     .child(Input::new(&self.name).appearance(false).large()),
                             )
                             .child(
-                                h_flex()
-                                    .px_3()
-                                    .gap_1p5()
-                                    .text_xs()
-                                    .text_color(status_color)
-                                    .when(error, |d| {
-                                        d.child(
-                                            Icon::new(IconName::CircleAlert)
-                                                .xsmall()
-                                                .text_color(status_color),
-                                        )
-                                    })
-                                    .child(summary),
+                                h_flex().pl_1().gap_2().child(folder_button).child(
+                                    h_flex()
+                                        .gap_1p5()
+                                        .text_xs()
+                                        .text_color(status_color)
+                                        .when(error, |d| {
+                                            d.child(
+                                                Icon::new(IconName::CircleAlert)
+                                                    .xsmall()
+                                                    .text_color(status_color),
+                                            )
+                                        })
+                                        .child(summary),
+                                ),
                             ),
                     )
                     .child(
                         h_flex()
                             .gap_1()
+                            .when(dirty, |d| {
+                                d.child(
+                                    Button::new("discard")
+                                        .ghost()
+                                        .label("Discard")
+                                        .tooltip("Undo all changes since the last save")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.discard(window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("save")
+                                        .primary()
+                                        .label("Save")
+                                        .tooltip("Save (Ctrl+S)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_action(&SaveSnippet, window, cx)
+                                        })),
+                                )
+                                .child(div().w(px(8.)))
+                            })
+                            .child(
+                                Button::new("insert-field")
+                                    .icon(AppIcon::Plus)
+                                    .label("Insert field")
+                                    .outline()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_field_dialog(None, window, cx)
+                                    })),
+                            )
                             .child(
                                 Button::new("duplicate")
                                     .icon(AppIcon::Copy)
@@ -444,17 +1185,41 @@ impl Library {
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.delete(window, cx)),
                                     ),
+                            )
+                            .child(
+                                Button::new("close-snippet")
+                                    .icon(IconName::Close)
+                                    .ghost()
+                                    .tooltip("Close (Esc)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_snippet(&CloseSnippet, window, cx)
+                                    })),
                             ),
                     ),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .px_6()
-                    .pt_4()
-                    .pb_4()
-                    .child(Textarea::new(&self.body).appearance(false).h_full()),
+                div().flex_1().min_h_0().px_6().pt_4().pb_4().child(
+                    Textarea::new(&self.body)
+                        .appearance(false)
+                        .h_full()
+                        .token(|token, _, cx| {
+                            let kind =
+                                chips::kind_of_token(token.token().id()).unwrap_or(ChipKind::Text);
+                            chips::chip(
+                                kind,
+                                token.token().label().clone(),
+                                token.is_selected(),
+                                token.line_height(),
+                                cx,
+                            )
+                        })
+                        .on_token_click(move |event, window, cx| {
+                            let range = event.range();
+                            let _ = library.update(cx, |lib, cx| {
+                                lib.open_field_dialog(Some(range), window, cx)
+                            });
+                        }),
+                ),
             )
             .when_some(preview, |d, text| {
                 d.child(
@@ -497,6 +1262,9 @@ impl Render for Library {
         };
         let theme = cx.theme();
         h_flex()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(Self::close_snippet))
+            .on_action(cx.listener(Self::save_action))
             .size_full()
             .bg(theme.sidebar)
             .text_color(theme.foreground)
@@ -514,5 +1282,159 @@ impl Render for Library {
                         .child(content),
                 ),
             )
+    }
+}
+
+/// The edit that removes the chip at `range`: the range to replace and its replacement.
+/// Removing a field's first use moves its definition (label, type, choices) to the next use,
+/// so the uses that remain keep their settings.
+fn removal(body: &str, all: &[Tag], range: &Range<usize>) -> Option<(Range<usize>, String)> {
+    let clicked = all.iter().find(|t| t.range == *range)?;
+    let TagKind::Field {
+        field,
+        first_use: true,
+        ..
+    } = &clicked.kind
+    else {
+        return Some((range.clone(), String::new()));
+    };
+    let next = all.iter().find(|t| {
+        t.range.start > range.start
+            && matches!(&t.kind, TagKind::Field { field: f, .. } if f.name == field.name)
+    });
+    Some(match next {
+        Some(next) => {
+            let between = body.get(range.end..next.range.start)?;
+            let definition = body.get(range.clone())?;
+            (
+                range.start..next.range.end,
+                format!("{between}{definition}"),
+            )
+        }
+        None => (range.clone(), String::new()),
+    })
+}
+
+/// Height of a sidebar row, and of its highlight inside it.
+const ROW_H: f32 = 36.;
+const ROW_INNER_H: f32 = 32.;
+/// Where a folder's tree line runs: under the middle of its chevron (row padding 8 +
+/// half the 12px icon).
+const TREE_LINE_X: f32 = 14.;
+
+/// A row of the sidebar tree.
+enum Row {
+    Folder {
+        folder: FolderRecord,
+        /// Snippets shown in it (all of them, or the matches while searching).
+        count: usize,
+        open: bool,
+    },
+    Snippet {
+        record: SnippetRecord,
+        /// Inside a folder: indented.
+        nested: bool,
+    },
+}
+
+fn snippet_row(
+    record: SnippetRecord,
+    nested: bool,
+    selected: bool,
+    unsaved: bool,
+    theme: &Theme,
+    cx: &mut Context<Library>,
+) -> AnyElement {
+    let id = record.id;
+    let name = if record.name.trim().is_empty() {
+        SharedString::from("Untitled")
+    } else {
+        SharedString::from(record.name)
+    };
+    // Snippets with fields get a different icon, so they're easy to spot.
+    let icon = if record.body.contains("{{") {
+        AppIcon::Braces
+    } else {
+        AppIcon::FileText
+    };
+    let (fg, icon_fg) = if selected {
+        (
+            theme.sidebar_accent_foreground,
+            theme.sidebar_accent_foreground,
+        )
+    } else {
+        (theme.sidebar_foreground, theme.muted_foreground)
+    };
+    let row = h_flex()
+        .id(ElementId::Integer(id))
+        .flex_1()
+        .min_w_0()
+        .h(px(ROW_INNER_H))
+        .px_2()
+        .gap_2p5()
+        .rounded_md()
+        .cursor_pointer()
+        .text_sm()
+        .text_color(fg)
+        .when(selected, |d| {
+            d.bg(theme.sidebar_accent).font_weight(FontWeight::MEDIUM)
+        })
+        .when(!selected, |d| {
+            d.hover(|st| st.bg(theme.sidebar_accent.opacity(0.45)))
+        })
+        .child(Icon::new(icon).small().text_color(icon_fg))
+        .child(div().flex_1().min_w_0().truncate().child(name))
+        // Unsaved changes.
+        .when(unsaved, |d| {
+            d.child(div().size(px(7.)).flex_none().rounded_full().bg(theme.blue))
+        })
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.open_page(Page::Snippets, cx);
+            this.request_select(Some(id), window, cx);
+        }));
+    // Inside a folder: a tree line under the folder's chevron, then the row, so the
+    // highlight starts at the indent rather than at the sidebar's edge.
+    h_flex()
+        .h(px(ROW_H))
+        .flex_none()
+        .when(nested, |d| {
+            d.child(
+                div()
+                    .w(px(TREE_LINE_X))
+                    .h_full()
+                    .flex_none()
+                    .border_r_1()
+                    .border_color(theme.border),
+            )
+            .child(div().w(px(6.)).flex_none())
+        })
+        .child(row)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::removal;
+    use snippets_core::tags;
+
+    fn remove(body: &str, nth: usize) -> String {
+        let all = tags(body);
+        let (range, text) = removal(body, &all, &all[nth].range).unwrap();
+        let mut out = body.to_owned();
+        out.replace_range(range, &text);
+        out
+    }
+
+    #[test]
+    fn removes_a_chip() {
+        assert_eq!(remove("a {{x}} b {{@date}}", 1), "a {{x}} b ");
+        assert_eq!(remove("a {{x}} b", 0), "a  b");
+    }
+
+    #[test]
+    fn keeps_a_reused_field_defined() {
+        let body = "{{n label=\"Name\"}} and {{n}} and {{n}}";
+        assert_eq!(remove(body, 0), " and {{n label=\"Name\"}} and {{n}}");
+        assert_eq!(remove(body, 1), "{{n label=\"Name\"}} and  and {{n}}");
     }
 }

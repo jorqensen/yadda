@@ -127,6 +127,7 @@ fn main() -> ExitCode {
             ui::text_input::bind_keys(cx);
             ui::spotlight::bind_keys(cx);
             ui::form::bind_keys(cx);
+            ui::library::bind_keys(cx);
             let store = cx.new(|_| store);
             AppState::init(store.clone(), engine_tx, app_shell, cx);
             state::apply_theme(cx);

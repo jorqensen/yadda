@@ -1,4 +1,6 @@
+pub mod chips;
 pub mod chrome;
+pub mod field_editor;
 pub mod form;
 pub mod icons;
 pub mod library;

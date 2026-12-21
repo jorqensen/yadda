@@ -7,6 +7,7 @@ use snippets_core::{Match, Snippet, Values, parse, search};
 use std::rc::Rc;
 
 use super::Popup;
+use super::chips;
 use super::form;
 use super::icons::AppIcon;
 use super::text_input::TextInput;
@@ -186,12 +187,14 @@ impl Spotlight {
         };
         let name = StyledText::new(SharedString::from(snippet.name.clone()))
             .with_highlights(m.highlights.iter().map(move |r| (r.clone(), highlight)));
-        let first_line = snippet
-            .body
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("")
-            .to_owned();
+        // Fields read as their labels, set apart, instead of `{{…}}`.
+        let (line, labels) = chips::summary_line(&snippet.body);
+        let label_style = HighlightStyle {
+            font_weight: Some(FontWeight::MEDIUM),
+            ..Default::default()
+        };
+        let first_line = StyledText::new(SharedString::from(line))
+            .with_highlights(labels.into_iter().map(move |r| (r, label_style)));
         let icon = if snippet.body.contains("{{") {
             AppIcon::Braces
         } else {

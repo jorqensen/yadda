@@ -50,8 +50,34 @@ pub fn handle_shell_event(event: ShellEvent, cx: &mut App) {
     }
 }
 
-/// Saves pending changes and ends the message loop.
+/// Quits, after asking about unsaved edits in the main window (Cancel keeps running).
 pub fn quit(cx: &mut App) {
+    if let Some(handle) = cx.global::<AppState>().main_window {
+        let asked = handle.update(cx, |root, window, cx| {
+            let Ok(view) = root.view().clone().downcast::<MainWindow>() else {
+                return false;
+            };
+            let library = view.read(cx).library().clone();
+            if !library.read(cx).is_dirty(cx) {
+                return false;
+            }
+            if let Some(hwnd) = hwnd(window) {
+                snippets_win::bring_to_front(hwnd);
+            }
+            library.update(cx, |lib, cx| {
+                lib.confirm_leave(|_, _, cx| finish_quit(cx), window, cx)
+            });
+            true
+        });
+        if asked.unwrap_or(false) {
+            return;
+        }
+    }
+    finish_quit(cx);
+}
+
+/// Saves pending changes and ends the message loop.
+fn finish_quit(cx: &mut App) {
     let store = cx.global::<AppState>().store.clone();
     store.update(cx, |store, _| store.flush());
     snippets_win::quit();

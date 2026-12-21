@@ -6,36 +6,54 @@ use gpui_component::IconNamed;
 #[derive(Debug, Clone, Copy)]
 pub enum AppIcon {
     Braces,
+    Calendar,
+    ChevronDown,
+    Clipboard,
+    Clock,
     Copy,
     FileText,
+    Folder,
     FolderOpen,
+    FolderPlus,
     Keyboard,
+    ListChecks,
     Monitor,
     Moon,
     Plus,
     Search,
     Settings,
     Sun,
+    Text,
     TextCursorInput,
     Trash,
+    Type,
 }
 
 impl IconNamed for AppIcon {
     fn path(self) -> SharedString {
         let name = match self {
             AppIcon::Braces => "braces",
+            AppIcon::Calendar => "calendar",
+            AppIcon::ChevronDown => "chevron-down",
+            AppIcon::Clipboard => "clipboard",
+            AppIcon::Clock => "clock",
             AppIcon::Copy => "copy",
             AppIcon::FileText => "file-text",
+            AppIcon::Folder => "folder",
             AppIcon::FolderOpen => "folder-open",
+            AppIcon::FolderPlus => "folder-plus",
             AppIcon::Keyboard => "keyboard",
+            AppIcon::ListChecks => "list-checks",
             AppIcon::Monitor => "monitor",
             AppIcon::Moon => "moon",
             AppIcon::Plus => "plus",
             AppIcon::Search => "search",
             AppIcon::Settings => "settings",
             AppIcon::Sun => "sun",
+            AppIcon::Text => "text",
             AppIcon::TextCursorInput => "text-cursor-input",
             AppIcon::Trash => "trash",
+            AppIcon::Type => "type",
         };
         format!("icons/{name}.svg").into()
     }
