@@ -4,10 +4,12 @@
 use std::ops::Range;
 
 use gpui::prelude::FluentBuilder;
-use gpui::{App, FontWeight, IntoElement, ParentElement, Pixels, SharedString, Styled, div, px};
+use gpui::{
+    AnyElement, App, FontWeight, IntoElement, ParentElement, Pixels, SharedString, Styled, div, px,
+};
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
-use snippets_core::expr::Condition;
-use snippets_core::{FieldKind, Tag, TagKind, tags};
+use snippets_core::expr::{Condition, RuleOp};
+use snippets_core::{Field, FieldKind, Tag, TagKind, tags_with};
 
 use super::icons::AppIcon;
 
@@ -43,8 +45,8 @@ pub enum Family {
 }
 
 impl ChipKind {
-    /// Kinds the form asks the user to fill in.
-    pub const ASKED: [Self; 6] = [
+    /// What the form can ask for. A checkbox's answer only decides what's inserted.
+    pub const FORM: [Self; 6] = [
         Self::Text,
         Self::Multiline,
         Self::Date,
@@ -52,21 +54,20 @@ impl ChipKind {
         Self::Multi,
         Self::Toggle,
     ];
+    /// What's inserted without asking, as the editor offers it.
+    pub const VALUES: [Self; 5] = [
+        Self::Today,
+        Self::Time,
+        Self::Clipboard,
+        Self::Formula,
+        Self::Cursor,
+    ];
     /// Kinds filled in automatically when inserting.
     pub const AUTOMATIC: [Self; 4] = [Self::Today, Self::Time, Self::Clipboard, Self::Cursor];
-    /// Logic that can be added on its own; `ElseIf`, `Else` and `EndIf` belong to an `If`.
-    pub const LOGIC: [Self; 2] = [Self::If, Self::Formula];
 
     pub fn of(tag: &TagKind) -> Self {
         match tag {
-            TagKind::Field { field, .. } => match field.kind {
-                FieldKind::Text { .. } => Self::Text,
-                FieldKind::Multiline { .. } => Self::Multiline,
-                FieldKind::Date { .. } => Self::Date,
-                FieldKind::Select { .. } => Self::Select,
-                FieldKind::Multi { .. } => Self::Multi,
-                FieldKind::Toggle { .. } => Self::Toggle,
-            },
+            TagKind::Field { field, .. } => Self::of_field(&field.kind),
             TagKind::Date(_) => Self::Today,
             TagKind::Time(_) => Self::Time,
             TagKind::Clipboard => Self::Clipboard,
@@ -79,8 +80,19 @@ impl ChipKind {
         }
     }
 
+    pub fn of_field(kind: &FieldKind) -> Self {
+        match kind {
+            FieldKind::Text { .. } => Self::Text,
+            FieldKind::Multiline { .. } => Self::Multiline,
+            FieldKind::Date { .. } => Self::Date,
+            FieldKind::Select { .. } => Self::Select,
+            FieldKind::Multi { .. } => Self::Multi,
+            FieldKind::Toggle { .. } => Self::Toggle,
+        }
+    }
+
     pub fn family(self) -> Family {
-        if Self::ASKED.contains(&self) {
+        if Self::FORM.contains(&self) {
             Family::Field
         } else if Self::AUTOMATIC.contains(&self) {
             Family::Automatic
@@ -160,7 +172,7 @@ impl ChipKind {
     }
 
     fn from_key(key: &str) -> Option<Self> {
-        Self::ASKED
+        Self::FORM
             .into_iter()
             .chain(Self::AUTOMATIC)
             .chain([
@@ -174,19 +186,38 @@ impl ChipKind {
     }
 }
 
-/// The label of the field called `name`, from the snippet's tags.
-fn field_label(name: &str, all: &[Tag]) -> String {
-    all.iter()
-        .find_map(|t| match &t.kind {
-            TagKind::Field { field, .. } if field.name == name => Some(field.label().to_owned()),
-            _ => None,
-        })
-        .unwrap_or_else(|| name.to_owned())
+/// Every field of a snippet: its options, then those its text defines.
+pub fn fields(options: &[Field], tags: &[Tag]) -> Vec<Field> {
+    let inline = tags.iter().filter_map(|t| match &t.kind {
+        TagKind::Field {
+            field,
+            first_use: true,
+            ..
+        } => Some(field.clone()),
+        _ => None,
+    });
+    options.iter().cloned().chain(inline).collect()
+}
+
+/// The label of the field called `name`.
+fn field_label(name: &str, fields: &[Field]) -> String {
+    fields
+        .iter()
+        .find(|f| f.name == name)
+        .map_or(name, Field::label)
+        .to_owned()
+}
+
+/// The field, if a condition only asks whether that checkbox is on.
+pub fn single_option(source: &str) -> Option<String> {
+    let mut rules = Condition::from_source(source)?.rules;
+    let rule = rules.pop()?;
+    (rules.is_empty() && rule.op == RuleOp::IsOn).then_some(rule.field)
 }
 
 /// A condition in words, e.g. `Tone is Formal and Urgent is on`. A formula the builder
 /// can't show is given as written.
-pub fn describe_condition(source: &str, all: &[Tag]) -> String {
+pub fn describe_condition(source: &str, fields: &[Field]) -> String {
     let Some(condition) = Condition::from_source(source) else {
         return source.to_owned();
     };
@@ -195,7 +226,7 @@ pub fn describe_condition(source: &str, all: &[Tag]) -> String {
         .rules
         .iter()
         .map(|rule| {
-            let field = field_label(&rule.field, all);
+            let field = field_label(&rule.field, fields);
             if rule.op.takes_value() {
                 format!("{field} {} {}", rule.op.label(), rule.value)
             } else {
@@ -215,17 +246,21 @@ fn shorten(s: &str, max: usize) -> String {
 }
 
 /// What a chip says: the field's label, the built-in's name, the condition in words.
-/// `all` is every tag of the snippet, for field labels.
-pub fn label(tag: &TagKind, all: &[Tag]) -> String {
+/// `fields` is every field of the snippet, for their labels. Optional text says just what
+/// turns it on.
+pub fn label(tag: &TagKind, fields: &[Field]) -> String {
     match tag {
         TagKind::Field { field, .. } => field.label().to_owned(),
         TagKind::Cursor => "Cursor".to_owned(),
         TagKind::Formula(source) => format!("= {}", shorten(source, 32)),
-        TagKind::If(source) => format!("If {}", shorten(&describe_condition(source, all), 40)),
+        TagKind::If(source) => match single_option(source) {
+            Some(name) => shorten(&field_label(&name, fields), 40),
+            None => format!("If {}", shorten(&describe_condition(source, fields), 40)),
+        },
         TagKind::ElseIf(source) => {
             format!(
                 "Otherwise if {}",
-                shorten(&describe_condition(source, all), 32)
+                shorten(&describe_condition(source, fields), 32)
             )
         }
         TagKind::Else => "Otherwise".to_owned(),
@@ -269,7 +304,7 @@ pub fn chip(
     hidden: bool,
     height: Pixels,
     cx: &App,
-) -> impl IntoElement + use<> {
+) -> AnyElement {
     let theme = cx.theme();
     // Fields (asked for) are blue, logic magenta, automatic values neutral. Selected (e.g. by
     // Shift+arrows) shows as a stronger tint.
@@ -290,6 +325,15 @@ pub fn chip(
     };
     // Styled like an inline word (a mention), not a button: the text's own size, a tight
     // tint and no border, so the spaces around it read as they do between words.
+    if kind == ChipKind::EndIf {
+        // Only marks where the tinted text ends.
+        return div()
+            .h(height - px(4.))
+            .w(px(4.))
+            .rounded(px(2.))
+            .bg(fg.opacity(if selected { 0.8 } else { 0.3 }))
+            .into_any_element();
+    }
     h_flex()
         .h(height - px(4.))
         .px(px(3.))
@@ -306,13 +350,15 @@ pub fn chip(
         .font_weight(FontWeight::MEDIUM)
         .child(Icon::new(kind.icon()).xsmall())
         .child(div().whitespace_nowrap().child(label))
+        .into_any_element()
 }
 
 /// A line of `body` for a one-line summary, with each tag replaced by its chip label.
 /// Tags that insert nothing are left out. Returns the text and the ranges of the labels,
 /// for highlighting.
-pub fn summary_line(body: &str) -> (String, Vec<Range<usize>>) {
-    let all = tags(body);
+pub fn summary_line(options: &[Field], body: &str) -> (String, Vec<Range<usize>>) {
+    let all = tags_with(options, body);
+    let fields = fields(options, &all);
     let line_start = body
         .lines()
         .find(|l| !l.trim().is_empty())
@@ -329,7 +375,7 @@ pub fn summary_line(body: &str) -> (String, Vec<Range<usize>>) {
         text.push_str(&body[pos..tag.range.start]);
         if tag.kind != TagKind::Cursor && !is_silent(&tag.kind) {
             let start = text.len();
-            text.push_str(&label(&tag.kind, &all));
+            text.push_str(&label(&tag.kind, &fields));
             labels.push(start..text.len());
         }
         pos = tag.range.end;
@@ -341,11 +387,14 @@ pub fn summary_line(body: &str) -> (String, Vec<Range<usize>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use snippets_core::tags;
 
     #[test]
     fn summary_replaces_tags() {
-        let (text, labels) =
-            summary_line("\nHi {{name label=\"Name\"}}, see you {{@date}}{{@cursor}} {{bad");
+        let (text, labels) = summary_line(
+            &[],
+            "\nHi {{name label=\"Name\"}}, see you {{@date}}{{@cursor}} {{bad",
+        );
         assert_eq!(text, "Hi Name, see you Today's date {{bad");
         assert_eq!(&text[labels[0].clone()], "Name");
         assert_eq!(&text[labels[1].clone()], "Today's date");
@@ -353,18 +402,28 @@ mod tests {
 
     #[test]
     fn summary_skips_silent_tags() {
-        let (text, _) = summary_line("{{u:toggle}}{{#if u}}Urgent: {{= upper(\"x\")}}{{/if}}");
+        let (text, _) = summary_line(
+            &[],
+            "{{u:toggle}}{{#if u}}Urgent: {{= upper(\"x\")}}{{/if}}",
+        );
         assert_eq!(text, "Urgent: = upper(\"x\")");
     }
 
     #[test]
     fn conditions_in_words() {
-        let all = tags("{{tone:select label=\"Tone\" options=\"A|B\"}}{{u:toggle}}");
+        let all = fields(
+            &[],
+            &tags("{{tone:select label=\"Tone\" options=\"A|B\"}}{{u:toggle}}"),
+        );
         assert_eq!(
             describe_condition("tone = \"A\" and u", &all),
-            "Tone is A and u is on"
+            "Tone is A and u is ticked"
         );
         assert_eq!(describe_condition("len(x) > 2", &all), "len(x) > 2");
+        let if_label = |source: &str| label(&TagKind::If(source.to_owned()), &all);
+        assert_eq!(if_label("tone = \"A\""), "If Tone is A");
+        assert_eq!(if_label("u"), "u");
+        assert_eq!(if_label("not u"), "If u is not ticked");
     }
 
     #[test]

@@ -70,7 +70,7 @@ pub const STARTER: &[(&str, &str)] = &[
     ),
     (
         "Form: Every kind",
-        "Text: {{text label=\"Text\" default=\"hello\"}}\nLong text: {{long:multiline label=\"Long text\"}}\nDate: {{day:date label=\"Date\"}}\nDropdown: {{one:select label=\"Dropdown\" options=\"Red|Green|Blue\"}}\nChoices: {{many:multi label=\"Choices\" options=\"A|B|C\" default=\"B\"}}\nCheckbox: {{check:toggle label=\"Checkbox\"}}\nToday: {{@date format=\"%e %B %Y\"}} at {{@time format=\"%I:%M %p\"}}\nClipboard: {{@clipboard}}\nCursor here: {{@cursor}}",
+        "Text: {{text label=\"Text\" default=\"hello\"}}\nLong text: {{long:multiline label=\"Long text\"}}\nDate: {{day:date label=\"Date\"}}\nDropdown: {{one:select label=\"Dropdown\" options=\"Red|Green|Blue\"}}\nChoices: {{many:multi label=\"Choices\" options=\"A|B|C\" default=\"B\"}}\n{{check:toggle label=\"Checkbox\"}}Checkbox: {{#if check}}ticked{{#else}}not ticked{{/if}}\nToday: {{@date format=\"%e %B %Y\"}} at {{@time format=\"%I:%M %p\"}}\nClipboard: {{@clipboard}}\nCursor here: {{@cursor}}",
     ),
     // Logic examples: conditions, checkboxes and formulas.
     (
@@ -91,7 +91,7 @@ pub const STARTER: &[(&str, &str)] = &[
     ),
 ];
 
-/// A name, the main body's language, the main body, and translations.
+/// A name, the language it's written in, the body, and translations.
 pub type Translated = (
     &'static str,
     &'static str,

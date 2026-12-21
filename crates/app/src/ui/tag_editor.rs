@@ -3,8 +3,8 @@
 //! has to know the syntax.
 
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, FontWeight, SharedString, Subscription, Window,
-    div, prelude::*, px,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, FontWeight, SharedString,
+    Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -44,16 +44,32 @@ const DEFAULT_SEPARATOR: &str = ", ";
 pub enum Built {
     /// A tag that replaces the one edited, or goes in at the caret.
     Tag(String),
-    /// A new condition: its `{{#if}}` tag, wrapped around the selected text.
-    NewBlock { open: String, with_else: bool },
+    /// A field: a tag in the text, or one of the snippet's options.
+    Field(Field),
+    /// A condition: its formula, and the checkboxes it needs that don't exist yet. A new one
+    /// goes around the highlighted text.
+    Condition {
+        source: String,
+        with_else: bool,
+        create: Vec<Field>,
+    },
 }
+
+/// Enter was pressed in one of the inputs: apply the edit.
+pub struct Submit;
+
+impl EventEmitter<Submit> for TagEditor {}
 
 /// What the editor needs to know about the snippet.
 pub struct Snippet {
-    /// Field names already used, other than the edited field.
+    /// The edited field is (or becomes) an option: asked, but not inserted.
+    pub option: bool,
+    /// Field names already used in this text, other than the edited field.
     pub taken: Vec<String>,
-    /// There's already a cursor position elsewhere (there can be only one).
-    pub cursor_taken: bool,
+    /// The same for every language's text: an option is shared by all of them.
+    pub taken_anywhere: Vec<String>,
+    /// The field a new condition starts with. `None` starts with a new checkbox.
+    pub start: Option<String>,
     /// Every field, for conditions and formulas.
     pub fields: Vec<Field>,
 }
@@ -67,16 +83,30 @@ struct Choice {
 struct RuleUi {
     field: String,
     op: RuleOp,
+    /// It's about a checkbox that's made with the condition. `value` is its name.
+    new: bool,
     value: Entity<InputState>,
+}
+
+impl RuleUi {
+    fn rule(&self, cx: &App) -> Rule {
+        Rule {
+            field: self.field.clone(),
+            op: self.op,
+            value: self.value.read(cx).value().to_string(),
+        }
+    }
 }
 
 pub struct TagEditor {
     kind: ChipKind,
     is_new: bool,
+    option: bool,
     /// The field's name when editing one: kept, so other uses of it still match.
     original_name: Option<String>,
     taken: Vec<String>,
-    cursor_taken: bool,
+    taken_anywhere: Vec<String>,
+    start: Option<String>,
     fields: Vec<Field>,
     /// The snippet's fields alone, for evaluating formulas.
     fields_template: Option<Template>,
@@ -117,30 +147,29 @@ impl TagEditor {
         let formula = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. upper(name)"));
         let condition =
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. tone = \"Formal\""));
-        let notify = |cx: &mut Context<Self>, state: &Entity<InputState>| {
-            cx.subscribe(state, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            })
-        };
-        let subscriptions = vec![notify(cx, &formula), notify(cx, &condition)];
+        let label = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Customer name"));
+        let default = cx.new(|cx| InputState::new(window, cx).placeholder("Optional"));
+        let subscriptions = [&formula, &condition, &label, &default]
+            .map(|input| Self::watch(input, cx))
+            .into();
         let mut this = Self {
             kind,
             is_new: existing.is_none(),
+            option: snippet.option,
             original_name: None,
             taken: snippet.taken,
-            cursor_taken: snippet.cursor_taken,
+            taken_anywhere: snippet.taken_anywhere,
+            start: snippet.start,
             fields: snippet.fields,
             fields_template: parse(&definitions).ok(),
-            label: cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Customer name")),
-            default: cx.new(|cx| InputState::new(window, cx).placeholder("Optional")),
+            label,
+            default,
             long_default: cx.new(|cx| TextareaState::new(window, cx).placeholder("Optional")),
             choices: Vec::new(),
             date_format: DATE_FORMATS[0].to_owned(),
             time_format: TIME_FORMATS[0].to_owned(),
             separator: DEFAULT_SEPARATOR.to_owned(),
-            insert: true,
+            insert: !snippet.option,
             checked: false,
             formula,
             category: Category::Text,
@@ -157,6 +186,24 @@ impl TagEditor {
             None => this.set_kind(kind, window, cx),
         }
         this
+    }
+
+    fn watch(input: &Entity<InputState>, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe(input, |_, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => cx.emit(Submit),
+            _ => {}
+        })
+    }
+
+    /// The name of the field being edited, as conditions know it.
+    pub fn field(&self) -> Option<&str> {
+        self.original_name.as_deref()
+    }
+
+    pub fn show_error(&mut self, error: &'static str, cx: &mut Context<Self>) {
+        self.error = Some(error.into());
+        cx.notify();
     }
 
     pub fn kind(&self) -> ChipKind {
@@ -208,9 +255,7 @@ impl TagEditor {
             }
             TagKind::Date(format) => self.date_format = format.to_source(),
             TagKind::Time(format) => self.time_format = format.to_source(),
-            TagKind::Clipboard => {}
-            // Editing the cursor itself: it's the one the snippet has.
-            TagKind::Cursor => self.cursor_taken = false,
+            TagKind::Clipboard | TagKind::Cursor => {}
             TagKind::Formula(source) => {
                 let source = source.clone();
                 self.formula
@@ -258,7 +303,8 @@ impl TagEditor {
         } else if this.raw {
             Some(this.condition.clone())
         } else {
-            None
+            // The name of a new checkbox.
+            this.rules.iter().find(|r| r.new).map(|r| r.value.clone())
         };
         if let Some(input) = input {
             input.update(cx, |s, cx| s.focus(window, cx));
@@ -281,39 +327,51 @@ impl TagEditor {
         self.choices.push(Choice { input, default });
     }
 
-    /// A builder row: `rule`, or a sensible start for the first field.
+    /// A builder row: `rule`, or a new checkbox.
     fn add_rule(&mut self, rule: Option<Rule>, window: &mut Window, cx: &mut Context<Self>) {
-        let rule = rule.unwrap_or_else(|| {
-            let field = self
-                .fields
-                .first()
-                .map(|f| f.name.clone())
-                .unwrap_or_default();
-            let mut rule = Rule {
-                field,
-                op: RuleOp::IsFilled,
-                value: String::new(),
-            };
-            self.fit_rule(&mut rule);
-            rule
+        let ui = self.rule_ui(rule, window, cx);
+        self.rules.push(ui);
+    }
+
+    fn rule_ui(
+        &mut self,
+        rule: Option<Rule>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> RuleUi {
+        let new = rule.is_none();
+        let rule = rule.unwrap_or(Rule {
+            field: String::new(),
+            op: RuleOp::IsOn,
+            value: String::new(),
         });
-        let value = rule.value.clone();
-        let input = cx.new(|cx| {
+        let value = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Value")
-                .default_value(value)
+                .placeholder(if new {
+                    "Name it, e.g. Add a P.S."
+                } else {
+                    "Value"
+                })
+                .default_value(rule.value)
         });
-        self._subscriptions
-            .push(cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }));
-        self.rules.push(RuleUi {
+        self._subscriptions.push(Self::watch(&value, cx));
+        RuleUi {
             field: rule.field,
             op: rule.op,
-            value: input,
-        });
+            new,
+            value,
+        }
+    }
+
+    /// A rule about the field `name`, with the operator that suits it.
+    fn rule_on(&self, name: String) -> Rule {
+        let mut rule = Rule {
+            field: name,
+            op: RuleOp::IsFilled,
+            value: String::new(),
+        };
+        self.fit_rule(&mut rule);
+        rule
     }
 
     /// Makes a rule's operator fit its field: on/off for a checkbox, "is" a choice for a
@@ -341,28 +399,23 @@ impl TagEditor {
         }
     }
 
+    /// Points rule `index` at the field `name`, or at a new checkbox.
     fn set_rule_field(
         &mut self,
         index: usize,
-        name: String,
+        name: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ui) = self.rules.get(index) else {
-            return;
-        };
-        let mut rule = Rule {
-            field: name,
-            op: ui.op,
-            value: ui.value.read(cx).value().to_string(),
-        };
-        self.fit_rule(&mut rule);
-        if let Some(ui) = self.rules.get_mut(index) {
-            ui.field = rule.field;
-            ui.op = rule.op;
-            let value = rule.value;
-            ui.value.update(cx, |s, cx| s.set_value(value, window, cx));
+        let rule = name.map(|n| self.rule_on(n));
+        let ui = self.rule_ui(rule, window, cx);
+        if ui.new {
+            ui.value.update(cx, |s, cx| s.focus(window, cx));
         }
+        if let Some(slot) = self.rules.get_mut(index) {
+            *slot = ui;
+        }
+        self.error = None;
         cx.notify();
     }
 
@@ -383,11 +436,8 @@ impl TagEditor {
             }
         }
         if matches!(kind, ChipKind::If | ChipKind::ElseIf) && self.rules.is_empty() {
-            if self.fields.is_empty() {
-                self.raw = true;
-            } else {
-                self.add_rule(None, window, cx);
-            }
+            let rule = self.start.take().map(|n| self.rule_on(n));
+            self.add_rule(rule, window, cx);
         }
         if kind.is_field() {
             self.label.update(cx, |s, cx| s.focus(window, cx));
@@ -457,19 +507,59 @@ impl TagEditor {
         if self.raw {
             return self.condition.read(cx).value().trim().to_owned();
         }
+        // A checkbox that isn't made yet has no name to write.
+        let rules: Vec<Rule> = self
+            .rules
+            .iter()
+            .filter(|r| !r.new)
+            .map(|r| r.rule(cx))
+            .collect();
+        if rules.is_empty() {
+            return String::new();
+        }
         Condition {
             any: self.any,
-            rules: self
-                .rules
-                .iter()
-                .map(|r| Rule {
-                    field: r.field.clone(),
-                    op: r.op,
-                    value: r.value.read(cx).value().to_string(),
-                })
-                .collect(),
+            rules,
         }
         .to_source()
+    }
+
+    /// The builder's rules, and the checkboxes to make for them.
+    fn resolve_rules(&self, cx: &App) -> Result<(Vec<Rule>, Vec<Field>), String> {
+        let mut rules = Vec::new();
+        let mut create: Vec<Field> = Vec::new();
+        for ui in &self.rules {
+            let mut rule = ui.rule(cx);
+            if ui.new {
+                let label = std::mem::take(&mut rule.value).trim().to_owned();
+                if label.is_empty() {
+                    return Err("Give the checkbox a name.".to_owned());
+                }
+                // Typing the name of one that exists means that one.
+                let known = self.fields.iter().chain(&create).find(|f| {
+                    matches!(f.kind, FieldKind::Toggle { .. })
+                        && f.label().to_lowercase() == label.to_lowercase()
+                });
+                rule.field = match known {
+                    Some(field) => field.name.clone(),
+                    None => {
+                        let name = field_name(&label, |n| {
+                            self.taken_anywhere.iter().any(|t| t == n)
+                                || create.iter().any(|f| f.name == n)
+                        });
+                        create.push(Field {
+                            label: (label != name).then_some(label),
+                            name: name.clone(),
+                            insert: true,
+                            kind: FieldKind::Toggle { default: false },
+                        });
+                        name
+                    }
+                };
+            }
+            rules.push(rule);
+        }
+        Ok((rules, create))
     }
 
     /// The tag's source, or `None` (and an error shown) if something is missing.
@@ -515,18 +605,19 @@ impl TagEditor {
                 return Ok(Built::Tag(TagKind::Formula(source).to_tag()));
             }
             ChipKind::If | ChipKind::ElseIf => {
-                let source = self.condition_source(cx);
-                if !self.raw && self.rules.is_empty() {
-                    return Err("Add a rule.".to_owned());
-                }
-                self.check_formula(&source)?;
-                return Ok(match (self.kind, self.is_new) {
-                    (ChipKind::If, true) => Built::NewBlock {
-                        open: TagKind::If(source).to_tag(),
-                        with_else: self.with_else,
-                    },
-                    (ChipKind::If, false) => Built::Tag(TagKind::If(source).to_tag()),
-                    _ => Built::Tag(TagKind::ElseIf(source).to_tag()),
+                let (source, create) = if self.raw {
+                    let source = self.condition_source(cx);
+                    self.check_formula(&source)?;
+                    (source, Vec::new())
+                } else {
+                    let (rules, create) = self.resolve_rules(cx)?;
+                    let any = self.any;
+                    (Condition { any, rules }.to_source(), create)
+                };
+                return Ok(Built::Condition {
+                    source,
+                    with_else: self.with_else,
+                    create,
                 });
             }
             ChipKind::Else => return Ok(Built::Tag(TagKind::Else.to_tag())),
@@ -580,18 +671,24 @@ impl TagEditor {
         if label.is_empty() {
             return Err("Give the field a name.".to_owned());
         }
+        let toggle = matches!(field_kind, FieldKind::Toggle { .. });
+        // What's only asked becomes an option, which every language shares.
+        let taken = if self.insert && !toggle {
+            &self.taken
+        } else {
+            &self.taken_anywhere
+        };
         let name = self
             .original_name
             .clone()
-            .unwrap_or_else(|| field_name(&label, |n| self.taken.iter().any(|t| t == n)));
-        let toggle = matches!(field_kind, FieldKind::Toggle { .. });
+            .unwrap_or_else(|| field_name(&label, |n| taken.iter().any(|t| t == n)));
         let field = Field {
             label: (label != name).then_some(label),
             name,
             insert: self.insert || toggle,
             kind: field_kind,
         };
-        Ok(Built::Tag(field.to_tag()))
+        Ok(Built::Field(field))
     }
 
     /// A formula's value with every field at its default, for a live result.
@@ -608,20 +705,30 @@ impl TagEditor {
         Some(template.evaluate(source, &Values::new(), &ctx))
     }
 
-    fn kind_button(&self, kind: ChipKind, cx: &mut Context<Self>) -> impl IntoElement {
-        let enabled = kind != ChipKind::Cursor || !self.cursor_taken;
-        let id = ElementId::Name(format!("kind-{}", kind.name()).into());
-        pill(
-            id,
-            kind.name(),
-            Some(kind.icon()),
-            self.kind == kind,
-            enabled,
-            cx,
-        )
-        .when(enabled, |d| {
-            d.on_click(cx.listener(move |this, _, window, cx| this.set_kind(kind, window, cx)))
-        })
+    /// What kind of form element it is; it can be changed.
+    fn kind_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let current = self.kind;
+        Button::new("kind")
+            .small()
+            .outline()
+            .icon(current.icon())
+            .label(current.name())
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                for kind in ChipKind::FORM {
+                    let this = this.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(kind.name())
+                            .icon(kind.icon())
+                            .checked(kind == current)
+                            .on_click(move |_, window, cx| {
+                                let _ = this.update(cx, |e, cx| e.set_kind(kind, window, cx));
+                            }),
+                    );
+                }
+                menu
+            })
     }
 
     /// Format choices shown as examples of today's date or time.
@@ -728,11 +835,17 @@ impl TagEditor {
 
     /// "Insert the answer here", for fields.
     fn insert_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.option {
+            return hint_text(
+                "Not in the text: only asked, for conditions and formulas.",
+                cx,
+            );
+        }
         v_flex()
             .gap_1()
             .child(
                 Checkbox::new("insert")
-                    .label("Insert the answer here")
+                    .label("Insert the answer in the text")
                     .checked(self.insert)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.insert = *checked;
@@ -740,7 +853,7 @@ impl TagEditor {
                     })),
             )
             .child(hint_text(
-                "Turn off to only ask, e.g. for a condition or formula.",
+                "Turn off to only ask, for a condition or formula.",
                 cx,
             ))
             .into_any_element()
@@ -842,17 +955,25 @@ impl TagEditor {
         let removable = self.rules.len() > 1;
         let rows = self.rules.iter().enumerate().map(|(i, rule)| {
             let field = self.fields.iter().find(|f| f.name == rule.field);
-            let field_label = field.map_or(rule.field.clone(), |f| f.label().to_owned());
-            let toggle = matches!(field.map(|f| &f.kind), Some(FieldKind::Toggle { .. }));
+            let field_label = if rule.new {
+                "New checkbox".to_owned()
+            } else {
+                field.map_or(rule.field.clone(), |f| f.label().to_owned())
+            };
+            let toggle =
+                rule.new || matches!(field.map(|f| &f.kind), Some(FieldKind::Toggle { .. }));
             let ops: &[RuleOp] = if toggle {
                 &RuleOp::TOGGLE_OPS
             } else {
                 &RuleOp::VALUE_OPS
             };
-            let names: Vec<(String, String)> = self
+            let names: Vec<(String, String, AppIcon)> = self
                 .fields
                 .iter()
-                .map(|f| (f.name.clone(), f.label().to_owned()))
+                .map(|f| {
+                    let icon = ChipKind::of_field(&f.kind).icon();
+                    (f.name.clone(), f.label().to_owned(), icon)
+                })
                 .collect();
             let field_menu = {
                 let this = this.clone();
@@ -863,19 +984,28 @@ impl TagEditor {
                     .label(field_label)
                     .dropdown_caret(true)
                     .dropdown_menu(move |mut menu, _, _| {
-                        for (name, label) in &names {
+                        for (name, label, icon) in &names {
                             let (this, name) = (this.clone(), name.clone());
                             menu = menu.item(
                                 PopupMenuItem::new(label.clone())
+                                    .icon(*icon)
                                     .checked(*name == current)
                                     .on_click(move |_, window, cx| {
                                         let _ = this.update(cx, |e, cx| {
-                                            e.set_rule_field(i, name.clone(), window, cx)
+                                            e.set_rule_field(i, Some(name.clone()), window, cx)
                                         });
                                     }),
                             );
                         }
-                        menu
+                        let this = this.clone();
+                        menu.separator().item(
+                            PopupMenuItem::new("New checkbox")
+                                .icon(AppIcon::Plus)
+                                .on_click(move |_, window, cx| {
+                                    let _ = this
+                                        .update(cx, |e, cx| e.set_rule_field(i, None, window, cx));
+                                }),
+                        )
                     })
             };
             let op_menu = {
@@ -912,7 +1042,7 @@ impl TagEditor {
                 }
                 _ => None,
             };
-            let value = rule.op.takes_value().then(|| match options {
+            let value = (rule.new || rule.op.takes_value()).then(|| match options {
                 Some(options) => {
                     let current = rule.value.read(cx).value().to_string();
                     h_flex()
@@ -1006,7 +1136,13 @@ impl TagEditor {
                         .icon(AppIcon::Plus)
                         .label("Add rule")
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.add_rule(None, window, cx);
+                            let next = this
+                                .fields
+                                .iter()
+                                .find(|f| !this.rules.iter().any(|r| r.field == f.name))
+                                .map(|f| f.name.clone());
+                            let rule = next.map(|n| this.rule_on(n));
+                            this.add_rule(rule, window, cx);
                             cx.notify();
                         })),
                 ),
@@ -1020,7 +1156,7 @@ impl TagEditor {
         let hint = if self.kind == ChipKind::ElseIf {
             "Shown when the conditions before it don't hold and this one does."
         } else {
-            "The text inside is only inserted when this holds."
+            ""
         };
         let builder = if self.raw {
             v_flex()
@@ -1033,11 +1169,6 @@ impl TagEditor {
                 )
                 .child(section("Functions", "", cx).child(self.functions(cx)))
                 .into_any_element()
-        } else if self.fields.is_empty() {
-            hint_text(
-                "Add a field first (a Checkbox or Dropdown works well), or write a formula.",
-                cx,
-            )
         } else {
             self.rules(cx)
         };
@@ -1048,7 +1179,7 @@ impl TagEditor {
         };
         v_flex()
             .gap_4()
-            .child(section("Show when", hint, cx).child(builder))
+            .child(section("Insert the text when", hint, cx).child(builder))
             .child(
                 div().child(
                     Button::new("raw")
@@ -1080,12 +1211,6 @@ impl TagEditor {
                             cx,
                         )),
                 )
-            })
-            .when(self.kind == ChipKind::If && self.is_new, |d| {
-                d.child(hint_text(
-                    "Select text in the snippet first to put it inside the condition.",
-                    cx,
-                ))
             })
             .into_any_element()
     }
@@ -1142,8 +1267,7 @@ impl TagEditor {
                         })),
                 )
                 .child(hint_text(
-                    "A checkbox inserts nothing itself. Use it in a condition to include or \
-                     leave out text.",
+                    "It isn't inserted itself: use it in a condition, to decide what is.",
                     cx,
                 ))
                 .into_any_element(),
@@ -1214,25 +1338,10 @@ impl TagEditor {
 impl Render for TagEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        // A field or automatic value can still change kind; logic can't.
-        let kinds: &[ChipKind] = match self.kind.family() {
-            super::chips::Family::Field => &ChipKind::ASKED,
-            super::chips::Family::Automatic => &ChipKind::AUTOMATIC,
-            super::chips::Family::Logic => &[],
-        };
         v_flex()
             .gap_5()
-            .when(!kinds.is_empty(), |d| {
-                d.child(
-                    section("Kind", "", cx).child(
-                        h_flex().flex_wrap().gap_1p5().children(
-                            kinds
-                                .iter()
-                                .map(|k| self.kind_button(*k, cx).into_any_element())
-                                .collect::<Vec<_>>(),
-                        ),
-                    ),
-                )
+            .when(self.kind.is_field(), |d| {
+                d.child(section("Type", "", cx).child(div().child(self.kind_menu(cx))))
             })
             .child(self.settings(cx))
             .when_some(self.error.clone(), |d, error| {
@@ -1262,14 +1371,14 @@ fn example(source: &str, now: Option<DateTime>) -> String {
 }
 
 /// A titled group, with an optional one-line explanation under the title.
-fn section(title: &'static str, hint: &'static str, cx: &App) -> gpui::Div {
+pub fn section(title: &'static str, hint: &'static str, cx: &App) -> gpui::Div {
     v_flex()
         .gap_1p5()
         .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
         .when(!hint.is_empty(), |d| d.child(hint_text(hint, cx)))
 }
 
-fn hint_text(text: &'static str, cx: &App) -> AnyElement {
+pub fn hint_text(text: &'static str, cx: &App) -> AnyElement {
     div()
         .text_xs()
         .text_color(cx.theme().muted_foreground)

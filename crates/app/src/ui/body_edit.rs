@@ -3,7 +3,8 @@
 
 use std::ops::Range;
 
-use snippets_core::{Tag, TagKind};
+use super::chips;
+use snippets_core::{Field, Tag, TagKind, reads, tags_with};
 
 /// The edit that removes the chip at `range`: the range to replace and its replacement.
 /// Removing a field's first use moves its definition (label, type, choices) to the next use,
@@ -143,6 +144,112 @@ pub fn add_branch(all: &[Tag], block: &Block, otherwise: bool) -> Option<(usize,
     Some((before, TagKind::ElseIf("yes".to_owned()).to_tag()))
 }
 
+/// The range of `selection` to make optional: without line breaks at its ends, so the
+/// marks stay on the lines of the text itself.
+pub fn trim_selection(body: &str, selection: Range<usize>) -> Range<usize> {
+    let Some(text) = body.get(selection.clone()) else {
+        return selection;
+    };
+    let is_break = |c: char| c == '\n' || c == '\r';
+    let trimmed = text.trim_matches(is_break);
+    if trimmed.is_empty() {
+        return selection;
+    }
+    let start = selection.start + (text.len() - text.trim_start_matches(is_break).len());
+    start..start + trimmed.len()
+}
+
+/// Block tags that lost their counterpart, in order: an `{{/if}}` without its `{{#if}}`, or
+/// the other way around.
+pub fn orphans(all: &[Tag]) -> Vec<Range<usize>> {
+    let whole: Vec<Block> = blocks(all)
+        .into_iter()
+        .filter(|b| b.end.is_some())
+        .collect();
+    all.iter()
+        .enumerate()
+        .filter(|(i, t)| is_block_tag(t) && !whole.iter().any(|b| b.contains(*i)))
+        .map(|(_, t)| t.range.clone())
+        .collect()
+}
+
+pub fn is_block_tag(tag: &Tag) -> bool {
+    matches!(
+        tag.kind,
+        TagKind::If(_) | TagKind::ElseIf(_) | TagKind::Else | TagKind::EndIf
+    )
+}
+
+/// A one-line summary of `range`, with tags as their labels.
+pub fn excerpt(body: &str, all: &[Tag], fields: &[Field], range: Range<usize>) -> String {
+    let mut out = String::new();
+    let mut at = range.start;
+    for tag in all
+        .iter()
+        .filter(|t| t.range.start >= range.start && t.range.end <= range.end)
+    {
+        out.push_str(body.get(at..tag.range.start).unwrap_or(""));
+        if !chips::is_silent(&tag.kind) {
+            out.push_str(&chips::label(&tag.kind, fields));
+        }
+        at = tag.range.end;
+    }
+    out.push_str(body.get(at..range.end).unwrap_or(""));
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `range` holds only whole if-blocks, so it can be wrapped in another one.
+pub fn is_balanced(all: &[Tag], range: &Range<usize>) -> bool {
+    let mut depth = 0usize;
+    for tag in all
+        .iter()
+        .filter(|t| t.range.start >= range.start && t.range.end <= range.end)
+    {
+        match tag.kind {
+            TagKind::If(_) => depth += 1,
+            TagKind::ElseIf(_) | TagKind::Else if depth == 0 => return false,
+            TagKind::EndIf if depth == 0 => return false,
+            TagKind::EndIf => depth -= 1,
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// `body` without the option `name`: conditions on it go but keep their text, and so do
+/// places that insert its answer. An "otherwise if" on it goes with its text. Formulas
+/// that read it are left, and show as broken.
+pub fn without_option(options: &[Field], body: &str, name: &str) -> String {
+    let mut out = body.to_owned();
+    loop {
+        let all = tags_with(options, &out);
+        let edit = all.iter().enumerate().find_map(|(i, tag)| match &tag.kind {
+            TagKind::If(source) if reads(source, name) => Some(
+                block_of(&all, i)
+                    .and_then(|b| remove_block(&out, &all, &b))
+                    .unwrap_or_else(|| (tag.range.clone(), String::new())),
+            ),
+            TagKind::ElseIf(source) if reads(source, name) => {
+                let next = block_of(&all, i).and_then(|b| {
+                    let next = b.branches.iter().copied().find(|&j| j > i).or(b.end)?;
+                    all.get(next).map(|t| t.range.start)
+                });
+                let end = next.unwrap_or(tag.range.end);
+                Some((tag.range.start..end, String::new()))
+            }
+            TagKind::Field { field, .. } if field.name == name => {
+                Some((tag.range.clone(), String::new()))
+            }
+            _ => None,
+        });
+        // Each round removes at least one tag, so this ends.
+        match edit {
+            Some((range, text)) => out.replace_range(range, &text),
+            None => return out,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,5 +337,72 @@ mod tests {
         let mut out = body.to_owned();
         out.insert_str(at, &tag);
         assert_eq!(out, "{{t:toggle}}{{#if t}}a{{#else}}{{/if}}");
+    }
+
+    #[test]
+    fn finds_tags_that_lost_their_counterpart() {
+        let found = |body: &str| -> Vec<String> {
+            orphans(&tags(body))
+                .into_iter()
+                .map(|r| body[r].to_owned())
+                .collect()
+        };
+        assert!(found("{{#if x}}a{{#else}}b{{/if}}").is_empty());
+        assert_eq!(found("a{{/if}}"), ["{{/if}}"]);
+        assert_eq!(found("a{{#else}}b{{/if}}"), ["{{#else}}", "{{/if}}"]);
+        assert_eq!(found("{{#if x}}a{{#if y}}b{{/if}}"), ["{{#if x}}"]);
+    }
+
+    #[test]
+    fn excerpts_read_as_text() {
+        let body = "a\n{{n label=\"Name\"}} {{#if n}}b{{/if}}";
+        let all = tags(body);
+        let fields = chips::fields(&[], &all);
+        assert_eq!(excerpt(body, &all, &fields, 0..body.len()), "a Name b");
+    }
+
+    #[test]
+    fn only_whole_blocks_can_be_wrapped() {
+        let body = "1{{#if x}}2{{#else}}3{{/if}}4";
+        let all = tags(body);
+        let at = |s: &str| body.find(s).unwrap();
+        assert!(is_balanced(&all, &(0..body.len())));
+        assert!(is_balanced(&all, &(at("2")..at("2") + 1)));
+        assert!(!is_balanced(&all, &(0..at("2"))));
+        assert!(!is_balanced(&all, &(at("2")..at("3"))));
+        assert!(!is_balanced(&all, &(at("3")..body.len())));
+    }
+
+    #[test]
+    fn trims_line_breaks_off_a_selection() {
+        let body = "a\nP.S. b\n\nc";
+        assert_eq!(&body[trim_selection(body, 1..10)], "P.S. b");
+        assert_eq!(trim_selection(body, 0..1), 0..1);
+        assert_eq!(trim_selection(body, 8..10), 8..10);
+        assert_eq!(trim_selection(body, 3..3), 3..3);
+    }
+
+    #[test]
+    fn removes_an_option_keeping_its_text() {
+        let options = snippets_core::option_fields(&[
+            "{{o:toggle}}".to_owned(),
+            "{{t:select options=\"A|B\"}}".to_owned(),
+        ]);
+        assert_eq!(
+            without_option(
+                &options,
+                "a {{#if o}}b{{#if o}}c{{/if}}{{/if}} {{#if t}}d{{/if}}",
+                "o"
+            ),
+            "a bc {{#if t}}d{{/if}}"
+        );
+        assert_eq!(
+            without_option(
+                &options,
+                "{{#if o}}a{{#elif t}}b{{#else}}c{{/if}}{{t}}",
+                "t"
+            ),
+            "{{#if o}}a{{#else}}c{{/if}}"
+        );
     }
 }

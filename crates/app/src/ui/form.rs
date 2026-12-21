@@ -10,18 +10,17 @@ use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, SharedString,
     Subscription, Window, WindowControlArea, actions, div, prelude::*, px, rems,
 };
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use snippets_core::{
-    Context as RenderContext, Date, Field, FieldKind, Rendered, Template, Value, Values, parse,
+    Context as RenderContext, Date, Field, FieldKind, Rendered, Template, Value, Values,
 };
 use snippets_win::{CaretLookup, Target};
-use std::collections::HashMap;
 
 use super::Popup;
 use crate::engine::Command;
 use crate::state::AppState;
-use crate::store::Version;
 
 actions!(
     form,
@@ -34,8 +33,7 @@ actions!(
         ChoiceNext,
         ChoiceToggle,
         DateNext,
-        DatePrev,
-        NextLanguage
+        DatePrev
     ]
 );
 
@@ -54,8 +52,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", Submit, Some("Form > Input")),
         // Single-line fields only; Enter adds a line in a multiline field.
         KeyBinding::new("enter", Submit, Some("FormLine > Input")),
+        KeyBinding::new("shift-enter", Submit, Some(CONTEXT)),
+        KeyBinding::new("shift-enter", Submit, Some("FormLine > Input")),
         KeyBinding::new("escape", Cancel, Some(CONTEXT)),
-        KeyBinding::new("alt-l", NextLanguage, Some(CONTEXT)),
         KeyBinding::new("escape", Cancel, Some("Form > Input")),
         KeyBinding::new("left", ChoicePrev, Some("FormChoice")),
         KeyBinding::new("up", ChoicePrev, Some("FormChoice")),
@@ -71,7 +70,7 @@ pub fn bind_keys(cx: &mut App) {
 pub const WIDTH: f32 = 440.;
 const MAX_HEIGHT: f32 = 640.;
 const HEADER_H: f32 = 40.;
-const FOOTER_H: f32 = 32.;
+const FOOTER_H: f32 = 44.;
 const BODY_PAD: f32 = 14.;
 const FIELD_GAP: f32 = 12.;
 const LABEL_H: f32 = 20.;
@@ -82,18 +81,16 @@ const CHIP_GAP: f32 = 6.;
 const PREVIEW_LINES: usize = 4;
 const PREVIEW_LINE_H: f32 = 18.;
 const TOGGLE_H: f32 = 28.;
-/// The language switcher's row, for a snippet with translations.
-const LANGUAGE_H: f32 = 40.;
 /// Formula problems listed under the preview.
 const MAX_ERRORS: usize = 3;
 
 /// What the spotlight hands over when a snippet needs a form.
 pub struct Request {
     pub name: String,
-    /// The snippet's language versions, and the one to start with.
-    pub versions: Vec<Version>,
-    pub active: usize,
-    /// The active version, parsed.
+    /// The language picked, for a snippet with translations.
+    pub language: Option<String>,
+    pub body: String,
+    /// `body`, parsed.
     pub template: Template,
     pub target: Target,
     pub caret: CaretLookup,
@@ -125,9 +122,9 @@ struct FieldUi {
 
 struct Open {
     name: SharedString,
-    versions: Vec<Version>,
-    active: usize,
-    /// The active version, parsed.
+    language: Option<SharedString>,
+    body: String,
+    /// `body`, parsed.
     template: Template,
     target: Target,
     fields: Vec<FieldUi>,
@@ -138,6 +135,8 @@ struct Open {
 pub struct Form {
     popup: Rc<Popup>,
     open: Option<Open>,
+    /// The form itself. Focused when no field is, since keys only reach what's focused.
+    focus: FocusHandle,
     /// The target window was closed; Submit copies the text instead.
     target_gone: bool,
     /// The date field that holds an invalid date, after a refused submit.
@@ -161,6 +160,7 @@ impl Form {
         Self {
             popup,
             open: None,
+            focus: cx.focus_handle(),
             target_gone: false,
             invalid: None,
             generation: 0,
@@ -171,11 +171,11 @@ impl Form {
 
     /// Fills the form for `request` and shows it next to the caret.
     pub fn open(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
-        let (fields, subscriptions) = build_fields(&request.template, &Carry::new(), window, cx);
+        let (fields, subscriptions) = build_fields(&request.template, window, cx);
         let mut open = Open {
             name: request.name.into(),
-            versions: request.versions,
-            active: request.active,
+            language: request.language.map(Into::into),
+            body: request.body,
             template: request.template,
             target: request.target,
             fields,
@@ -208,55 +208,6 @@ impl Form {
             })
         })
         .detach();
-    }
-
-    /// Switches to language version `index`. Answers carry over to fields of the same name;
-    /// a choice by its text, or by position when the options are translated.
-    fn switch_language(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else {
-            return;
-        };
-        if index == open.active {
-            return;
-        }
-        let Some(version) = open.versions.get(index) else {
-            return;
-        };
-        let template = match parse(&version.body) {
-            Ok(t) => t,
-            Err(e) => {
-                log::warn!("{} version doesn't parse: {e}", version.label());
-                return;
-            }
-        };
-        let language = version.language.clone();
-        let carry = carry(open, cx);
-        let focused = self.focused(window, cx);
-        let (fields, subscriptions) = build_fields(&template, &carry, window, cx);
-        if let Some(open) = &mut self.open {
-            open.template = template;
-            open.fields = fields;
-            open.active = index;
-        }
-        self._field_subscriptions = subscriptions;
-        self.invalid = None;
-        self.step_focus_from(focused.map(|i| i.saturating_sub(1)), 1, window, cx);
-        // The language picked becomes the preferred one.
-        let store = cx.global::<AppState>().store.clone();
-        store.update(cx, |s, cx| {
-            s.update_settings(|s| s.preferred_language = language, cx)
-        });
-        cx.notify();
-    }
-
-    fn next_language(&mut self, _: &NextLanguage, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else {
-            return;
-        };
-        let count = open.versions.len();
-        if count > 1 {
-            self.switch_language((open.active + 1) % count, window, cx);
-        }
     }
 
     fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -312,11 +263,7 @@ impl Form {
         let state = cx.global::<AppState>();
         let command = Command::Insert {
             target: open.target,
-            body: open
-                .versions
-                .get(open.active)
-                .map(|v| v.body.clone())
-                .unwrap_or_default(),
+            body: open.body.clone(),
             values,
             options: state.store.read(cx).settings().insert_options(),
         };
@@ -375,6 +322,8 @@ impl Form {
             .find(|&i| shown.get(i).copied().unwrap_or(false));
         if let Some(next) = next {
             self.focus_field(next, window, cx);
+        } else {
+            self.focus.focus(window, cx);
         }
     }
 
@@ -594,51 +543,6 @@ impl Form {
             .into_any_element()
     }
 
-    /// The language switcher, for a snippet with translations.
-    fn languages(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let open = self.open.as_ref()?;
-        if open.versions.len() < 2 {
-            return None;
-        }
-        let theme = cx.theme().clone();
-        Some(
-            h_flex()
-                .h(px(LANGUAGE_H))
-                .flex_none()
-                .px(px(BODY_PAD))
-                .gap_1()
-                .border_b_1()
-                .border_color(theme.border.opacity(0.6))
-                .children(open.versions.iter().enumerate().map(|(i, v)| {
-                    let active = i == open.active;
-                    div()
-                        .id(("language", i))
-                        .h(px(CHIP_H))
-                        .px_2p5()
-                        .flex()
-                        .items_center()
-                        .rounded_md()
-                        .text_sm()
-                        .cursor_pointer()
-                        .map(|d| {
-                            if active {
-                                d.bg(theme.secondary).font_weight(FontWeight::MEDIUM)
-                            } else {
-                                d.text_color(theme.muted_foreground)
-                                    .hover(|d| d.bg(theme.accent))
-                            }
-                        })
-                        .child(SharedString::from(v.label().to_owned()))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.switch_language(i, window, cx)
-                        }))
-                }))
-                .child(div().flex_1())
-                .child(hint("Alt L", "Switch", &theme))
-                .into_any_element(),
-        )
-    }
-
     /// A checkbox with its label beside it. Space or a click flips it.
     fn toggle(
         &self,
@@ -762,62 +666,9 @@ impl Form {
     }
 }
 
-/// An answer kept while switching languages.
-enum Carried {
-    Text(String),
-    /// A choice's position and text.
-    Choice(usize, String),
-    Choices(Vec<(usize, String)>),
-    Toggle(bool),
-}
-
-type Carry = HashMap<String, Carried>;
-
-/// The answers in the form now, by field name.
-fn carry(open: &Open, cx: &App) -> Carry {
-    open.fields
-        .iter()
-        .filter_map(|f| {
-            let options = options(&f.field);
-            let option = |i: usize| (i, options.get(i).cloned().unwrap_or_default());
-            let carried = match &f.control {
-                Control::Text(s) | Control::Date(s) => {
-                    Carried::Text(s.read(cx).value().to_string())
-                }
-                Control::Multiline(s) => Carried::Text(s.read(cx).value().to_string()),
-                Control::Select { chosen, .. } => {
-                    let (i, text) = option((*chosen)?);
-                    Carried::Choice(i, text)
-                }
-                Control::Multi { chosen, .. } => Carried::Choices(
-                    chosen
-                        .iter()
-                        .enumerate()
-                        .filter(|&(_, &c)| c)
-                        .map(|(i, _)| option(i))
-                        .collect(),
-                ),
-                Control::Toggle { on, .. } => Carried::Toggle(*on),
-            };
-            Some((f.field.name.clone(), carried))
-        })
-        .collect()
-}
-
-/// Where a carried choice goes among `options`: the option with the same text, or else
-/// the one at the same position (a translated option).
-fn place(options: &[String], position: usize, text: &str) -> Option<usize> {
-    options
-        .iter()
-        .position(|o| o == text)
-        .or(Some(position))
-        .filter(|&i| i < options.len())
-}
-
-/// One control per field, starting from `carry` where it has an answer for the field.
+/// One control per field, starting from its default.
 fn build_fields(
     template: &Template,
-    carry: &Carry,
     window: &mut Window,
     cx: &mut Context<Form>,
 ) -> (Vec<FieldUi>, Vec<Subscription>) {
@@ -827,29 +678,21 @@ fn build_fields(
         .fields()
         .iter()
         .map(|field| {
-            let carried = carry.get(&field.name);
-            let text = |default: &Option<String>| match carried {
-                Some(Carried::Text(s)) => s.clone(),
-                _ => default.clone().unwrap_or_default(),
-            };
             let control = match &field.kind {
                 FieldKind::Text { default } => {
-                    let value = text(default);
+                    let value = default.clone().unwrap_or_default();
                     let state = cx.new(|cx| InputState::new(window, cx).default_value(value));
                     subscriptions.push(observe_input(&state, cx));
                     Control::Text(state)
                 }
                 FieldKind::Multiline { default } => {
-                    let value = text(default);
+                    let value = default.clone().unwrap_or_default();
                     let state = cx.new(|cx| TextareaState::new(window, cx).default_value(value));
                     subscriptions.push(observe_input(&state, cx));
                     Control::Multiline(state)
                 }
                 FieldKind::Date { .. } => {
-                    let value = match carried {
-                        Some(Carried::Text(s)) => s.clone(),
-                        _ => today.map(|d| d.to_string()).unwrap_or_default(),
-                    };
+                    let value = today.map(|d| d.to_string()).unwrap_or_default();
                     let state = cx.new(|cx| {
                         InputState::new(window, cx)
                             .placeholder("YYYY-MM-DD")
@@ -858,40 +701,20 @@ fn build_fields(
                     subscriptions.push(observe_input(&state, cx));
                     Control::Date(state)
                 }
-                FieldKind::Select { options, default } => Control::Select {
+                FieldKind::Select { default, .. } => Control::Select {
                     focus: cx.focus_handle(),
-                    chosen: match carried {
-                        Some(Carried::Choice(i, text)) => place(options, *i, text).or(*default),
-                        _ => *default,
-                    },
+                    chosen: *default,
                 },
                 FieldKind::Multi {
                     options, default, ..
-                } => {
-                    let mut chosen: Vec<bool> =
-                        (0..options.len()).map(|i| default.contains(&i)).collect();
-                    if let Some(Carried::Choices(items)) = carried {
-                        chosen.iter_mut().for_each(|c| *c = false);
-                        for (i, text) in items {
-                            if let Some(i) = place(options, *i, text)
-                                && let Some(c) = chosen.get_mut(i)
-                            {
-                                *c = true;
-                            }
-                        }
-                    }
-                    Control::Multi {
-                        focus: cx.focus_handle(),
-                        cursor: 0,
-                        chosen,
-                    }
-                }
+                } => Control::Multi {
+                    focus: cx.focus_handle(),
+                    cursor: 0,
+                    chosen: (0..options.len()).map(|i| default.contains(&i)).collect(),
+                },
                 FieldKind::Toggle { default } => Control::Toggle {
                     focus: cx.focus_handle(),
-                    on: match carried {
-                        Some(Carried::Toggle(on)) => *on,
-                        _ => *default,
-                    },
+                    on: *default,
                 },
             };
             FieldUi {
@@ -1033,12 +856,7 @@ fn height(open: &Open, shown: &[bool], cx: &App) -> f32 {
     let lines = preview.text.lines().count().clamp(1, PREVIEW_LINES) as f32;
     let errors = preview.errors.len().min(MAX_ERRORS) as f32 * PREVIEW_LINE_H;
     let preview_h = LABEL_H + 4. + lines * PREVIEW_LINE_H + 16. + errors;
-    let languages = if open.versions.len() > 1 {
-        LANGUAGE_H
-    } else {
-        0.
-    };
-    let total = HEADER_H + languages + 2. * BODY_PAD + controls + FIELD_GAP + preview_h + FOOTER_H;
+    let total = HEADER_H + 2. * BODY_PAD + controls + FIELD_GAP + preview_h + FOOTER_H;
     total.min(MAX_HEIGHT).ceil()
 }
 
@@ -1067,7 +885,7 @@ impl Render for Form {
         let errors = preview.errors;
         let preview = preview.text;
         let title = open.name.clone();
-        let languages = self.languages(cx);
+        let language = open.language.clone();
         let shown = visible(open, cx);
         // Fields come and go with conditions; the window follows their height.
         let wanted = height(open, &shown, cx);
@@ -1092,18 +910,18 @@ impl Render for Form {
                 .gap_1p5()
                 .text_color(theme.warning)
                 .child(Icon::new(IconName::TriangleAlert).xsmall())
-                .child("The window was closed. Insert copies the text instead.")
+                .child("The window you came from was closed.")
                 .into_any_element()
         } else {
             h_flex()
                 .gap_3()
                 .child(hint("Tab", "Next", &theme))
-                .child(hint("Ctrl ↵", "Insert", &theme))
                 .child(hint("Esc", "Cancel", &theme))
                 .into_any_element()
         };
         v_flex()
             .key_context(CONTEXT)
+            .track_focus(&self.focus)
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::next_field))
@@ -1113,7 +931,6 @@ impl Render for Form {
             .on_action(cx.listener(Self::choice_toggle))
             .on_action(cx.listener(Self::date_next))
             .on_action(cx.listener(Self::date_prev))
-            .on_action(cx.listener(Self::next_language))
             .size_full()
             .font_family(theme.font_family.clone())
             .bg(theme.popover)
@@ -1147,7 +964,16 @@ impl Render for Form {
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(title),
-                            ),
+                            )
+                            .when_some(language, |d, language| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child(language),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -1166,7 +992,6 @@ impl Render for Form {
                             ),
                     ),
             )
-            .children(languages)
             .child(
                 v_flex()
                     .id("fields")
@@ -1216,29 +1041,49 @@ impl Render for Form {
                 h_flex()
                     .h(px(FOOTER_H))
                     .flex_none()
-                    .px_3p5()
-                    .justify_end()
+                    .pl_3p5()
+                    .pr_2()
+                    .gap_3()
+                    .justify_between()
                     .border_t_1()
                     .border_color(theme.border.opacity(0.6))
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(footer),
+                    .child(footer)
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_2()
+                            .child(key("Ctrl ↵", &theme))
+                            .child(
+                                Button::new("insert")
+                                    .primary()
+                                    .small()
+                                    .label(if self.target_gone { "Copy" } else { "Insert" })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit(&Submit, window, cx)
+                                    })),
+                            ),
+                    ),
             )
             .into_any_element()
     }
 }
 
 /// A key hint for the footer, e.g. `Esc` `Cancel`.
-fn hint(key: &'static str, label: &'static str, theme: &gpui_component::Theme) -> impl IntoElement {
-    h_flex()
-        .gap_1p5()
-        .child(
-            div()
-                .px_1p5()
-                .rounded_sm()
-                .bg(theme.muted)
-                .text_color(theme.foreground.opacity(0.8))
-                .child(key),
-        )
-        .child(label)
+fn hint(
+    name: &'static str,
+    label: &'static str,
+    theme: &gpui_component::Theme,
+) -> impl IntoElement {
+    h_flex().gap_1p5().child(key(name, theme)).child(label)
+}
+
+fn key(name: &'static str, theme: &gpui_component::Theme) -> impl IntoElement {
+    div()
+        .px_1p5()
+        .rounded_sm()
+        .bg(theme.muted)
+        .text_color(theme.foreground.opacity(0.8))
+        .child(name)
 }

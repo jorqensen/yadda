@@ -23,7 +23,7 @@ pub struct Settings {
     pub theme: ThemePref,
     pub insert_method: InsertMethod,
     pub start_with_windows: bool,
-    /// The language last picked for a snippet with translations; preferred from then on.
+    /// The language last picked when inserting; preselected the next time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_language: Option<String>,
 }

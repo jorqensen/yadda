@@ -13,11 +13,14 @@ use gpui::{Context, Task};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use snippets_core::{Field, lift_options, option_fields};
+
 use crate::settings::Settings;
 
 const LIBRARY_FILE: &str = "snippets.json";
 const SETTINGS_FILE: &str = "settings.json";
-const LIBRARY_VERSION: u32 = 1;
+/// 2: options are kept beside the text. In version 1 they were tags inside it.
+const LIBRARY_VERSION: u32 = 2;
 /// Typing in the editor changes the library on every keystroke; batch the writes.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
@@ -35,6 +38,10 @@ pub struct SnippetRecord {
     /// The same snippet in other languages.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub translations: Vec<Translation>,
+    /// What the form asks without inserting it, e.g. a checkbox that turns a P.S. on: one
+    /// field tag each. Every language shares them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,22 +50,57 @@ pub struct Translation {
     pub body: String,
 }
 
-/// One language version of a snippet: the main body first, then each translation.
+/// A snippet's text in one language. All of a snippet's languages are equal; the first is
+/// only stored differently (as `body`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version {
+    /// `None` until the snippet gets a translation: only then does its language matter.
     pub language: Option<String>,
     pub body: String,
 }
 
 impl Version {
-    /// The name shown on a tab or badge.
+    /// The name shown on a tab or in the language list.
     pub fn label(&self) -> &str {
-        self.language.as_deref().unwrap_or("Default")
+        self.language.as_deref().unwrap_or("Original")
+    }
+
+    pub fn is_in(&self, language: &str) -> bool {
+        self.language
+            .as_deref()
+            .is_some_and(|l| same_language(l, language))
     }
 }
 
+/// Languages are typed by hand, so `dansk` and `Dansk` are the same one.
+pub fn same_language(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
 impl SnippetRecord {
-    /// Every language version, the main body first.
+    pub fn option_fields(&self) -> Vec<Field> {
+        option_fields(&self.options)
+    }
+
+    /// Moves options written as tags in the text (library version 1) to `options`.
+    fn lift_options(&mut self) -> bool {
+        let bodies: Vec<&str> = std::iter::once(&self.body)
+            .chain(self.translations.iter().map(|t| &t.body))
+            .map(String::as_str)
+            .collect();
+        let Some((options, bodies)) = lift_options(&bodies) else {
+            return false;
+        };
+        self.options.extend(options);
+        let texts = std::iter::once(&mut self.body)
+            .chain(self.translations.iter_mut().map(|t| &mut t.body));
+        for (text, lifted) in texts.zip(bodies) {
+            *text = lifted;
+        }
+        true
+    }
+
+    /// The text in every language.
     pub fn versions(&self) -> Vec<Version> {
         std::iter::once(Version {
             language: self.language.clone(),
@@ -71,16 +113,33 @@ impl SnippetRecord {
         .collect()
     }
 
-    /// The version in `preferred` if there is one, else the main body's.
-    pub fn preferred_version(&self, preferred: Option<&str>) -> usize {
-        let Some(preferred) = preferred else {
-            return 0;
-        };
-        self.versions()
-            .iter()
-            .position(|v| v.language.as_deref() == Some(preferred))
-            .unwrap_or(0)
+    /// The languages to choose from when inserting: those with text. Never empty.
+    pub fn insertable(&self) -> Vec<Version> {
+        let mut versions = self.versions();
+        if versions.iter().any(|v| !v.body.trim().is_empty()) {
+            versions.retain(|v| !v.body.trim().is_empty());
+        } else {
+            versions.truncate(1);
+        }
+        versions
     }
+}
+
+/// Every language used in `snippets`, the most used first.
+fn languages(snippets: &[SnippetRecord]) -> Vec<String> {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for language in snippets.iter().flat_map(|s| {
+        s.language
+            .iter()
+            .chain(s.translations.iter().map(|t| &t.language))
+    }) {
+        match counts.iter_mut().find(|(l, _)| same_language(l, language)) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((language.clone(), 1)),
+        }
+    }
+    counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    counts.into_iter().map(|(l, _)| l).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,15 +179,29 @@ impl Store {
     /// Loads both files, seeding the starter snippets on first run.
     pub fn load(dir: &Path) -> Self {
         let library_path = dir.join(LIBRARY_FILE);
-        let (snippets, folders, seeded) = match load_json::<LibraryFile>(&library_path) {
-            Some(lib) => {
+        let (snippets, folders, changed) = match load_json::<LibraryFile>(&library_path) {
+            Some(mut lib) => {
                 if lib.version > LIBRARY_VERSION {
                     log::warn!(
                         "{LIBRARY_FILE} is version {}, newer than this build understands",
                         lib.version
                     );
                 }
-                (lib.snippets, lib.folders, false)
+                let mut changed = false;
+                if lib.version < 2 {
+                    for snippet in &mut lib.snippets {
+                        changed |= snippet.lift_options();
+                    }
+                }
+                if changed {
+                    // Kept for good, unlike the `.bak` that the next save replaces.
+                    let old = with_suffix(&library_path, ".v1");
+                    if let Err(e) = fs::copy(&library_path, &old) {
+                        log::warn!("couldn't keep a copy of the old library: {e}");
+                    }
+                    log::info!("moved options out of the snippets' text");
+                }
+                (lib.snippets, lib.folders, changed)
             }
             None if library_path.exists() || backup(&library_path).exists() => {
                 // Unreadable files were set aside; start empty rather than seeding demo data
@@ -137,6 +210,7 @@ impl Store {
             }
             None => {
                 let (snippets, folder) = seed();
+                log::info!("first run: adding starter snippets");
                 (snippets, vec![folder], true)
             }
         };
@@ -150,11 +224,10 @@ impl Store {
             next_folder_id,
             settings,
             next_id,
-            library_dirty: seeded,
+            library_dirty: changed,
             save_task: None,
         };
-        if seeded {
-            log::info!("first run: wrote starter snippets");
+        if changed {
             store.flush();
         }
         store
@@ -166,6 +239,11 @@ impl Store {
 
     pub fn get(&self, id: u64) -> Option<&SnippetRecord> {
         self.snippets.iter().find(|s| s.id == id)
+    }
+
+    /// Every language used in the library, the most used first.
+    pub fn languages(&self) -> Vec<String> {
+        languages(&self.snippets)
     }
 
     pub fn settings(&self) -> &Settings {
@@ -202,15 +280,22 @@ impl Store {
             folder,
             language: None,
             translations: Vec::new(),
+            options: Vec::new(),
         });
         self.library_changed(cx);
         id
     }
 
-    /// Replaces a snippet's language versions: the first is the main body.
-    pub fn set_versions(&mut self, id: u64, versions: Vec<Version>, cx: &mut Context<Self>) {
+    /// Replaces a snippet's options, and its text in every language.
+    pub fn set_content(
+        &mut self,
+        id: u64,
+        options: Vec<String>,
+        versions: Vec<Version>,
+        cx: &mut Context<Self>,
+    ) {
         let mut versions = versions.into_iter();
-        let Some(main) = versions.next() else {
+        let Some(first) = versions.next() else {
             return;
         };
         let translations: Vec<Translation> = versions
@@ -220,13 +305,15 @@ impl Store {
             })
             .collect();
         if let Some(s) = self.snippets.iter_mut().find(|s| s.id == id)
-            && (s.body != main.body
-                || s.language != main.language
-                || s.translations != translations)
+            && (s.body != first.body
+                || s.language != first.language
+                || s.translations != translations
+                || s.options != options)
         {
-            s.body = main.body;
-            s.language = main.language;
+            s.body = first.body;
+            s.language = first.language;
             s.translations = translations;
+            s.options = options;
             self.library_changed(cx);
         }
     }
@@ -362,19 +449,24 @@ fn seed() -> (Vec<SnippetRecord>, FolderRecord) {
     let snippets = plain
         .chain(translated)
         .zip(1..)
-        .map(|((name, language, body, translations), id)| SnippetRecord {
-            id,
-            name: name.to_owned(),
-            body: body.to_owned(),
-            folder: Some(folder.id),
-            language: language.map(str::to_owned),
-            translations: translations
-                .iter()
-                .map(|&(language, body)| Translation {
-                    language: language.to_owned(),
-                    body: body.to_owned(),
-                })
-                .collect(),
+        .map(|((name, language, body, translations), id)| {
+            let mut record = SnippetRecord {
+                id,
+                name: name.to_owned(),
+                body: body.to_owned(),
+                folder: Some(folder.id),
+                language: language.map(str::to_owned),
+                translations: translations
+                    .iter()
+                    .map(|&(language, body)| Translation {
+                        language: language.to_owned(),
+                        body: body.to_owned(),
+                    })
+                    .collect(),
+                options: Vec::new(),
+            };
+            record.lift_options();
+            record
         })
         .collect();
     (snippets, folder)
@@ -486,6 +578,61 @@ mod tests {
                 .unwrap()
                 .contains("folder")
         );
+    }
+
+    fn record(json: &str) -> SnippetRecord {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn only_languages_with_text_are_insertable() {
+        let s = record(
+            r#"{"id":1,"name":"a","body":"Hi","language":"English","translations":[
+                {"language":"Dansk","body":"Hej"},{"language":"Deutsch","body":" \n"}]}"#,
+        );
+        let labels = |s: &SnippetRecord| -> Vec<String> {
+            s.insertable()
+                .iter()
+                .map(|v| v.label().to_owned())
+                .collect()
+        };
+        assert_eq!(labels(&s), ["English", "Dansk"]);
+        // Nothing written yet: still one version, so the snippet can be picked.
+        assert_eq!(
+            record(r#"{"id":1,"name":"a","body":""}"#)
+                .insertable()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn old_options_move_out_of_the_text() {
+        let dir = temp_dir("lift");
+        let old = r#"{"version":1,"snippets":[
+            {"id":1,"name":"a","body":"Hi\n{{ps:toggle}}\n{{#if ps}}x{{/if}}"},
+            {"id":2,"name":"b","body":"Hi {{name}}"}]}"#;
+        fs::write(dir.join(LIBRARY_FILE), old).unwrap();
+        let store = Store::load(&dir);
+        assert_eq!(store.snippets[0].options, ["{{ps:toggle}}"]);
+        assert_eq!(store.snippets[0].body, "Hi\n{{#if ps}}x{{/if}}");
+        assert!(store.snippets[1].options.is_empty());
+        // The old file is kept, and the converted one is written.
+        let kept = fs::read_to_string(dir.join("snippets.json.v1")).unwrap();
+        assert_eq!(kept, old);
+        let again = Store::load(&dir);
+        assert_eq!(again.snippets, store.snippets);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn languages_by_use() {
+        let a = record(
+            r#"{"id":1,"name":"a","body":"","language":"English","translations":[{"language":"Dansk","body":""}]}"#,
+        );
+        let b = record(r#"{"id":2,"name":"b","body":"","language":"dansk"}"#);
+        let c = record(r#"{"id":3,"name":"c","body":""}"#);
+        assert_eq!(languages(&[a, b, c]), ["Dansk", "English"]);
     }
 
     #[test]

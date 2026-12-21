@@ -38,8 +38,8 @@ impl RuleOp {
             Self::NotContains => "doesn't contain",
             Self::IsEmpty => "is empty",
             Self::IsFilled => "is filled in",
-            Self::IsOn => "is on",
-            Self::IsOff => "is off",
+            Self::IsOn => "is ticked",
+            Self::IsOff => "is not ticked",
         }
     }
 

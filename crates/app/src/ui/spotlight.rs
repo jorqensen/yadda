@@ -1,9 +1,9 @@
 use gpui::{
-    App, Context, Entity, Focusable, FontWeight, HighlightStyle, KeyBinding, SharedString,
-    StyledText, Subscription, Window, actions, div, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable, FontWeight, HighlightStyle, KeyBinding,
+    ScrollHandle, SharedString, StyledText, Subscription, Window, actions, div, prelude::*, px,
 };
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
-use snippets_core::{Match, Snippet, Values, parse, search};
+use snippets_core::{Field, Match, Snippet, Values, parse, search, with_options};
 use std::rc::Rc;
 
 use super::Popup;
@@ -16,13 +16,12 @@ use crate::settings::ThemePref;
 use crate::state::{self, AppState};
 use crate::store::{Store, Version};
 
-actions!(
-    spotlight,
-    [Dismiss, Confirm, SelectPrev, SelectNext, NextLanguage]
-);
+actions!(spotlight, [Dismiss, Confirm, SelectPrev, SelectNext]);
 
 const CONTEXT: &str = "Spotlight";
 const MAX_RESULTS: usize = 6;
+const SEARCH_HINT: &str = "Search snippets…";
+const LANGUAGE_HINT: &str = "Which language?";
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -32,22 +31,38 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", SelectNext, Some(CONTEXT)),
         KeyBinding::new("ctrl-p", SelectPrev, Some(CONTEXT)),
         KeyBinding::new("ctrl-n", SelectNext, Some(CONTEXT)),
-        KeyBinding::new("tab", NextLanguage, Some(CONTEXT)),
     ]);
+}
+
+/// The step after picking a snippet that's written in several languages.
+struct Picking {
+    /// The picked snippet.
+    index: usize,
+    /// Its versions that match what's typed.
+    options: Vec<usize>,
+    /// The search to go back to, and the row that was selected.
+    query: String,
+    selected: usize,
 }
 
 pub struct Spotlight {
     popup: Rc<Popup>,
     store: Entity<Store>,
     snippets: Vec<Snippet>,
-    /// Each snippet's language versions, by the same index as `snippets`.
+    /// The languages each snippet can be inserted in, by the same index as `snippets`.
     versions: Vec<Vec<Version>>,
-    /// The version to insert, by snippet index: the preferred language unless Tab changed it.
-    chosen: Vec<usize>,
+    /// Each snippet's options, by the same index.
+    options: Vec<Vec<Field>>,
+    /// The language to preselect: the last one picked.
+    preferred: Option<String>,
+    /// Set while the list shows a snippet's languages instead of the search results.
+    picking: Option<Picking>,
     input: Entity<TextInput>,
     query: String,
     results: Vec<Match>,
     selected: usize,
+    /// Keeps the selected row in view when there are more languages than fit.
+    scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -58,7 +73,7 @@ impl Spotlight {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| TextInput::new("Search snippets…", cx));
+        let input = cx.new(|cx| TextInput::new(SEARCH_HINT, cx));
         let subscriptions = vec![
             cx.observe(&input, |this, input, cx| {
                 let query = input.read(cx).text().to_owned();
@@ -71,6 +86,10 @@ impl Spotlight {
             cx.observe_window_activation(window, Self::on_activation),
             cx.observe(&store, |this, _, cx| {
                 this.load_snippets(cx);
+                // The picked snippet may be gone or have moved.
+                if this.picking.is_some() {
+                    this.show_search(String::new(), cx);
+                }
                 cx.notify();
             }),
             // The spotlight window lives as long as the app, so it follows the system theme.
@@ -85,11 +104,14 @@ impl Spotlight {
             store,
             snippets: Vec::new(),
             versions: Vec::new(),
-            chosen: Vec::new(),
+            options: Vec::new(),
+            preferred: None,
+            picking: None,
             input,
             query: String::new(),
             results: Vec::new(),
             selected: 0,
+            scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
         this.load_snippets(cx);
@@ -98,84 +120,151 @@ impl Spotlight {
 
     fn load_snippets(&mut self, cx: &App) {
         let store = self.store.read(cx);
-        let preferred = store.settings().preferred_language.as_deref();
-        let records = store.snippets();
-        self.snippets = records
+        self.preferred = store.settings().preferred_language.clone();
+        self.options = store.snippets().iter().map(|s| s.option_fields()).collect();
+        self.versions = store.snippets().iter().map(|s| s.insertable()).collect();
+        self.snippets = store
+            .snippets()
             .iter()
             .map(|s| Snippet {
                 name: s.name.clone(),
                 body: s.body.clone(),
             })
             .collect();
-        self.versions = records.iter().map(|s| s.versions()).collect();
-        self.chosen = records
-            .iter()
-            .map(|s| s.preferred_version(preferred))
-            .collect();
         self.refresh();
     }
 
-    /// The selected snippet's index and the version chosen for it.
-    fn selected_version(&self) -> Option<(usize, &Version)> {
-        let index = self.results.get(self.selected)?.index;
-        let chosen = self.chosen.get(index).copied().unwrap_or(0);
-        Some((index, self.versions.get(index)?.get(chosen)?))
+    /// Starts over at the search. `query` is what it's searching for.
+    fn show_search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.picking = None;
+        self.input
+            .update(cx, |input, cx| input.reset(query.clone(), SEARCH_HINT, cx));
+        self.query = query;
+        self.refresh();
+        cx.notify();
     }
 
-    /// Tab: the selected snippet's next language.
-    fn next_language(&mut self, _: &NextLanguage, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.results.get(self.selected).map(|m| m.index) else {
+    /// Lists the languages of snippet `index`, with the last one picked selected.
+    fn show_languages(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.picking = Some(Picking {
+            index,
+            options: Vec::new(),
+            query: std::mem::take(&mut self.query),
+            selected: self.selected,
+        });
+        self.input
+            .update(cx, |input, cx| input.reset("", LANGUAGE_HINT, cx));
+        self.refresh();
+        cx.notify();
+    }
+
+    /// The version of snippet `index` in the preferred language, or its first.
+    fn preferred_version(&self, index: usize) -> usize {
+        let Some(preferred) = &self.preferred else {
+            return 0;
+        };
+        self.versions
+            .get(index)
+            .and_then(|v| v.iter().position(|v| v.is_in(preferred)))
+            .unwrap_or(0)
+    }
+
+    /// Lists what matches the query: snippets, or the picked snippet's languages.
+    fn refresh(&mut self) {
+        self.selected = 0;
+        let Some(index) = self.picking.as_ref().map(|p| p.index) else {
+            self.results = search(&self.query, &self.snippets);
+            self.results.truncate(MAX_RESULTS);
             return;
         };
-        let count = self.versions.get(index).map_or(0, Vec::len);
-        if let Some(chosen) = self.chosen.get_mut(index)
-            && count > 1
-        {
-            *chosen = (*chosen + 1) % count;
-            cx.notify();
+        let typed = self.query.trim().to_lowercase();
+        let options: Vec<usize> = self
+            .versions
+            .get(index)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, v)| v.label().to_lowercase().contains(&typed))
+            .map(|(i, _)| i)
+            .collect();
+        let preferred = self.preferred_version(index);
+        self.selected = options.iter().position(|&i| i == preferred).unwrap_or(0);
+        if let Some(picking) = &mut self.picking {
+            picking.options = options;
         }
+        self.scroll.scroll_to_item(self.selected);
     }
 
-    fn refresh(&mut self) {
-        self.results = search(&self.query, &self.snippets);
-        self.results.truncate(MAX_RESULTS);
-        self.selected = 0;
+    fn options_of(&self, index: usize) -> &[Field] {
+        self.options.get(index).map_or(&[], Vec::as_slice)
+    }
+
+    /// How many rows the list has.
+    fn row_count(&self) -> usize {
+        self.picking
+            .as_ref()
+            .map_or(self.results.len(), |p| p.options.len())
     }
 
     fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.is_window_active() {
             // Every show starts fresh.
-            self.input.update(cx, |input, cx| input.clear(cx));
-            self.query.clear();
             self.load_snippets(cx);
+            self.show_search(String::new(), cx);
             let focus = self.input.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
             cx.notify();
         } else {
             // Clicked elsewhere: hide without taking focus back.
             self.popup.hide(false);
+            self.show_search(String::new(), cx);
         }
     }
 
-    fn dismiss(&mut self, _: &Dismiss, _: &mut Window, _: &mut Context<Self>) {
-        self.popup.hide(true);
+    /// Esc: back from the languages to the search, then closes.
+    fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
+        match self.picking.take() {
+            Some(picking) => {
+                self.show_search(picking.query, cx);
+                self.selected = picking.selected.min(self.results.len().saturating_sub(1));
+            }
+            None => self.popup.hide(true),
+        }
     }
 
     fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((index, version)) = self.selected_version() else {
+        if let Some(picking) = &self.picking {
+            if let Some(&version) = picking.options.get(self.selected) {
+                self.insert(picking.index, version, cx);
+            }
+            return;
+        }
+        let Some(index) = self.results.get(self.selected).map(|m| m.index) else {
             return;
         };
-        let Some(snippet) = self.snippets.get(index) else {
+        if self.versions.get(index).is_some_and(|v| v.len() > 1) {
+            self.show_languages(index, cx);
+        } else {
+            self.insert(index, 0, cx);
+        }
+    }
+
+    /// Inserts version `version` of snippet `index`, through the form if it has fields.
+    fn insert(&mut self, index: usize, version: usize, cx: &mut Context<Self>) {
+        let (Some(snippet), Some(versions)) = (self.snippets.get(index), self.versions.get(index))
+        else {
             return;
         };
-        let versions = self.versions.get(index).cloned().unwrap_or_default();
-        let active = self.chosen.get(index).copied().unwrap_or(0);
-        let body = version.body.clone();
-        // Picking a language makes it the preferred one from now on.
-        if versions.len() > 1 {
-            let language = version.language.clone();
+        let Some(Version { language, body }) = versions.get(version).cloned() else {
+            return;
+        };
+        let body = with_options(self.options_of(index), &body);
+        let name = snippet.name.clone();
+        // Only a real choice counts; a snippet in one language doesn't change the preference.
+        let language = language.filter(|_| versions.len() > 1);
+        if let Some(language) = language.clone() {
             self.store.update(cx, |s, cx| {
-                s.update_settings(|s| s.preferred_language = language, cx)
+                s.update_settings(|s| s.preferred_language = Some(language), cx)
             });
         }
         let Some(target) = self.popup.target() else {
@@ -185,12 +274,12 @@ impl Spotlight {
         };
         // A snippet that doesn't parse goes to the engine anyway, which logs why.
         if let Ok(template) = parse(&body)
-            && (template.needs_form() || versions.len() > 1)
+            && template.needs_form()
         {
             let request = form::Request {
-                name: snippet.name.clone(),
-                versions,
-                active,
+                name,
+                language,
+                body,
                 template,
                 target,
                 caret: self.popup.caret(),
@@ -215,23 +304,30 @@ impl Spotlight {
 
     fn select_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
         self.selected = self.selected.saturating_sub(1);
+        self.scroll.scroll_to_item(self.selected);
         cx.notify();
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = (self.selected + 1).min(self.results.len().saturating_sub(1));
+        self.selected = (self.selected + 1).min(self.row_count().saturating_sub(1));
+        self.scroll.scroll_to_item(self.selected);
         cx.notify();
     }
 
-    fn row(&self, i: usize, m: &Match, cx: &App) -> impl IntoElement + use<> {
+    /// A click on row `i`: the same as Enter on it.
+    fn click_row(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = i;
+        self.confirm(&Confirm, window, cx);
+    }
+
+    /// A search result.
+    fn snippet_row(&self, i: usize, m: &Match, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let snippet = &self.snippets[m.index];
         let versions = self.versions.get(m.index).map_or(&[][..], Vec::as_slice);
-        let chosen = self.chosen.get(m.index).copied().unwrap_or(0);
         let body = versions
-            .get(chosen)
+            .get(self.preferred_version(m.index))
             .map_or(snippet.body.as_str(), |v| v.body.as_str());
-        let selected = i == self.selected;
         let highlight = HighlightStyle {
             color: Some(theme.blue),
             font_weight: Some(FontWeight::SEMIBOLD),
@@ -239,19 +335,53 @@ impl Spotlight {
         };
         let name = StyledText::new(SharedString::from(snippet.name.clone()))
             .with_highlights(m.highlights.iter().map(move |r| (r.clone(), highlight)));
+        let icon = if body.contains("{{") {
+            AppIcon::Braces
+        } else {
+            AppIcon::FileText
+        };
+        let languages = (versions.len() > 1).then_some(versions.len());
+        self.row(
+            i,
+            icon,
+            name,
+            (self.options_of(m.index), body),
+            languages,
+            cx,
+        )
+    }
+
+    /// A language of the picked snippet, with the start of its text.
+    fn language_row(
+        &self,
+        i: usize,
+        options: &[Field],
+        version: &Version,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = StyledText::new(SharedString::from(version.label().to_owned()));
+        self.row(i, AppIcon::Globe, name, (options, &version.body), None, cx)
+    }
+
+    fn row(
+        &self,
+        i: usize,
+        icon: AppIcon,
+        name: StyledText,
+        (options, body): (&[Field], &str),
+        languages: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let selected = i == self.selected;
         // Fields read as their labels, set apart, instead of `{{…}}`.
-        let (line, labels) = chips::summary_line(body);
+        let (line, labels) = chips::summary_line(options, body);
         let label_style = HighlightStyle {
             font_weight: Some(FontWeight::MEDIUM),
             ..Default::default()
         };
         let first_line = StyledText::new(SharedString::from(line))
             .with_highlights(labels.into_iter().map(move |r| (r, label_style)));
-        let icon = if body.contains("{{") {
-            AppIcon::Braces
-        } else {
-            AppIcon::FileText
-        };
         let (fg, muted) = if selected {
             (
                 theme.accent_foreground,
@@ -261,13 +391,16 @@ impl Spotlight {
             (theme.popover_foreground, theme.muted_foreground)
         };
         h_flex()
+            .id(("row", i))
             .h(px(32.))
             .px_2()
             .gap_2()
             .rounded_lg()
             .text_sm()
             .text_color(fg)
+            .cursor_pointer()
             .when(selected, |d| d.bg(theme.accent))
+            .when(!selected, |d| d.hover(|d| d.bg(theme.accent.opacity(0.5))))
             .child(Icon::new(icon).small().text_color(muted))
             .child(div().flex_none().max_w(px(240.)).truncate().child(name))
             .child(
@@ -279,36 +412,21 @@ impl Spotlight {
                     .text_color(muted)
                     .child(first_line),
             )
-            .when(versions.len() > 1, |d| {
+            // Written in several languages: picking it asks which one.
+            .when_some(languages, |d, count| {
                 d.child(
                     h_flex()
                         .flex_none()
-                        .gap_0p5()
-                        .children(versions.iter().enumerate().map(|(j, v)| {
-                            let on = j == chosen;
-                            div()
-                                .px_1()
-                                .rounded_sm()
-                                .text_xs()
-                                .when(on, |d| {
-                                    d.bg(theme.blue.opacity(0.15)).text_color(theme.blue)
-                                })
-                                .when(!on, |d| d.text_color(muted))
-                                .child(short_language(v))
-                        })),
+                        .gap_1()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(Icon::new(AppIcon::Globe).xsmall().text_color(muted))
+                        .child(count.to_string()),
                 )
             })
+            .on_click(cx.listener(move |this, _, window, cx| this.click_row(i, window, cx)))
+            .into_any_element()
     }
-}
-
-/// A language's short form for a badge, e.g. `EN` for English.
-fn short_language(version: &Version) -> String {
-    version
-        .label()
-        .chars()
-        .take(2)
-        .flat_map(char::to_uppercase)
-        .collect()
 }
 
 /// A key hint for the footer, e.g. `↵` `Insert`.
@@ -330,6 +448,35 @@ fn hint(key: &'static str, label: &'static str, cx: &App) -> impl IntoElement {
 impl Render for Spotlight {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.popup.log_first_render();
+        // The snippet whose languages are listed, if any.
+        let picked = self.picking.as_ref().and_then(|p| {
+            let name = self.snippets.get(p.index)?.name.clone();
+            Some((SharedString::from(name), p))
+        });
+        let (rows, empty): (Vec<AnyElement>, _) = match &picked {
+            Some((_, picking)) => (
+                picking
+                    .options
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &v)| {
+                        let version = self.versions.get(picking.index)?.get(v)?;
+                        Some(self.language_row(i, self.options_of(picking.index), version, cx))
+                    })
+                    .collect(),
+                "No matching languages",
+            ),
+            None => (
+                self.results
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| self.snippet_row(i, m, cx))
+                    .collect(),
+                "No matching snippets",
+            ),
+        };
+        let picked = picked.map(|(name, _)| name);
+        let back = if picked.is_some() { "Back" } else { "Close" };
         let theme = cx.theme();
         v_flex()
             .key_context(CONTEXT)
@@ -337,7 +484,6 @@ impl Render for Spotlight {
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::select_next))
-            .on_action(cx.listener(Self::next_language))
             .size_full()
             .font_family(theme.font_family.clone())
             .bg(theme.popover)
@@ -359,6 +505,20 @@ impl Render for Spotlight {
                             .size(px(16.))
                             .text_color(theme.muted_foreground),
                     )
+                    .when_some(picked, |d, name| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .max_w(px(260.))
+                                .truncate()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .bg(theme.muted)
+                                .text_sm()
+                                .child(name),
+                        )
+                    })
                     // A line box as tall as the text, so it centers against the icon.
                     .child(
                         div()
@@ -372,9 +532,12 @@ impl Render for Spotlight {
                 v_flex()
                     .flex_1()
                     .min_h_0()
+                    .id("list")
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .p_1()
                     .gap_px()
-                    .when(self.results.is_empty(), |d| {
+                    .when(rows.is_empty(), |d| {
                         d.child(
                             div()
                                 .size_full()
@@ -383,15 +546,10 @@ impl Render for Spotlight {
                                 .justify_center()
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
-                                .child("No matching snippets"),
+                                .child(empty),
                         )
                     })
-                    .children(
-                        self.results
-                            .iter()
-                            .enumerate()
-                            .map(|(i, m)| self.row(i, m, cx)),
-                    ),
+                    .children(rows),
             )
             .child(
                 h_flex()
@@ -404,14 +562,8 @@ impl Render for Spotlight {
                     .border_color(theme.border.opacity(0.6))
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .when(
-                        self.selected_version().is_some_and(|(i, _)| {
-                            self.versions.get(i).is_some_and(|v| v.len() > 1)
-                        }),
-                        |d| d.child(hint("Tab", "Language", cx)),
-                    )
                     .child(hint("↵", "Insert", cx))
-                    .child(hint("Esc", "Close", cx)),
+                    .child(hint("Esc", back, cx)),
             )
     }
 }

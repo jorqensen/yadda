@@ -79,9 +79,16 @@ impl TextInput {
         &self.content
     }
 
-    pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.content = SharedString::default();
-        self.selected_range = 0..0;
+    /// Starts over with `text` (the caret after it) and another placeholder.
+    pub fn reset(
+        &mut self,
+        text: impl Into<SharedString>,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.content = text.into();
+        self.placeholder = placeholder.into();
+        self.selected_range = self.content.len()..self.content.len();
         self.selection_reversed = false;
         self.marked_range = None;
         cx.notify();
