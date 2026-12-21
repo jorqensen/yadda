@@ -7,10 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
-    UnregisterHotKey,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     Shell_NotifyIconW,
@@ -20,47 +17,28 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW, HICON, IDI_APPLICATION, LoadIconW,
     MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_HOTKEY, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
+    WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
+
+use crate::Hotkey;
 
 const HOTKEY_ID: i32 = 1;
 const TRAY_ID: u32 = 1;
 const WM_TRAY: u32 = WM_APP + 1;
-const MENU_PAUSE: usize = 1;
-const MENU_QUIT: usize = 2;
-
-/// A global hotkey: modifiers plus a virtual-key code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Hotkey {
-    pub ctrl: bool,
-    pub shift: bool,
-    pub alt: bool,
-    pub win: bool,
-    pub vk: u16,
-}
-
-impl Hotkey {
-    fn modifiers(self) -> HOT_KEY_MODIFIERS {
-        let mut m = MOD_NOREPEAT;
-        for (on, flag) in [
-            (self.ctrl, MOD_CONTROL),
-            (self.shift, MOD_SHIFT),
-            (self.alt, MOD_ALT),
-            (self.win, MOD_WIN),
-        ] {
-            if on {
-                m |= flag;
-            }
-        }
-        m
-    }
-}
+const MENU_OPEN: usize = 1;
+const MENU_SETTINGS: usize = 2;
+const MENU_PAUSE: usize = 3;
+const MENU_QUIT: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellEvent {
     Hotkey,
+    /// Open the main window (tray click or "Snippets…").
+    Open,
+    /// Open the main window on its settings page.
+    Settings,
     Paused(bool),
     Quit,
 }
@@ -131,9 +109,34 @@ impl Shell {
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize) };
         // SAFETY: `state` was just created and is only used on this thread.
         let s = unsafe { &mut *state };
-        s.register_hotkey();
+        if let Err(e) = s.register_hotkey() {
+            log::error!("couldn't register hotkey {hotkey} (taken by another app?): {e}");
+        }
         s.tray(NIM_ADD);
         Ok(Self { state })
+    }
+
+    /// Replaces the hotkey. On failure (usually: another app owns that combination) the
+    /// previous hotkey stays registered. While paused, it's only remembered.
+    pub fn set_hotkey(&self, hotkey: Hotkey) -> Result<()> {
+        // SAFETY: created in `new`, used only on this thread, and no other reference is
+        // alive here (this isn't called from inside the window procedure).
+        let s = unsafe { &mut *self.state };
+        if s.paused || hotkey == s.hotkey && s.hotkey_registered {
+            s.hotkey = hotkey;
+            return Ok(());
+        }
+        let previous = s.hotkey;
+        s.unregister_hotkey();
+        s.hotkey = hotkey;
+        if let Err(e) = s.register_hotkey() {
+            s.hotkey = previous;
+            if let Err(e) = s.register_hotkey() {
+                log::error!("couldn't restore hotkey {previous}: {e}");
+            }
+            return Err(e);
+        }
+        Ok(())
     }
 }
 
@@ -153,13 +156,11 @@ impl Drop for Shell {
 }
 
 impl State {
-    fn register_hotkey(&mut self) {
+    fn register_hotkey(&mut self) -> Result<()> {
         let h = self.hotkey;
-        match unsafe { RegisterHotKey(Some(self.hwnd), HOTKEY_ID, h.modifiers(), u32::from(h.vk)) }
-        {
-            Ok(()) => self.hotkey_registered = true,
-            Err(e) => log::error!("couldn't register hotkey {h:?} (taken by another app?): {e}"),
-        }
+        unsafe { RegisterHotKey(Some(self.hwnd), HOTKEY_ID, h.modifiers(), u32::from(h.vk)) }?;
+        self.hotkey_registered = true;
+        Ok(())
     }
 
     fn unregister_hotkey(&mut self) {
@@ -201,8 +202,8 @@ impl State {
         // Unregister while paused so the key combination goes back to other apps.
         if paused {
             self.unregister_hotkey();
-        } else {
-            self.register_hotkey();
+        } else if let Err(e) = self.register_hotkey() {
+            log::error!("couldn't register hotkey {} on resume: {e}", self.hotkey);
         }
         self.tray(NIM_MODIFY);
         self.emit(ShellEvent::Paused(paused));
@@ -226,6 +227,9 @@ impl State {
         };
         let mut pos = POINT::default();
         let cmd = unsafe {
+            let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Snippets…"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Settings…"));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, MENU_PAUSE, pause);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit"));
@@ -260,10 +264,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_HOTKEY if wparam.0 == HOTKEY_ID as usize => {
             unsafe { &mut *ptr }.emit(ShellEvent::Hotkey);
         }
+        WM_TRAY if lparam.0 as u32 == WM_LBUTTONUP => {
+            unsafe { &mut *ptr }.emit(ShellEvent::Open);
+        }
         WM_TRAY if lparam.0 as u32 == WM_RBUTTONUP => {
             let cmd = unsafe { &*ptr }.show_menu();
             let state = unsafe { &mut *ptr };
             match cmd {
+                MENU_OPEN => state.emit(ShellEvent::Open),
+                MENU_SETTINGS => state.emit(ShellEvent::Settings),
                 MENU_PAUSE => state.set_paused(!state.paused),
                 MENU_QUIT => {
                     // Remove the icon now, in case the app exits without dropping the Shell.
