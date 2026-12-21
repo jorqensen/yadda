@@ -2,17 +2,17 @@
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, HWND_TOPMOST, IsIconic, SW_HIDE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    GetCursorPos, HWND_TOP, HWND_TOPMOST, IsIconic, SW_HIDE, SW_RESTORE, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 
-use crate::Target;
+use crate::{Rect, Target};
 
 fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut c_void)
@@ -92,5 +92,116 @@ pub fn bring_to_front(window: isize) {
         if !SetForegroundWindow(window).as_bool() {
             log::warn!("couldn't bring the window to the foreground");
         }
+    }
+}
+
+/// Gap between the caret and the window, in logical pixels.
+const CARET_GAP: f32 = 6.0;
+
+/// Shows the window next to `anchor` (physical screen pixels, usually the caret), sized
+/// `width`×`height` in logical pixels for that monitor's scale, and gives it focus.
+///
+/// It goes below the anchor, or above it if there's no room below, and stays inside the
+/// monitor's work area. Unlike [`show_popup`] it isn't topmost: once the user clicks
+/// another window, that window comes to the front as usual.
+pub fn show_near(window: isize, anchor: Rect, width: f32, height: f32) {
+    let window = hwnd(window);
+    let center = POINT {
+        x: anchor.left,
+        y: anchor.bottom,
+    };
+    let monitor = unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let work = unsafe { GetMonitorInfoW(monitor, &mut info) }
+        .as_bool()
+        .then_some(info.rcWork);
+    unsafe {
+        if let Some(work) = work {
+            // Onto the right monitor first, still hidden, so the DPI read below is its own.
+            let _ = SetWindowPos(
+                window,
+                None,
+                work.left,
+                work.top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        let scale = match GetDpiForWindow(window) {
+            0 => 1.0,
+            dpi => dpi as f32 / 96.0,
+        };
+        let w = (width * scale).round() as i32;
+        let h = (height * scale).round() as i32;
+        let gap = (CARET_GAP * scale).round() as i32;
+        let (x, y) = match work {
+            Some(work) => place(anchor, w, h, gap, work),
+            None => (anchor.left, anchor.bottom + gap),
+        };
+        if let Err(e) = SetWindowPos(window, Some(HWND_TOP), x, y, w, h, SWP_SHOWWINDOW) {
+            log::warn!("SetWindowPos failed: {e}");
+        }
+        if !SetForegroundWindow(window).as_bool() {
+            log::warn!("couldn't bring the window to the foreground");
+        }
+    }
+}
+
+/// Top-left corner for a `w`×`h` window next to `anchor`, inside `work`.
+fn place(anchor: Rect, w: i32, h: i32, gap: i32, work: RECT) -> (i32, i32) {
+    let below = anchor.bottom + gap;
+    let above = anchor.top - gap - h;
+    let y = if below + h <= work.bottom {
+        below
+    } else if above >= work.top {
+        above
+    } else {
+        work.bottom - h
+    };
+    let x = anchor.left.min(work.right - w).max(work.left);
+    (x, y.max(work.top))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WORK: RECT = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+
+    fn at(x: i32, y: i32) -> Rect {
+        Rect {
+            left: x,
+            top: y,
+            right: x,
+            bottom: y + 20,
+        }
+    }
+
+    #[test]
+    fn below_the_caret() {
+        assert_eq!(place(at(100, 100), 400, 300, 6, WORK), (100, 126));
+    }
+
+    #[test]
+    fn above_when_no_room_below() {
+        assert_eq!(place(at(100, 900), 400, 300, 6, WORK), (100, 594));
+    }
+
+    #[test]
+    fn clamped_to_the_work_area() {
+        assert_eq!(place(at(1800, 100), 400, 300, 6, WORK), (1520, 126));
+        assert_eq!(place(at(-50, 100), 400, 300, 6, WORK), (0, 126));
+        // Taller than the room on either side.
+        assert_eq!(place(at(100, 500), 400, 900, 6, WORK), (100, 140));
+        assert_eq!(place(at(100, 500), 400, 2000, 6, WORK), (100, 0));
     }
 }

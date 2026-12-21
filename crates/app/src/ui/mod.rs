@@ -1,4 +1,5 @@
 pub mod chrome;
+pub mod form;
 pub mod icons;
 pub mod library;
 pub mod main_window;
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use snippets_win::Target;
+use snippets_win::{CaretLookup, CaretPos, Target};
 
 /// One of our pre-created popup windows, shown and hidden with Win32 calls. Shared between
 /// the shell's hotkey handler and the GPUI view; everything runs on the UI thread.
@@ -21,6 +22,8 @@ use snippets_win::Target;
 pub struct Popup {
     hwnd: Cell<isize>,
     target: Cell<Option<Target>>,
+    /// The caret of the target, looked up when the popup was shown.
+    caret: Cell<CaretLookup>,
     shown_at: Cell<Option<Instant>>,
     visible: Cell<bool>,
     /// Logical size, applied for the target monitor's scale on every show.
@@ -47,19 +50,54 @@ impl Popup {
         self.target.get()
     }
 
-    /// Captures the foreground window as the insert target, then shows the popup.
-    pub fn show(&self) {
+    /// What was read about the target's caret when the popup was shown.
+    pub fn caret(&self) -> CaretLookup {
+        self.caret.get()
+    }
+
+    fn ready(&self) -> Option<isize> {
         let hwnd = self.hwnd.get();
         if hwnd == 0 {
             log::warn!("popup window isn't ready yet");
-            return;
+            return None;
         }
+        Some(hwnd)
+    }
+
+    /// Captures the foreground window as the insert target, then shows the popup.
+    pub fn show(&self) {
+        let Some(hwnd) = self.ready() else {
+            return;
+        };
         let target = Target::foreground();
         self.target.set(target);
+        // Before our window takes focus: the target hides its caret once it loses focus.
+        self.caret.set(snippets_win::locate_caret(target));
         self.shown_at.set(Some(Instant::now()));
         self.visible.set(true);
         let (width, height) = self.size.get();
         snippets_win::show_popup(hwnd, target, width, height);
+    }
+
+    /// Shows the popup next to `caret`, sized `size` in logical pixels, inserting into
+    /// `target`. Without a caret (not even the mouse position) it goes top-left.
+    pub fn show_near(&self, target: Target, caret: Option<CaretPos>, size: (f32, f32)) {
+        let Some(hwnd) = self.ready() else {
+            return;
+        };
+        self.target.set(Some(target));
+        self.size.set(size);
+        self.visible.set(true);
+        let (width, height) = size;
+        let anchor = caret.map(|c| c.rect).unwrap_or_default();
+        snippets_win::show_near(hwnd, anchor, width, height);
+    }
+
+    /// Brings a visible popup back to the front, e.g. after the user clicked elsewhere.
+    pub fn bring_to_front(&self) {
+        if self.visible.get() {
+            snippets_win::bring_to_front(self.hwnd.get());
+        }
     }
 
     /// Hides the popup, optionally giving focus back to the target.

@@ -10,6 +10,8 @@ pub enum Command {
     Insert {
         target: Target,
         body: String,
+        /// Form values; empty for a snippet without fields.
+        values: Values,
         options: Options,
     },
     Shutdown,
@@ -22,11 +24,11 @@ pub fn run(commands: Receiver<Command>) {
             Command::Insert {
                 target,
                 body,
+                values,
                 options,
             } => {
-                if catch_unwind(AssertUnwindSafe(|| insert_snippet(target, &body, &options)))
-                    .is_err()
-                {
+                let insert = || insert_snippet(target, &body, &values, &options);
+                if catch_unwind(AssertUnwindSafe(insert)).is_err() {
                     log::error!("engine panicked while inserting");
                 }
             }
@@ -35,7 +37,7 @@ pub fn run(commands: Receiver<Command>) {
     log::debug!("engine stopped");
 }
 
-fn insert_snippet(target: Target, body: &str, options: &Options) {
+fn insert_snippet(target: Target, body: &str, values: &Values, options: &Options) {
     let template = match parse(body) {
         Ok(t) => t,
         Err(e) => {
@@ -43,10 +45,6 @@ fn insert_snippet(target: Target, body: &str, options: &Options) {
             return;
         }
     };
-    if template.needs_form() {
-        // The form arrives in M9; until then fields use their defaults.
-        log::info!("snippet has fields; inserting defaults for now");
-    }
     let Some(now) = local_now() else {
         log::error!("couldn't read the local time");
         return;
@@ -55,7 +53,7 @@ fn insert_snippet(target: Target, body: &str, options: &Options) {
         now,
         clipboard: clipboard::get_text(),
     };
-    let rendered = template.render(&Values::new(), &ctx);
+    let rendered = template.render(values, &ctx);
     match insert(target, &rendered, options) {
         Ok(()) => log::info!("inserted {} chars", rendered.text.chars().count()),
         Err(e) => log::warn!("insert failed: {e}"),

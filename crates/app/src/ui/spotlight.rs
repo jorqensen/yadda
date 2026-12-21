@@ -3,10 +3,11 @@ use gpui::{
     StyledText, Subscription, Window, actions, div, prelude::*, px,
 };
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
-use snippets_core::{Match, Snippet, search};
+use snippets_core::{Match, Snippet, Values, parse, search};
 use std::rc::Rc;
 
 use super::Popup;
+use super::form;
 use super::icons::AppIcon;
 use super::text_input::TextInput;
 use crate::engine::Command;
@@ -130,15 +131,33 @@ impl Spotlight {
         let Some(snippet) = self.snippets.get(m.index) else {
             return;
         };
-        let target = self.popup.target();
-        self.popup.hide(false);
-        let Some(target) = target else {
+        let Some(target) = self.popup.target() else {
+            self.popup.hide(false);
             log::warn!("no target window to insert into");
             return;
         };
+        // A snippet that doesn't parse goes to the engine anyway, which logs why.
+        if let Ok(template) = parse(&snippet.body)
+            && template.needs_form()
+        {
+            let request = form::Request {
+                name: snippet.name.clone(),
+                body: snippet.body.clone(),
+                template,
+                target,
+                caret: self.popup.caret(),
+            };
+            // Show the form before hiding the spotlight, so focus never passes through
+            // another window.
+            state::open_form(request, cx);
+            self.popup.hide(false);
+            return;
+        }
+        self.popup.hide(false);
         let command = Command::Insert {
             target,
             body: snippet.body.clone(),
+            values: Values::new(),
             options: self.store.read(cx).settings().insert_options(),
         };
         if cx.global::<AppState>().engine.send(command).is_err() {

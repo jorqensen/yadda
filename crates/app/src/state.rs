@@ -13,6 +13,7 @@ use snippets_win::{HotkeyError, Shell, ShellEvent};
 use crate::engine::Command;
 use crate::settings::ThemePref;
 use crate::store::Store;
+use crate::ui::form::{self, Form};
 use crate::ui::library::Page;
 use crate::ui::main_window::MainWindow;
 
@@ -21,6 +22,8 @@ pub struct AppState {
     pub engine: Sender<Command>,
     pub shell: Rc<Shell>,
     main_window: Option<WindowHandle<Root>>,
+    /// The pre-created placeholder form; set once its window exists.
+    pub form: Option<WindowHandle<Root>>,
 }
 
 impl Global for AppState {}
@@ -32,6 +35,7 @@ impl AppState {
             engine,
             shell,
             main_window: None,
+            form: None,
         });
     }
 }
@@ -88,6 +92,22 @@ pub fn open_main_window(page: Page, cx: &mut App) {
         Err(e) => log::error!("couldn't open the main window: {e}"),
     })
     .detach();
+}
+
+/// Fills the placeholder form for `request` and shows it.
+pub fn open_form(request: form::Request, cx: &mut App) {
+    let Some(handle) = cx.global::<AppState>().form else {
+        log::warn!("form window isn't ready yet");
+        return;
+    };
+    let opened = handle.update(cx, |root, window, cx| {
+        if let Ok(view) = root.view().clone().downcast::<Form>() {
+            view.update(cx, |form, cx| form.open(request, window, cx));
+        }
+    });
+    if let Err(e) = opened {
+        log::error!("couldn't open the form: {e}");
+    }
 }
 
 /// Applies the theme setting. "System" follows Windows' app mode (light/dark).

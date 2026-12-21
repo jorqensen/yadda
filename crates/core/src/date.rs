@@ -33,7 +33,7 @@ impl Date {
     }
 
     /// 0 = Monday … 6 = Sunday.
-    fn weekday(self) -> usize {
+    pub fn weekday(self) -> usize {
         // 1970-01-01 was a Thursday (index 3).
         (self.days_since_epoch() + 3).rem_euclid(7) as usize
     }
@@ -56,6 +56,50 @@ impl Date {
         let doy = (153 * mp + 2) / 5 + d - 1;
         let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
         era * 146_097 + doe - 719_468
+    }
+
+    /// The inverse of `days_since_epoch` (Howard Hinnant's `civil_from_days`).
+    fn from_days_since_epoch(days: i64) -> Option<Self> {
+        let z = days.checked_add(719_468)?;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        Self::new(i32::try_from(year).ok()?, month as u8, day as u8)
+    }
+
+    /// `days` later (or earlier, if negative). `None` past the supported range.
+    pub fn add_days(self, days: i64) -> Option<Self> {
+        Self::from_days_since_epoch(self.days_since_epoch().checked_add(days)?)
+    }
+
+    /// Parses `YYYY-MM-DD`, ignoring surrounding whitespace. Single-digit months and days
+    /// are accepted (`2026-1-5`).
+    pub fn parse_iso(s: &str) -> Option<Self> {
+        fn number<T: std::str::FromStr>(
+            part: &str,
+            len: std::ops::RangeInclusive<usize>,
+        ) -> Option<T> {
+            let ok = len.contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit());
+            ok.then(|| part.parse().ok()).flatten()
+        }
+        let mut parts = s.trim().split('-');
+        let (y, m, d) = (parts.next()?, parts.next()?, parts.next()?);
+        if parts.next().is_some() {
+            return None;
+        }
+        Self::new(number(y, 4..=4)?, number(m, 1..=2)?, number(d, 1..=2)?)
+    }
+}
+
+impl std::fmt::Display for Date {
+    /// `YYYY-MM-DD`, the form [`Date::parse_iso`] reads.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
 }
 
@@ -353,6 +397,35 @@ mod tests {
         assert_eq!(fmt("%I %p", at(11)), "11 AM");
         assert_eq!(fmt("%I %p", at(12)), "12 PM");
         assert_eq!(fmt("%I %p", at(23)), "11 PM");
+    }
+
+    #[test]
+    fn adds_days() {
+        assert_eq!(date(2026, 12, 31).add_days(1), Some(date(2027, 1, 1)));
+        assert_eq!(date(2024, 2, 28).add_days(1), Some(date(2024, 2, 29)));
+        assert_eq!(date(2023, 2, 28).add_days(1), Some(date(2023, 3, 1)));
+        assert_eq!(date(2026, 3, 1).add_days(-1), Some(date(2026, 2, 28)));
+        assert_eq!(date(2026, 12, 21).add_days(0), Some(date(2026, 12, 21)));
+        assert_eq!(date(2026, 12, 21).add_days(-365), Some(date(2025, 12, 21)));
+        assert_eq!(date(1970, 1, 1).add_days(-1), Some(date(1969, 12, 31)));
+        assert_eq!(date(2026, 1, 1).add_days(i64::MAX), None);
+        for d in [date(1600, 3, 1), date(1999, 12, 31), date(2400, 2, 29)] {
+            assert_eq!(Date::from_days_since_epoch(d.days_since_epoch()), Some(d));
+        }
+    }
+
+    #[test]
+    fn parses_iso() {
+        assert_eq!(Date::parse_iso("2026-12-21"), Some(date(2026, 12, 21)));
+        assert_eq!(Date::parse_iso(" 2026-1-5 "), Some(date(2026, 1, 5)));
+        assert_eq!(Date::parse_iso("2026-02-30"), None);
+        assert_eq!(Date::parse_iso("26-01-05"), None);
+        assert_eq!(Date::parse_iso("2026-01"), None);
+        assert_eq!(Date::parse_iso("2026-01-05-1"), None);
+        assert_eq!(Date::parse_iso("2026-+1-05"), None);
+        assert_eq!(Date::parse_iso("2026-001-05"), None);
+        assert_eq!(Date::parse_iso(""), None);
+        assert_eq!(date(2026, 1, 5).to_string(), "2026-01-05");
     }
 
     #[test]

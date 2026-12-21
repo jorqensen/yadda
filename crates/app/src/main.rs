@@ -20,12 +20,14 @@ use gpui::{
     App, AsyncApp, Bounds, Entity, WindowBackgroundAppearance, WindowBounds, WindowKind,
     WindowOptions, prelude::*, px, size,
 };
+use gpui_component::Root;
 use snippets_win::{Shell, ShellEvent};
 
 use crate::engine::Command;
 use crate::state::AppState;
 use crate::store::Store;
 use crate::ui::Popup;
+use crate::ui::form::{self, Form};
 use crate::ui::spotlight::Spotlight;
 
 fn main() -> ExitCode {
@@ -75,7 +77,9 @@ fn main() -> ExitCode {
     // The hotkey is handled right here with Win32 calls, so it never waits for GPUI. Other
     // tray events are queued onto GPUI's loop, since the handler can run while GPUI is busy.
     let spotlight = Rc::new(Popup::default());
+    let form = Rc::new(Popup::default());
     let hotkey_popup = spotlight.clone();
+    let hotkey_form = form.clone();
     let gpui_cx: Rc<RefCell<Option<AsyncApp>>> = Rc::default();
     let handler_cx = gpui_cx.clone();
     let shell = Shell::new(
@@ -83,7 +87,12 @@ fn main() -> ExitCode {
         "Snippets",
         move |event| match event {
             ShellEvent::Hotkey => {
-                if hotkey_popup.is_visible() {
+                // An open form comes back first: it may be waiting on something the
+                // user went to copy.
+                if hotkey_form.is_visible() {
+                    hotkey_popup.hide(false);
+                    hotkey_form.bring_to_front();
+                } else if hotkey_popup.is_visible() {
                     hotkey_popup.hide(true);
                 } else {
                     hotkey_popup.show();
@@ -117,10 +126,12 @@ fn main() -> ExitCode {
             gpui_component::init(cx);
             ui::text_input::bind_keys(cx);
             ui::spotlight::bind_keys(cx);
+            ui::form::bind_keys(cx);
             let store = cx.new(|_| store);
             AppState::init(store.clone(), engine_tx, app_shell, cx);
             state::apply_theme(cx);
             open_spotlight(cx, spotlight, store);
+            open_form(cx, form);
             *gpui_cx.borrow_mut() = Some(cx.to_async());
         });
 
@@ -157,4 +168,32 @@ fn open_spotlight(cx: &mut App, popup: Rc<Popup>, store: Entity<Store>) {
         cx.new(|cx| Spotlight::new(popup, store, window, cx))
     })
     .detach_and_log_err(cx);
+}
+
+/// Creates the placeholder form window, hidden. It's a normal window (taskbar, Alt+Tab, not
+/// topmost) so it can wait in the background while the user copies values from elsewhere.
+fn open_form(cx: &mut App, popup: Rc<Popup>) {
+    let size = (form::WIDTH, 360.);
+    let bounds = Bounds::centered(None, gpui::size(px(size.0), px(size.1)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus: false,
+        show: false,
+        kind: WindowKind::Normal,
+        is_movable: true,
+        is_resizable: false,
+        is_minimizable: false,
+        ..Default::default()
+    };
+    let opening = cx.open_window(options, move |window, cx| {
+        popup.attach(window, size);
+        let view = cx.new(|cx| Form::new(popup, window, cx));
+        cx.new(|cx| Root::new(view, window, cx))
+    });
+    cx.spawn(async move |cx| match opening.await {
+        Ok(handle) => cx.update(|cx| cx.global_mut::<AppState>().form = Some(handle)),
+        Err(e) => log::error!("couldn't create the form window: {e}"),
+    })
+    .detach();
 }

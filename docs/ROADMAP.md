@@ -135,7 +135,7 @@ One unexplained 49 MB reading on an earlier run; re-measure in M5.
 
 ---
 
-## M9: Form + caret position
+## M9: Form + caret position ✅
 
 **Prompt idea:**
 > Implement M9: the placeholder form, placed near the caret.
@@ -144,6 +144,19 @@ One unexplained 49 MB reading on an earlier run; re-measure in M5.
   fields, Enter (Ctrl+Enter in multiline) inserts, Escape cancels.
 - UI Automation caret fallback in `win` for Chrome, Electron and Office, which don't report a caret through
   `GetGUIThreadInfo`.
+
+**Flow (decided):**
+- The hotkey reads `GetGUIThreadInfo` and the focused child window before the spotlight takes focus. UI
+  Automation is asked only when a snippet needs a form, off the UI thread: querying it switches on Chrome's
+  accessibility tree, which slows Chrome. The form appears once it answers (400 ms timeout).
+- The form is a pre-created normal window: taskbar and Alt+Tab, not topmost, draggable by its header. It goes
+  below the caret, or above it if there's no room, inside the work area.
+- Losing focus never closes it, so values can be copied from other apps. The hotkey brings an open form back
+  instead of opening the spotlight. Alt+F4, the close button and Escape cancel.
+- Controls: text and date inputs, a multiline textarea, chips for select (arrows choose) and multi (arrows
+  move, Space toggles). Dates are typed as `YYYY-MM-DD`; ↑/↓ change the day. A live preview sits below.
+- On insert the engine focuses the target and inserts. If the target window was closed, the text goes to
+  the clipboard instead, and the footer says so before you submit.
 
 ---
 
