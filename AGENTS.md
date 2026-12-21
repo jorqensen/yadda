@@ -34,7 +34,7 @@ The app must never watch the user's keystrokes unless they deliberately turned t
 
 - **Language:** Rust (stable, edition 2024), MSVC toolchain, x86_64 Windows 10/11
 - **Win32:** the official `windows` crate (Microsoft). No other Win32 wrapper crates unless agreed.
-- **UI:** still undecided. **Slint** and **GPUI** (Zed's toolkit, used by Arke) are both built as spikes behind the same interface, then compared on idle memory, hotkey-to-visible latency, and styling effort.
+- **UI:** **GPUI** (Zed's toolkit, used by Arke), pinned to an exact version. Chosen after the M4 probe (see `docs/ROADMAP.md`). Show/hide our popups with our own Win32 calls (`snippets_win::show_popup`), not GPUI's `activate_window()`, which injects a fake Alt key.
 - **Later:** SQLite with FTS5 (`rusqlite`, bundled), `nucleo` for fuzzy ranking, Lua (`mlua`) or Rhai for scripting.
 
 ## Workspace layout
@@ -48,7 +48,7 @@ crates/
   app/    snippets-app    The binary. Wires threads together and owns the UI.
 ```
 
-UI spikes may live in `crates/spike-slint` and `crates/spike-gpui` until one is chosen.
+The GPUI probe lives in `crates/spike-gpui` until it's folded into `app` (M7).
 
 ## Architecture: one process, two threads (three with typed triggers)
 

@@ -265,7 +265,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             let state = unsafe { &mut *ptr };
             match cmd {
                 MENU_PAUSE => state.set_paused(!state.paused),
-                MENU_QUIT => state.emit(ShellEvent::Quit),
+                MENU_QUIT => {
+                    // Remove the icon now, in case the app exits without dropping the Shell.
+                    let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &state.tray_data()) };
+                    state.emit(ShellEvent::Quit);
+                }
                 _ => {}
             }
         }

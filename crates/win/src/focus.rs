@@ -26,7 +26,7 @@ impl Target {
         (!hwnd.is_invalid()).then_some(Self(hwnd.0 as isize))
     }
 
-    fn hwnd(self) -> HWND {
+    pub(crate) fn hwnd(self) -> HWND {
         HWND(self.0 as *mut c_void)
     }
 

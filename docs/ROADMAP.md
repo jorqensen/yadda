@@ -59,31 +59,68 @@ doesn't start a second instance.
 
 ---
 
-## M4: Slint spike: spotlight + form
+## UI approach
 
-**Prompt idea:**
-> Implement M4 in `crates/spike-slint`: a styled, borderless spotlight window that's created hidden at startup and shown on the hotkey, with fuzzy search over a hard-coded snippet list. Plus a form window built from `Template::fields()`, placed near the caret, that inserts the result and returns focus.
-
-Also add the UI Automation caret fallback in `win` (for Chrome, Electron and Office, which don't report a
-caret through `GetGUIThreadInfo`). Both spikes share it.
-
-**Measure:** idle memory, memory after showing the windows, and time from hotkey to visible. Try both the Skia and FemtoVG renderers.
+GPUI (Zed's toolkit, as used by Arke) was tried first because its look and flexibility are what we want.
+It passed the M4 probe, so it's the UI toolkit. (Slint was the fallback and isn't needed.)
 
 ---
 
-## M5: GPUI spike: same spotlight + form
+## M4: GPUI probe (gate) ✅
 
 **Prompt idea:**
-> Implement M5 in `crates/spike-gpui`: the same features as M4 using GPUI (pin a specific version or git revision). Use the same `core`/`win` crates.
+> Implement M4 in `crates/spike-gpui`: the smallest GPUI app that answers the gate questions below.
 
-**Measure:** the same numbers as M4.
+A borderless, always-on-top window without a taskbar entry, created hidden at startup, with a styled text
+input and a short styled list. The M3 hotkey shows it; Escape or clicking elsewhere hides it and returns
+focus to the previous window.
+
+**Pass criteria** (fail any, and we switch to a Slint probe):
+- Idle private working set ≤ 25 MB, and it settles back after hiding.
+- Hotkey to first frame within ~2 frames (≤ 35 ms), with no flicker or white flash.
+- Hidden-at-startup and show/hide work reliably, with no taskbar entry, and focus returns.
+- Builds on our pinned stable toolchain without patches.
+
+**Report:** idle memory, memory after showing, hotkey-to-visible time, release exe size, clean build time.
+
+**Result (passed):** idle 16.8 MB before first show, 17.6 MB settled after use; hotkey to render 2.4–2.7 ms;
+no flash, no taskbar entry, focus returns. Release exe 10.5 MB, clean release build about 3 minutes.
+One unexplained 49 MB reading on an earlier run; re-measure in M5.
 
 ---
 
-## M6: Decision
+## M5: Spotlight
 
-Compare M4 and M5 on memory, latency, styling effort, and how comfortable each was to build. Delete the losing spike, then write the next roadmap section:
-storage (SQLite + FTS5), the snippet editor window, settings, portable/installed data paths, the installer (Inno Setup or WiX), code signing, and scripting/integrations.
+**Prompt idea:**
+> Implement M5: the spotlight in the toolkit chosen in M4.
+
+- `core`: a `Snippet` type and a hand-written fuzzy matcher (ordered characters, bonuses for word starts and
+  consecutive matches) returning ranked results with match positions for highlighting.
+- `app` becomes lib + bin: logger, data dir, engine thread, and a controller for the flow (hotkey → capture
+  target → spotlight → form if needed → hide → insert).
+- Spotlight over a hard-coded list of ~15 snippets: type to filter, ↑/↓, Enter inserts, Escape hides.
+
+---
+
+## M6: Form + caret position
+
+**Prompt idea:**
+> Implement M6: the placeholder form, placed near the caret.
+
+- A form built from `Template::fields()`: text, multiline, date, select and multi fields. Tab moves between
+  fields, Enter (Ctrl+Enter in multiline) inserts, Escape cancels.
+- UI Automation caret fallback in `win` for Chrome, Electron and Office, which don't report a caret through
+  `GetGUIThreadInfo`.
+
+**Report:** idle memory, memory after showing both windows, hotkey-to-visible time.
+
+---
+
+## M7: Consolidate
+
+Fold the spike into `app`, delete leftovers, then write the next roadmap section:
+storage (SQLite + FTS5), the snippet editor window, settings, portable/installed data paths, the installer
+(Inno Setup or WiX), code signing, and scripting/integrations.
 
 ---
 
@@ -109,3 +146,10 @@ Off by default. While disabled, no keyboard hook is installed. Plan these in det
 
 **Manual check:** with the setting on, type fast in Notepad, a browser and VS Code. No lag, no missed keys, and
 triggers expand. With it off, confirm no hook is installed.
+
+---
+
+## Later: UI polish (to discuss)
+
+- Leaner spotlight: the probe's 640×400 logical size is too big (it doubles on scaled displays).
+- Follow the system light/dark setting; a neutral dark theme closer to Zed/Arke instead of the purple.
