@@ -160,6 +160,33 @@ One unexplained 49 MB reading on an earlier run; re-measure in M5.
 
 ---
 
+## M9.5: Visual snippet editor
+
+The audience isn't technical: nobody should have to type `{{…}}` or know about `|` between options.
+
+- Storage stays `{{…}}` text (hand-editable, and the format for import/export later). `core` gains
+  `tags()` (every valid tag with its byte range, skipping broken ones) and a writer (`Field::to_tag`,
+  `TagKind::to_tag`, `field_name`) that `parse` reads back exactly.
+- The editor shows each valid tag as a chip (icon + label) via gpui-component's inline tokens; a broken tag
+  stays text and the line/column error shows. Backspace deletes a chip whole.
+- "Insert field" opens a dialog: pick a kind (Text, Long text, Date, Dropdown, Multiple choice; Today's
+  date, Current time, Clipboard, Cursor position), then only its settings: name, pre-filled text, choices
+  with a default, a date/time format picked by example, how multiple choices are joined. Clicking a chip
+  edits it; Remove deletes it (a reused field's definition moves to its next use).
+- Spotlight rows show fields by their label instead of `{{…}}`.
+- Folders (one level): collapsible in the sidebar, with new, rename and delete (keeping or deleting the
+  snippets), and a folder picker under the snippet's name. New snippets start at the top level (or in a
+  folder via its "New snippet here"). The editor opens empty; Close or Esc returns to that state.
+- Save/Discard: edits are a draft until saved (Ctrl+S), so the spotlight never inserts a half-edited
+  snippet. Leaving a snippet, closing the window or quitting with unsaved edits asks Save / Discard /
+  Cancel. A body with a broken field saves only after a warning.
+  Stored in `snippets.json` (`folders`, and `folder` per snippet); older files load unchanged.
+  First run puts the starter snippets in an Examples folder.
+- Ten "Form: …" starter snippets cover the form cases (several fields, two dates, reuse, dropdowns with and
+  without defaults, one-per-line choices, many wrapping choices, a long scrolling form, every kind).
+
+---
+
 ## M10: Next roadmap section
 
 Plan: the installer (Inno Setup or WiX) and portable build, code signing, the final default hotkey, import/
