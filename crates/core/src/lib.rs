@@ -1,14 +1,45 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! Platform-free snippet logic.
+//!
+//! # Placeholder grammar
+//!
+//! ```text
+//! {{name}}                                      text field (default type)
+//! {{name:text default="Bob" label="Name"}}      text field with default and form label
+//! {{notes:multiline}}                           multi-line text
+//! {{when:date format="%d/%m/%Y"}}               date picker (default format %Y-%m-%d)
+//! {{tone:select options="Formal|Casual"}}       dropdown, optional default="Casual"
+//! {{tags:multi options="A|B|C" default="A|C"}}  multiple choice, optional separator=", "
+//! {{@date format="%d/%m/%Y"}}                   current date (default %Y-%m-%d)
+//! {{@time}}                                     current time (default %H:%M)
+//! {{@clipboard}}                                clipboard text
+//! {{@cursor}}                                   caret position after inserting (at most one)
+//! \{{                                           literal "{{"
+//! ```
+//!
+//! - A tag sits on one line. Whitespace inside it is allowed: `{{ name }}`.
+//! - Names start with a letter or `_`, then letters, digits, `_` or `-`. Unicode letters are
+//!   fine: `{{navn}}`.
+//! - Attribute values are `"quoted"` (escapes `\"`, `\\`, `\n`) or bare up to whitespace or
+//!   `}`, e.g. `format=%H:%M`.
+//! - In `options` and multi `default`, `|` separates items, `\|` is a literal pipe, and items
+//!   are trimmed.
+//! - Backslashes are only special in a run right before `{{`: each pair becomes one
+//!   backslash, and an odd one out makes the `{{` literal. `\\{{x}}` is a backslash
+//!   followed by the field `x`.
+//! - A field used more than once is filled once. Later uses must be bare `{{name}}`,
+//!   except that a date field may add `format=`.
+//! - Unknown types, built-ins and attributes are errors.
+//! - Date formats are strftime-style: `%Y %y %m %d %e %H %I %M %S %p %A %a %B %b %j %%`.
+
+mod date;
+mod error;
+mod parse;
+mod template;
+
+pub use date::{Date, DateFormat, DateTime};
+pub use error::{ParseError, ParseErrorKind};
+pub use parse::parse;
+pub use template::{Context, Field, FieldKind, Rendered, Template, Value, Values};
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+mod tests;
