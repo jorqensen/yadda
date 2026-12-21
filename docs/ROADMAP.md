@@ -200,16 +200,31 @@ Text Blaze–style dynamic snippets, without making the user write code.
   limits). Unknown fields and wrong argument counts are parse errors; runtime problems show under the form
   preview instead of failing the insert.
 - **Form.** Checkboxes; fields inside a false branch are hidden and skipped by Tab; the window resizes to fit.
-- **Editor.** The modal is replaced by a side panel: an overview ("Add" groups: Ask, Automatic, Logic, and
-  an outline of the snippet) and an editor per tag. Conditions are built from rules (field, is/is not/
-  contains/is empty/is on…, value; all or any), with "Write as a formula" for anything else. Formulas get a
-  live result, field pills and a function reference. If-blocks get "Otherwise if"/"Otherwise", and
-  removing one keeps its first branch's text. Logic chips are magenta, formulas cyan, silent fields dashed.
-- **Languages.** A snippet can have versions per language (`language` + `translations` in
-  `snippets.json`; older files load unchanged). The editor shows tabs once there is more than one, and
-  "Add language" copies the current text. The spotlight shows a language badge and Tab switches it; the
-  form switches with Alt+L, carrying answers over (choices by text, else by position). The last language
-  picked is remembered globally (`preferred_language` in settings), not per snippet.
+- **Editor.** The modal is replaced by a side panel with three lists that work alike (a title, an Add button,
+  rows that open for editing): Form elements (everything the form asks, in its order), Conditions (with the
+  text each is about) and Automatic values (date, time, clipboard, formula, cursor). A condition goes around
+  the highlighted text and is built from rules (form element, is/is not/contains/is empty/is ticked…; all or
+  any). A rule can make a new checkbox on the spot, and a checkbox nothing uses yet is preselected. "Write as
+  a formula" covers the rest. Enter applies. Formulas get a live result, field pills and a function
+  reference. If-blocks get "Otherwise if"/"Otherwise". Logic chips are magenta, formulas cyan.
+- **Options.** What's only asked (a checkbox, or a dropdown just for choosing a greeting) isn't in the text:
+  it's a global question about the snippet. `options` in `snippets.json` holds one field tag each, shared by
+  every language. To parse or insert, `core` puts the options the text uses in front of it
+  (`with_options`), so the grammar and the form are unchanged and unused ones aren't asked. Library version
+  2; on load, version 1 files get their silent tags moved there (`lift_options`; the old file is kept as
+  `snippets.json.v1`). A tag stays in the text if it's inside a condition or the languages define it
+  differently.
+- **Optional text.** In the editor, text inside a condition is tinted, starts with a chip naming what it
+  depends on and ends with a thin mark. Deleting either chip removes both and keeps the text. A condition on
+  lines of its own takes those lines with it when it inserts nothing.
+- **Languages.** A snippet can be written in several languages (`language` + `translations` in
+  `snippets.json`; older files load unchanged). They're all equal: no default or main one. In the editor,
+  "Add translation" asks which language to translate to (and, the first time, which one the text is in),
+  suggesting those already used in the library; then there's one tab per language. When inserting, each
+  step asks one thing: search, then pick the language in the same list (only if there are several, the last
+  one picked is preselected), then the form if there are fields. Esc goes back from the languages to the
+  search. Languages without text aren't offered. The last pick is remembered for all snippets
+  (`preferred_language` in settings).
 - Starters: four "Logic: …" and two "Languages: …" examples.
 
 ---
