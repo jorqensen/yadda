@@ -567,3 +567,108 @@ fn from_str() {
     let t: Template = "Hi {{name}}".parse().unwrap();
     assert_eq!(t.fields().len(), 1);
 }
+
+// --- tags (chips) ----------------------------------------------------------------------------
+
+fn tag_sources(src: &str) -> Vec<&str> {
+    tags(src).into_iter().map(|t| &src[t.range]).collect()
+}
+
+#[test]
+fn tags_have_ranges_and_kinds() {
+    let src = "Hi {{name label=\"Name\"}}, on {{@date}} {{name}} ✓ {{@cursor}}";
+    let found = tags(src);
+    assert_eq!(
+        tag_sources(src),
+        [
+            "{{name label=\"Name\"}}",
+            "{{@date}}",
+            "{{name}}",
+            "{{@cursor}}"
+        ]
+    );
+    assert!(
+        matches!(&found[0].kind, TagKind::Field { field, first_use: true, .. } if field.label() == "Name")
+    );
+    assert!(matches!(found[1].kind, TagKind::Date(_)));
+    // The reuse knows the field's label.
+    assert!(
+        matches!(&found[2].kind, TagKind::Field { field, first_use: false, .. } if field.label() == "Name")
+    );
+    assert_eq!(found[3].kind, TagKind::Cursor);
+}
+
+#[test]
+fn tags_skip_broken_ones() {
+    let src = "{{a}} {{b:nope}} {{ {{c:select}} \\{{d}} {{@cursor}} {{@cursor}} {{e}}";
+    assert_eq!(tag_sources(src), ["{{a}}", "{{@cursor}}", "{{e}}"]);
+    assert!(tags("no tags").is_empty());
+    // A broken definition is skipped, so a later bare use defines a plain text field.
+    assert_eq!(tag_sources("{{x:select}} {{x}}"), ["{{x}}"]);
+}
+
+// --- writing tags ----------------------------------------------------------------------------
+
+fn round_trip(src: &str) {
+    let template = parse(src).unwrap();
+    let field = &template.fields()[0];
+    let written = field.to_tag();
+    assert_eq!(written, src, "writing {field:?}");
+    assert_eq!(&parse(&written).unwrap().fields()[0], field);
+}
+
+#[test]
+fn writes_fields() {
+    round_trip("{{name}}");
+    round_trip("{{name label=\"Your name\" default=\"Bob\"}}");
+    round_trip("{{notes:multiline default=\"line one\\nline two\"}}");
+    round_trip("{{when:date}}");
+    round_trip("{{when:date label=\"Back on\" format=\"%A %e %B\"}}");
+    round_trip("{{tone:select options=\"Formal|Casual\"}}");
+    round_trip("{{tone:select options=\"Formal|Casual\" default=\"Casual\"}}");
+    round_trip("{{tags:multi options=\"A|B|C\" default=\"A|C\" separator=\" / \"}}");
+    round_trip("{{tags:multi options=\"A|B\" separator=\"\\n\"}}");
+}
+
+#[test]
+fn writes_awkward_values() {
+    let field = Field {
+        name: "q".into(),
+        label: Some("Say \"hi\" \\ there".into()),
+        kind: FieldKind::Select {
+            options: vec!["a|b".into(), "C:\\temp".into(), "{{x}}".into()],
+            default: Some(0),
+        },
+    };
+    let written = field.to_tag();
+    assert_eq!(&parse(&written).unwrap().fields()[0], &field);
+    // Even inside a snippet, next to other text.
+    let src = format!("before {written} after");
+    assert_eq!(&parse(&src).unwrap().fields()[0], &field);
+}
+
+#[test]
+fn writes_builtins_and_reuses() {
+    let src = "{{@date}} {{@date format=\"%d/%m/%Y\"}} {{@time}} {{@time format=\"%I:%M %p\"}} \
+               {{@clipboard}} {{@cursor}} {{d:date}} {{d format=\"%e %B\"}} {{d}}";
+    let written: Vec<String> = tags(src).iter().map(|t| t.kind.to_tag()).collect();
+    assert_eq!(written, tag_sources(src));
+}
+
+#[test]
+fn field_names_from_labels() {
+    let none = |_: &str| false;
+    assert_eq!(field_name("Name", none), "name");
+    assert_eq!(field_name("  Return date ", none), "return_date");
+    assert_eq!(field_name("Købsdato (ny)", none), "købsdato_ny");
+    assert_eq!(field_name("2nd line", none), "_2nd_line");
+    assert_eq!(field_name("!!!", none), "field");
+    assert_eq!(field_name("", none), "field");
+    let taken = |n: &str| n == "name" || n == "name_2";
+    assert_eq!(field_name("Name", taken), "name_3");
+    // Every generated name parses.
+    for label in ["Name", "Return date", "Købsdato (ny)", "2nd line", "!!!"] {
+        let name = field_name(label, none);
+        assert!(parse(&format!("{{{{{name}}}}}")).is_ok(), "{name}");
+    }
+}

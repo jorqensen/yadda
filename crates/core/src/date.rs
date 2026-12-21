@@ -219,7 +219,7 @@ enum Item {
 
 impl DateFormat {
     /// On error, returns the offending specifier (e.g. `"%Q"`, or `"%"` at the end).
-    pub(crate) fn parse(src: &str) -> Result<Self, String> {
+    pub fn parse(src: &str) -> Result<Self, String> {
         let mut items = Vec::new();
         let mut literal = String::new();
         let mut chars = src.chars();
@@ -263,7 +263,7 @@ impl DateFormat {
     }
 
     /// `%Y-%m-%d`
-    pub(crate) fn default_date() -> Self {
+    pub fn default_date() -> Self {
         let dash = || Item::Literal("-".to_owned());
         Self {
             items: vec![Item::Year, dash(), Item::Month, dash(), Item::Day],
@@ -271,10 +271,40 @@ impl DateFormat {
     }
 
     /// `%H:%M`
-    pub(crate) fn default_time() -> Self {
+    pub fn default_time() -> Self {
         Self {
             items: vec![Item::Hour24, Item::Literal(":".to_owned()), Item::Minute],
         }
+    }
+
+    /// The format string, as [`Self::parse`] reads it.
+    pub fn to_source(&self) -> String {
+        let mut out = String::new();
+        for item in &self.items {
+            let spec = match item {
+                Item::Literal(s) => {
+                    out.push_str(&s.replace('%', "%%"));
+                    continue;
+                }
+                Item::Year => "%Y",
+                Item::Year2 => "%y",
+                Item::Month => "%m",
+                Item::Day => "%d",
+                Item::DaySpace => "%e",
+                Item::Hour24 => "%H",
+                Item::Hour12 => "%I",
+                Item::Minute => "%M",
+                Item::Second => "%S",
+                Item::AmPm => "%p",
+                Item::WeekdayLong => "%A",
+                Item::WeekdayShort => "%a",
+                Item::MonthLong => "%B",
+                Item::MonthShort => "%b",
+                Item::Ordinal => "%j",
+            };
+            out.push_str(spec);
+        }
+        out
     }
 
     pub fn format(&self, dt: DateTime) -> String {
@@ -426,6 +456,24 @@ mod tests {
         assert_eq!(Date::parse_iso("2026-001-05"), None);
         assert_eq!(Date::parse_iso(""), None);
         assert_eq!(date(2026, 1, 5).to_string(), "2026-01-05");
+    }
+
+    #[test]
+    fn format_source_round_trips() {
+        for src in [
+            "%Y-%m-%d",
+            "%A %e %B",
+            "100%% %I:%M %p",
+            "",
+            "plain æøå",
+            "%j%y%b%a%S%H",
+        ] {
+            let f = DateFormat::parse(src).unwrap();
+            assert_eq!(f.to_source(), src);
+            assert_eq!(DateFormat::parse(&f.to_source()), Ok(f));
+        }
+        assert_eq!(DateFormat::default_date().to_source(), "%Y-%m-%d");
+        assert_eq!(DateFormat::default_time().to_source(), "%H:%M");
     }
 
     #[test]

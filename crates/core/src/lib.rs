@@ -37,13 +37,15 @@ mod fuzzy;
 mod parse;
 mod template;
 mod text;
+mod write;
 
 pub use date::{Date, DateFormat, DateTime};
 pub use error::{ParseError, ParseErrorKind};
 pub use fuzzy::{Match, Snippet, search};
-pub use parse::parse;
-pub use template::{Context, Field, FieldKind, Rendered, Template, Value, Values};
+pub use parse::{parse, tags};
+pub use template::{Context, Field, FieldKind, Rendered, Tag, TagKind, Template, Value, Values};
 pub use text::caret_steps;
+pub use write::field_name;
 
 #[cfg(test)]
 mod tests;

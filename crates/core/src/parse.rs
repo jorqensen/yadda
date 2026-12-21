@@ -3,26 +3,28 @@ use std::ops::Range;
 
 use crate::date::DateFormat;
 use crate::error::{ParseError, ParseErrorKind as Kind};
-use crate::template::{Field, FieldKind, Segment, Template};
+use crate::template::{Field, FieldKind, Segment, Tag, TagKind, Template};
 
 const DEFAULT_SEPARATOR: &str = ", ";
 
 /// Parses a snippet body. See the crate docs for the grammar.
 pub fn parse(src: &str) -> Result<Template, ParseError> {
-    let mut parser = Parser {
-        src,
-        segments: Vec::new(),
-        fields: Vec::new(),
-        by_name: HashMap::new(),
-        text: String::new(),
-        has_cursor: false,
-    };
+    let mut parser = Parser::new(src, None);
     parser.run()?;
     parser.flush_text();
     Ok(Template {
         segments: parser.segments,
         fields: parser.fields,
     })
+}
+
+/// Every well-formed tag in `src`, in order, for showing tags as chips. Unlike [`parse`] it
+/// doesn't stop at an error: a tag that doesn't parse is skipped and stays plain text.
+pub fn tags(src: &str) -> Vec<Tag> {
+    let mut parser = Parser::new(src, Some(Vec::new()));
+    // Lenient mode never fails.
+    let _ = parser.run();
+    parser.tags.unwrap_or_default()
 }
 
 struct Parser<'a> {
@@ -33,9 +35,23 @@ struct Parser<'a> {
     /// Literal text not yet pushed as a segment.
     text: String,
     has_cursor: bool,
+    /// `Some` in lenient mode: tags are collected and bad ones skipped.
+    tags: Option<Vec<Tag>>,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    fn new(src: &'a str, tags: Option<Vec<Tag>>) -> Self {
+        Self {
+            src,
+            segments: Vec::new(),
+            fields: Vec::new(),
+            by_name: HashMap::new(),
+            text: String::new(),
+            has_cursor: false,
+            tags,
+        }
+    }
+
     fn run(&mut self) -> Result<(), ParseError> {
         let src = self.src;
         let mut pos = 0;
@@ -52,9 +68,18 @@ impl Parser<'_> {
                 self.text.push_str("{{");
                 pos = open + 2;
             } else {
-                let tag = scan_tag(src, open)?;
-                pos = tag.span.end;
-                self.add_tag(tag)?;
+                let lenient = self.tags.is_some();
+                match scan_tag(src, open) {
+                    Ok(tag) => {
+                        pos = tag.span.end;
+                        match self.add_tag(tag) {
+                            Err(_) if lenient => {}
+                            result => result?,
+                        }
+                    }
+                    Err(_) if lenient => pos = open + 2,
+                    Err(e) => return Err(e),
+                }
             }
         }
         self.text.push_str(&src[pos..]);
@@ -76,18 +101,18 @@ impl Parser<'_> {
     fn add_tag(&mut self, tag: RawTag) -> Result<(), ParseError> {
         match &tag.head {
             Head::Builtin { name, span } => {
-                let segment = match name.as_str() {
+                let kind = match name.as_str() {
                     "date" => {
                         let attrs = Attrs::check(&tag, &["format"])?;
-                        Segment::Date(attrs.format()?.unwrap_or_else(DateFormat::default_date))
+                        TagKind::Date(attrs.format()?.unwrap_or_else(DateFormat::default_date))
                     }
                     "time" => {
                         let attrs = Attrs::check(&tag, &["format"])?;
-                        Segment::Date(attrs.format()?.unwrap_or_else(DateFormat::default_time))
+                        TagKind::Time(attrs.format()?.unwrap_or_else(DateFormat::default_time))
                     }
                     "clipboard" => {
                         Attrs::check(&tag, &[])?;
-                        Segment::Clipboard
+                        TagKind::Clipboard
                     }
                     "cursor" => {
                         Attrs::check(&tag, &[])?;
@@ -95,7 +120,7 @@ impl Parser<'_> {
                             return Err(ParseError::new(Kind::MultipleCursors, tag.span.clone()));
                         }
                         self.has_cursor = true;
-                        Segment::Cursor
+                        TagKind::Cursor
                     }
                     _ => {
                         return Err(ParseError::new(
@@ -104,9 +129,16 @@ impl Parser<'_> {
                         ));
                     }
                 };
+                let segment = match &kind {
+                    TagKind::Date(f) | TagKind::Time(f) => Segment::Date(f.clone()),
+                    TagKind::Clipboard => Segment::Clipboard,
+                    _ => Segment::Cursor,
+                };
+                self.record(&tag, kind);
                 self.push(segment);
             }
             Head::Field { name, ty } => {
+                let first_use = !self.by_name.contains_key(name);
                 let segment = match self.by_name.get(name) {
                     Some(&index) => self.repeat_field(&tag, name, ty.is_some(), index)?,
                     None => {
@@ -120,10 +152,30 @@ impl Parser<'_> {
                         }
                     }
                 };
+                if self.tags.is_some()
+                    && let Segment::Field { index, format } = &segment
+                    && let Some(field) = self.fields.get(*index)
+                {
+                    let kind = TagKind::Field {
+                        field: field.clone(),
+                        first_use,
+                        format: format.clone(),
+                    };
+                    self.record(&tag, kind);
+                }
                 self.push(segment);
             }
         }
         Ok(())
+    }
+
+    fn record(&mut self, tag: &RawTag, kind: TagKind) {
+        if let Some(tags) = &mut self.tags {
+            tags.push(Tag {
+                range: tag.span.clone(),
+                kind,
+            });
+        }
     }
 
     /// A later use of a field may only add `format` (for date fields).

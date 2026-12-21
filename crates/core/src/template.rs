@@ -64,6 +64,31 @@ pub enum FieldKind {
     },
 }
 
+/// A tag found by [`crate::tags`]: where it sits in the source and what it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tag {
+    /// Byte range of the whole tag, `{{` to `}}`.
+    pub range: std::ops::Range<usize>,
+    pub kind: TagKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TagKind {
+    /// A field. `first_use` is false for a later `{{name}}` that reuses it; `format`
+    /// overrides a date field's format at that spot.
+    Field {
+        field: Field,
+        first_use: bool,
+        format: Option<DateFormat>,
+    },
+    /// `{{@date}}`
+    Date(DateFormat),
+    /// `{{@time}}`
+    Time(DateFormat),
+    Clipboard,
+    Cursor,
+}
+
 /// A value entered in the form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
