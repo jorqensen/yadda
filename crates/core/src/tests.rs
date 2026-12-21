@@ -1105,3 +1105,94 @@ fn clipboard_in_formulas() {
         .render(&Values::new(), &ctx);
     assert_eq!(r.text, "[]");
 }
+
+// --- conditions on lines of their own ---------------------------------------------------------
+
+#[test]
+fn a_block_that_inserts_nothing_takes_its_lines() {
+    let off = |src: &str| render(&format!("{{{{o:toggle}}}}\n{src}"), &[]);
+    assert_eq!(off("Regards\n{{#if o}}P.S. x{{/if}}"), "Regards");
+    assert_eq!(off("Regards\n\n{{#if o}}P.S. x{{/if}}"), "Regards");
+    assert_eq!(off("A\n\n{{#if o}}x\ny{{/if}}\n\nB"), "A\n\nB");
+    assert_eq!(off("A\n{{#if o}}x{{/if}}\nB"), "A\nB");
+    assert_eq!(off("{{#if o}}x{{/if}}\n\nB"), "B");
+    assert_eq!(off("A\n{{#if o}}x{{/if}}\n{{#if o}}y{{/if}}\nB"), "A\nB");
+    // Inside a line, only the text goes.
+    assert_eq!(off("A {{#if o}}x{{/if}}\nB"), "A \nB");
+    // Lines the user left blank on purpose stay.
+    assert_eq!(off("A\n{{#if o}}\nx\n{{/if}}\n\nB"), "A\n\nB");
+}
+
+#[test]
+fn closing_a_gap_moves_the_cursor() {
+    let r = render_with(
+        "{{o:toggle}}\nA\n{{#if o}}x{{/if}}\nB{{@cursor}}C",
+        &Values::new(),
+    );
+    assert_eq!((r.text.as_str(), r.cursor), ("A\nBC", Some(3)));
+}
+
+// --- options ----------------------------------------------------------------------------------
+
+fn options(tags: &[&str]) -> Vec<Field> {
+    option_fields(&tags.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+}
+
+#[test]
+fn options_stay_out_of_the_text() {
+    let o = options(&[
+        "{{ps:toggle label=\"Add a P.S.\"}}",
+        "{{tone:select options=\"A|B\" default=\"A\"}}",
+        "{{unused:toggle}}",
+        "not a tag",
+        "{{ps:toggle}}",
+    ]);
+    assert_eq!(o.len(), 3);
+    let body = "{{#if ps}}Hi{{/if}} {{= lower(tone)}} {{tone}}";
+    let t = parse(&with_options(&o, body)).unwrap();
+    // Only the options in use are asked, in their own order.
+    let names: Vec<_> = t.fields().iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["ps", "tone"]);
+    let values = vals(&[("ps", Value::Toggle(true))]);
+    assert_eq!(t.render(&values, &ctx()).text, "Hi a A");
+    assert_eq!(with_options(&o, "plain"), "plain");
+    assert!(uses_option(&o, body, "tone"));
+    assert!(!uses_option(&o, body, "unused"));
+}
+
+#[test]
+fn tags_and_errors_are_positioned_in_the_text() {
+    let o = options(&["{{ps:toggle label=\"Add a P.S.\"}}"]);
+    let body = "a {{#if ps}}b{{/if}}";
+    let all = tags_with(&o, body);
+    assert_eq!(&body[all[0].range.clone()], "{{#if ps}}");
+    assert_eq!(all.len(), 2);
+    let e = parse_with(&o, "ab {{#if ps}}").unwrap_err();
+    assert_eq!((e.kind, e.span.start), (ParseErrorKind::UnclosedBlock, 3));
+}
+
+#[test]
+fn lifting_options_keeps_what_is_inserted() {
+    let body = "Hi {{name}}\n{{ps:toggle label=\"P.S.\"}}\n{{t insert=no}}{{#if ps}}\nx {{t}}\n{{in:toggle}}{{/if}}";
+    let (tags, bodies) = lift_options(&[body]).unwrap();
+    assert_eq!(tags.len(), 2);
+    // `in` is only asked when the condition holds, so it stays.
+    assert_eq!(
+        bodies[0],
+        "Hi {{name}}\n{{#if ps}}\nx {{t}}\n{{in:toggle}}{{/if}}"
+    );
+    assert!(lift_options(&["{{name}}"]).is_none());
+    assert!(lift_options(&["{{a:toggle}} {{broken"]).is_none());
+}
+
+#[test]
+fn lifting_options_from_translations() {
+    let (tags, bodies) = lift_options(&[
+        "{{ps:toggle label=\"Add\"}}{{c:select options=\"A|B\" insert=no}}{{#if ps and c = \"A\"}}x{{/if}}",
+        "{{ps:toggle label=\"Tilføj\"}}{{c:select options=\"Å|B\" insert=no}}{{#if ps and c = \"Å\"}}y{{/if}}",
+    ])
+    .unwrap();
+    // The same checkbox, but dropdowns with different choices.
+    assert_eq!(tags, ["{{ps:toggle label=\"Add\"}}"]);
+    assert!(bodies[1].starts_with("{{c:select"));
+}

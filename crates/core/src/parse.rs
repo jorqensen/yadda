@@ -64,6 +64,8 @@ struct OpenIf {
     branches: Vec<(Expr, Vec<Segment>)>,
     /// The current branch's condition; `None` inside `{{#else}}`.
     condition: Option<Expr>,
+    /// Nothing comes before the `{{#if}}` on its line.
+    at_line_start: bool,
     span: Range<usize>,
 }
 
@@ -179,6 +181,7 @@ impl<'a> Parser<'a> {
                 outer: body,
                 branches: Vec::new(),
                 condition: Some(f.expr.clone()),
+                at_line_start: tag.span.start == 0 || self.src[..tag.span.start].ends_with('\n'),
                 span: tag.span.clone(),
             }),
             Head::Elif(_) | Head::Else => {
@@ -205,10 +208,16 @@ impl<'a> Parser<'a> {
                     }
                     None => body,
                 };
+                // An `{{/if}}` alone on its line has taken that line already.
+                let rest = &self.src[tag.span.end..];
+                let whole_lines = open.at_line_start
+                    && (rest.is_empty() || rest.starts_with('\n'))
+                    && standalone(self.src, tag.span.start, tag.span.end).is_none();
                 self.segments = open.outer;
                 self.segments.push(Segment::If {
                     branches: open.branches,
                     otherwise,
+                    whole_lines,
                 });
             }
         }

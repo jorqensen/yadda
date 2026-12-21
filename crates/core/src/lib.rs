@@ -34,6 +34,8 @@
 //! - A field used more than once is filled once. Later uses must be bare `{{name}}`,
 //!   except that a date field may add `format=`.
 //! - Formulas may read any field of the snippet, wherever it's defined.
+//! - A condition that fills whole lines (`{{#if}}` starts one, `{{/if}}` ends one) takes them
+//!   with it when it inserts nothing, and one of the blank lines around it.
 //! - A tag that inserts nothing (`#if`, `#elif`, `#else`, `/if`, a toggle) alone on its
 //!   line removes that line, line break included.
 //! - Unknown types, built-ins, attributes, fields and functions are errors.
@@ -43,6 +45,7 @@ mod date;
 mod error;
 pub mod expr;
 mod fuzzy;
+mod options;
 mod parse;
 mod template;
 mod text;
@@ -51,6 +54,9 @@ mod write;
 pub use date::{Date, DateFormat, DateTime};
 pub use error::{ParseError, ParseErrorKind};
 pub use fuzzy::{Match, Snippet, search};
+pub use options::{
+    lift_options, option_fields, parse_with, reads, tags_with, uses_option, with_options,
+};
 pub use parse::{parse, tags};
 pub use template::{Context, Field, FieldKind, Rendered, Tag, TagKind, Template, Value, Values};
 pub use text::caret_steps;

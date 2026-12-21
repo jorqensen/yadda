@@ -32,6 +32,8 @@ pub(crate) enum Segment {
     If {
         branches: Vec<(Expr, Vec<Segment>)>,
         otherwise: Vec<Segment>,
+        /// It fills whole lines, so they go when it inserts nothing.
+        whole_lines: bool,
     },
 }
 
@@ -168,6 +170,7 @@ impl Template {
     pub fn render(&self, values: &Values, ctx: &Context) -> Rendered {
         let mut walk = Walk::new(self, values, ctx);
         walk.segments(&self.segments);
+        walk.close_gaps();
         Rendered {
             text: walk.text,
             cursor: walk.cursor,
@@ -221,6 +224,8 @@ struct Walk<'a> {
     cursor: Option<usize>,
     errors: Vec<String>,
     visible: Vec<bool>,
+    /// Where a block on lines of its own inserted nothing.
+    gaps: Vec<usize>,
 }
 
 impl<'a> Walk<'a> {
@@ -234,6 +239,7 @@ impl<'a> Walk<'a> {
             cursor: None,
             errors: Vec::new(),
             visible: vec![false; template.fields.len()],
+            gaps: Vec::new(),
         }
     }
 
@@ -270,7 +276,9 @@ impl<'a> Walk<'a> {
                 Segment::If {
                     branches,
                     otherwise,
+                    whole_lines,
                 } => {
+                    let start = self.text.len();
                     let taken = branches
                         .iter()
                         .find(|(condition, _)| self.eval(condition).is_some_and(|v| v.truthy()));
@@ -278,8 +286,42 @@ impl<'a> Walk<'a> {
                         Some((_, body)) => self.segments(body),
                         None => self.segments(otherwise),
                     }
+                    if *whole_lines && self.text.len() == start {
+                        self.gaps.push(start);
+                    }
                 }
             }
+        }
+    }
+
+    /// Removes the empty lines left by blocks that inserted nothing: the block's own line,
+    /// and one of the blank lines around it if there's one on both sides.
+    fn close_gaps(&mut self) {
+        let mut gaps = std::mem::take(&mut self.gaps);
+        gaps.dedup();
+        // From the end, so the positions before stay right.
+        for at in gaps.into_iter().rev() {
+            let (Some(before), Some(after)) = (self.text.get(..at), self.text.get(at..)) else {
+                continue;
+            };
+            let blank_after = after.len() - after.trim_start_matches('\n').len();
+            let cut = if after.is_empty() {
+                before.trim_end_matches('\n').len()..at
+            } else if before.is_empty() {
+                0..blank_after
+            } else if before.ends_with("\n\n") {
+                at..at + blank_after.min(2)
+            } else {
+                at..at + blank_after.min(1)
+            };
+            if let Some(cursor) = &mut self.cursor {
+                if *cursor >= cut.end {
+                    *cursor -= cut.len();
+                } else if *cursor > cut.start {
+                    *cursor = cut.start;
+                }
+            }
+            self.text.replace_range(cut, "");
         }
     }
 
