@@ -3,14 +3,23 @@
 mod engine;
 mod logger;
 mod paths;
+mod snippets;
+mod ui;
 
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
 
-use snippets_win::{Hotkey, Shell, ShellEvent, Target, caret_position};
+use gpui::{
+    App, Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, prelude::*,
+    px, size,
+};
+use snippets_win::{Hotkey, Shell, ShellEvent};
 
 use crate::engine::Command;
+use crate::ui::Popup;
+use crate::ui::spotlight::Spotlight;
 
 /// Deliberately obscure while in development; the real default is decided before release.
 const HOTKEY: Hotkey = Hotkey {
@@ -22,7 +31,6 @@ const HOTKEY: Hotkey = Hotkey {
 };
 
 fn main() -> ExitCode {
-    snippets_win::enable_dpi_awareness();
     let data_dir = paths::data_dir();
     let dir_result = std::fs::create_dir_all(&data_dir);
     logger::init(&data_dir);
@@ -59,16 +67,15 @@ fn main() -> ExitCode {
         }
     };
 
+    // The shell's hidden window lives on this thread; GPUI's message loop dispatches to it.
+    let spotlight = Rc::new(Popup::default());
+    let hotkey_popup = spotlight.clone();
     let shell = Shell::new(HOTKEY, "Snippets", move |event| match event {
         ShellEvent::Hotkey => {
-            // Capture the target first, before any of our windows could take focus.
-            let Some(target) = Target::foreground() else {
-                log::warn!("hotkey pressed but there's no foreground window");
-                return;
-            };
-            log::info!("hotkey: target {target:?}, caret {:?}", caret_position());
-            if tx.send(Command::Insert(target)).is_err() {
-                log::error!("engine thread is gone");
+            if hotkey_popup.is_visible() {
+                hotkey_popup.hide(true);
+            } else {
+                hotkey_popup.show();
             }
         }
         ShellEvent::Paused(paused) => log::info!("paused: {paused}"),
@@ -82,13 +89,40 @@ fn main() -> ExitCode {
         }
     };
 
-    snippets_win::run_message_loop();
+    let engine_tx = tx.clone();
+    gpui_platform::application().run(move |cx: &mut App| {
+        ui::text_input::bind_keys(cx);
+        ui::spotlight::bind_keys(cx);
+        open_spotlight(cx, spotlight, engine_tx);
+    });
 
-    // Dropping the shell drops the handler and its sender, which stops the engine.
     drop(shell);
+    let _ = tx.send(Command::Shutdown);
     if engine.join().is_err() {
         log::error!("engine thread panicked");
     }
     log::info!("exited cleanly");
     ExitCode::SUCCESS
+}
+
+/// Creates the spotlight window, hidden. It's shown on the hotkey.
+fn open_spotlight(cx: &mut App, popup: Rc<Popup>, engine: mpsc::Sender<Command>) {
+    let bounds = Bounds::centered(None, size(px(640.), px(400.)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus: false,
+        show: false,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    cx.open_window(options, move |window, cx| {
+        popup.attach(window);
+        cx.new(|cx| Spotlight::new(popup, snippets::demo(), engine, window, cx))
+    })
+    .detach_and_log_err(cx);
 }

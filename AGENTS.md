@@ -48,8 +48,6 @@ crates/
   app/    snippets-app    The binary. Wires threads together and owns the UI.
 ```
 
-The GPUI probe lives in `crates/spike-gpui` until it's folded into `app` (M7).
-
 ## Architecture: one process, two threads (three with typed triggers)
 
 ```
@@ -72,7 +70,7 @@ The spotlight hotkey uses `RegisterHotKey`, never a keyboard hook.
 - **Pre-create and hide windows** for the spotlight and forms. Never create a window on the hotkey path.
 - **Ignore our own injected input.** Tag `SendInput` events via `dwExtraInfo` and skip them in the hook, so expansions don't trigger other expansions.
 - **Restore the user's clipboard** after paste-based injection.
-- After any milestone that touches the UI or threads, **report idle memory** (Task Manager, private working set) in the summary.
+- **Memory test flow after major implementations** (a new window, a new thread, storage, a new heavy dependency), not after every small edit: idle before first show, after a few uses, and settled ~30 s later (private working set). Report it in the summary.
 
 ## Known Windows constraints (document them; don't fight them)
 
@@ -87,7 +85,7 @@ The spotlight hotkey uses `RegisterHotKey`, never a keyboard hook.
 - Write unit tests for everything in `core`. Write small manual test checklists (in the PR or summary) for Win32 behaviour.
 - Use `#![windows_subsystem = "windows"]` in release builds only, so debug builds keep a console for logs.
 - Logging: `log` facade. Writing to a file in the data dir is fine; no telemetry, ever.
-- Data location: if a file named `portable` sits next to the exe, keep all data beside the exe. Otherwise use `%APPDATA%\snippets`.
+- Data location: if a file named `portable` sits next to the exe, keep all data beside the exe. Otherwise use `%APPDATA%\snippets-rust` (plain `snippets` collides with another app).
 
 ## Working style
 

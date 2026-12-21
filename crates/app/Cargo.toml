@@ -5,6 +5,9 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
 log = "0.4.35"
+raw-window-handle = "0.6"
 snippets-core = { version = "0.1.0", path = "../core" }
 snippets-win = { version = "0.1.0", path = "../win" }

@@ -33,12 +33,14 @@
 
 mod date;
 mod error;
+mod fuzzy;
 mod parse;
 mod template;
 mod text;
 
 pub use date::{Date, DateFormat, DateTime};
 pub use error::{ParseError, ParseErrorKind};
+pub use fuzzy::{Match, Snippet, search};
 pub use parse::parse;
 pub use template::{Context, Field, FieldKind, Rendered, Template, Value, Values};
 pub use text::caret_steps;

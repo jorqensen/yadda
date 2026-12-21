@@ -4206,7 +4206,10 @@ dependencies = [
 name = "snippets-app"
 version = "0.1.0"
 dependencies = [
+ "gpui",
+ "gpui_platform",
  "log",
+ "raw-window-handle",
  "snippets-core",
  "snippets-win",
 ]
@@ -4232,18 +4235,6 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "spike-gpui"
-version = "0.1.0"
-dependencies = [
- "gpui",
- "gpui_platform",
- "log",
- "raw-window-handle",
- "snippets-core",
- "snippets-win",
 ]
 
 [[package]]

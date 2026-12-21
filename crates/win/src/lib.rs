@@ -15,6 +15,6 @@ pub use focus::Target;
 pub use inject::{InjectError, Options, Strategy, insert};
 pub use input::INJECTED_TAG;
 pub use popup::{hide_popup, show_popup};
-pub use process::{InstanceGuard, enable_dpi_awareness, single_instance};
-pub use shell::{Hotkey, Shell, ShellEvent, quit, run_message_loop};
+pub use process::{InstanceGuard, single_instance};
+pub use shell::{Hotkey, Shell, ShellEvent, quit};
 pub use time::local_now;

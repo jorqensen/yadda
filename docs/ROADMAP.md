@@ -89,16 +89,19 @@ One unexplained 49 MB reading on an earlier run; re-measure in M5.
 
 ---
 
-## M5: Spotlight
+## M5: Spotlight ✅
 
 **Prompt idea:**
 > Implement M5: the spotlight in the toolkit chosen in M4.
 
 - `core`: a `Snippet` type and a hand-written fuzzy matcher (ordered characters, bonuses for word starts and
   consecutive matches) returning ranked results with match positions for highlighting.
-- `app` becomes lib + bin: logger, data dir, engine thread, and a controller for the flow (hotkey → capture
-  target → spotlight → form if needed → hide → insert).
-- Spotlight over a hard-coded list of ~15 snippets: type to filter, ↑/↓, Enter inserts, Escape hides.
+- Built directly in `app` (GPUI won, so there's no spike to share code with); the probe crate is deleted.
+- Spotlight over a hard-coded list of ~15 snippets: a real text input (dead keys, AltGr, IME), highlighted
+  matches, a preview of the selected snippet, ↑/↓, Enter inserts, Escape hides. Snippets with fields insert
+  their defaults until M6.
+
+**Result:** idle 17.4 MB, 18.3 MB settled after use; hotkey to render 2.4–2.6 ms; release exe 10.9 MB.
 
 ---
 
@@ -116,11 +119,11 @@ One unexplained 49 MB reading on an earlier run; re-measure in M5.
 
 ---
 
-## M7: Consolidate
+## M7: Next roadmap section
 
-Fold the spike into `app`, delete leftovers, then write the next roadmap section:
-storage (SQLite + FTS5), the snippet editor window, settings, portable/installed data paths, the installer
-(Inno Setup or WiX), code signing, and scripting/integrations.
+Write the next roadmap section: storage (SQLite + FTS5), the snippet editor window, settings,
+portable/installed data paths, the installer (Inno Setup or WiX), code signing, scripting/integrations,
+and the UI polish below.
 
 ---
 

@@ -3,50 +3,51 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::Receiver;
 
-use snippets_core::{Context, Template, Values, parse};
+use snippets_core::{Context, Values, parse};
 use snippets_win::{Options, Target, clipboard, insert, local_now};
 
-/// Inserted on the hotkey until the spotlight exists.
-const DEMO_SNIPPET: &str =
-    "Hello from snippets! Today is {{@date format=\"%A %e %B\"}}.{{@cursor}}";
-
 pub enum Command {
-    Insert(Target),
+    Insert { target: Target, body: String },
+    Shutdown,
 }
 
 pub fn run(commands: Receiver<Command>) {
-    let template = match parse(DEMO_SNIPPET) {
-        Ok(t) => t,
-        Err(e) => {
-            log::error!("demo snippet doesn't parse: {e}");
-            return;
-        }
-    };
-    // Ends when the sender is dropped.
     for command in commands {
-        if catch_unwind(AssertUnwindSafe(|| handle(&template, command))).is_err() {
-            log::error!("engine panicked while handling a command");
+        match command {
+            Command::Shutdown => break,
+            Command::Insert { target, body } => {
+                if catch_unwind(AssertUnwindSafe(|| insert_snippet(target, &body))).is_err() {
+                    log::error!("engine panicked while inserting");
+                }
+            }
         }
     }
     log::debug!("engine stopped");
 }
 
-fn handle(template: &Template, command: Command) {
-    match command {
-        Command::Insert(target) => {
-            let Some(now) = local_now() else {
-                log::error!("couldn't read the local time");
-                return;
-            };
-            let ctx = Context {
-                now,
-                clipboard: clipboard::get_text(),
-            };
-            let rendered = template.render(&Values::new(), &ctx);
-            match insert(target, &rendered, &Options::default()) {
-                Ok(()) => log::info!("inserted {} chars", rendered.text.chars().count()),
-                Err(e) => log::warn!("insert failed: {e}"),
-            }
+fn insert_snippet(target: Target, body: &str) {
+    let template = match parse(body) {
+        Ok(t) => t,
+        Err(e) => {
+            log::error!("snippet doesn't parse: {e}");
+            return;
         }
+    };
+    if template.needs_form() {
+        // The form arrives in M6; until then fields use their defaults.
+        log::info!("snippet has fields; inserting defaults for now");
+    }
+    let Some(now) = local_now() else {
+        log::error!("couldn't read the local time");
+        return;
+    };
+    let ctx = Context {
+        now,
+        clipboard: clipboard::get_text(),
+    };
+    let rendered = template.render(&Values::new(), &ctx);
+    match insert(target, &rendered, &Options::default()) {
+        Ok(()) => log::info!("inserted {} chars", rendered.text.chars().count()),
+        Err(e) => log::warn!("insert failed: {e}"),
     }
 }
