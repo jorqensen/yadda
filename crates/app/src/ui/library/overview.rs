@@ -334,10 +334,20 @@ impl Library {
                     ),
             )
             .child(
-                div()
+                h_flex()
                     .flex_none()
-                    // Pressing the button doesn't also open the folder.
+                    // Pressing a button doesn't also open the folder.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new(("folder-new", id))
+                            .ghost()
+                            .small()
+                            .icon(AppIcon::Plus)
+                            .tooltip("New snippet here")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.create_in(Some(id), window, cx)
+                            })),
+                    )
                     .child({
                         let library = library.clone();
                         Button::new(("folder-options", id))
@@ -604,7 +614,7 @@ fn caption(text: &'static str, theme: &Theme) -> impl IntoElement + use<> {
         .child(text)
 }
 
-/// Managing folder `id`. New snippets are made with the header's button, inside the folder.
+/// Managing folder `id`. New snippets are made with the + buttons.
 fn folder_menu(menu: PopupMenu, id: u64, library: &WeakEntity<Library>) -> PopupMenu {
     let action = |f: fn(&mut Library, u64, &mut Window, &mut Context<Library>)| {
         let library = library.clone();
