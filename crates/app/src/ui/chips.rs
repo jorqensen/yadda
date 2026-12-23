@@ -414,20 +414,36 @@ pub fn render_token(token: &InlineTokenContext, _: &mut Window, cx: &mut App) ->
 /// Tags that insert nothing are left out. Returns the text and the ranges of the labels,
 /// for highlighting.
 pub fn summary_line(options: &[Field], body: &str) -> (String, Vec<Range<usize>>) {
-    let all = tags_with(options, body);
-    let fields = fields(options, &all);
     let line_start = body
         .lines()
         .find(|l| !l.trim().is_empty())
         .map_or(0, |l| l.as_ptr() as usize - body.as_ptr() as usize);
     let line = body[line_start..].lines().next().unwrap_or("");
-    let line_end = line_start + line.len();
+    summarize(options, body, line_start..line_start + line.len())
+}
+
+/// The start of `body`, at most `lines` lines, written like [`summary_line`].
+pub fn excerpt(options: &[Field], body: &str, lines: usize) -> (String, Vec<Range<usize>>) {
+    let start = body.len() - body.trim_start().len();
+    let end = start
+        + body[start..]
+            .split_inclusive('\n')
+            .take(lines)
+            .map(str::len)
+            .sum::<usize>();
+    summarize(options, body, start..end)
+}
+
+/// `range` of `body`, with the tags in it replaced by their labels.
+fn summarize(options: &[Field], body: &str, range: Range<usize>) -> (String, Vec<Range<usize>>) {
+    let all = tags_with(options, body);
+    let fields = fields(options, &all);
     let mut text = String::new();
     let mut labels = Vec::new();
-    let mut pos = line_start;
+    let mut pos = range.start;
     for tag in all
         .iter()
-        .filter(|t| t.range.start >= line_start && t.range.end <= line_end)
+        .filter(|t| t.range.start >= range.start && t.range.end <= range.end)
     {
         text.push_str(&body[pos..tag.range.start]);
         if tag.kind != TagKind::Cursor && !is_silent(&tag.kind) {
@@ -437,7 +453,7 @@ pub fn summary_line(options: &[Field], body: &str) -> (String, Vec<Range<usize>>
         }
         pos = tag.range.end;
     }
-    text.push_str(&body[pos..line_end]);
+    text.push_str(&body[pos..range.end]);
     (text, labels)
 }
 
@@ -445,6 +461,14 @@ pub fn summary_line(options: &[Field], body: &str) -> (String, Vec<Range<usize>>
 mod tests {
     use super::*;
     use snippets_core::tags;
+
+    #[test]
+    fn excerpt_keeps_the_first_lines() {
+        let (text, labels) = excerpt(&[], "\n\nHi {{name}},\nbye\nmore", 2);
+        assert_eq!(text, "Hi name,\nbye\n");
+        assert_eq!(&text[labels[0].clone()], "name");
+        assert_eq!(excerpt(&[], " \n", 2).0, "");
+    }
 
     #[test]
     fn summary_replaces_tags() {

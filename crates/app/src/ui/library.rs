@@ -256,10 +256,6 @@ impl Library {
         library
     }
 
-    pub fn page(&self) -> Page {
-        self.page
-    }
-
     pub fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != page {
             self.page = page;

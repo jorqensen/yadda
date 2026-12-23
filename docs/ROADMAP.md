@@ -122,7 +122,7 @@ One unexplained 49 MB reading on an earlier run; re-measure in M5.
   theming. Run the memory test flow right after adding it; drop it if it costs too much.
 - One normal window, opened from the tray (not pre-created; closing it frees it). It opens on an
   overview: a search over all snippets, folders to browse, and the snippets. Opening one shows the builder
-  instead; Back or Esc returns to the same place, Ctrl+F to the search. Settings is in the title bar.
+  instead; Back or Esc returns to the same place, Ctrl+F to the search. Settings is in the overview's header.
 - Snippets page: searchable list; name and body editing; placeholder errors with line/column; live preview;
   new, duplicate, delete.
 - Light/dark theme following the system, with a manual override. The spotlight uses the same theme.
