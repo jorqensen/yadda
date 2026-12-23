@@ -24,7 +24,7 @@ const FOLDER_H: f32 = 204.;
 const LABEL_H: f32 = 56.;
 /// How many of its snippets a folder shows.
 const SLIPS: usize = 3;
-const CARD_H: f32 = 128.;
+const CARD_H: f32 = 132.;
 /// How much of a snippet's text its card starts with; what doesn't fit is cut off.
 const EXCERPT_LINES: usize = 8;
 
@@ -409,6 +409,7 @@ impl Library {
             .and_then(|f| self.store.read(cx).folder(f))
             .map(|f| SharedString::from(f.name.clone()));
         let languages = languages_note(&record, theme);
+        let library = cx.entity().downgrade();
         let hover = theme.accent.opacity(0.5);
         h_flex()
             .id(ElementId::NamedInteger("snippet".into(), id))
@@ -430,7 +431,9 @@ impl Library {
             )
             .children(folder.map(|f| note(AppIcon::Folder, f, theme)))
             .children(languages)
+            .child(snippet_options(id, &library, cx))
             .on_click(cx.listener(move |this, _, window, cx| this.select(Some(id), window, cx)))
+            .context_menu(move |menu, window, cx| snippet_menu(menu, id, &library, window, cx))
             .into_any_element()
     }
 }
@@ -478,12 +481,15 @@ fn snippet_card(
     let id = record.id;
     let (lift, on_hover) = paper::hover(("snippet-hover", id).into(), window, cx);
     let tones = Tones::new(theme);
+    let library = cx.entity().downgrade();
     let sheet = v_flex()
         .relative()
         .top(px(-2. * lift))
         .size_full()
-        .px_4()
-        .py_3p5()
+        .pl_4()
+        .pr_2p5()
+        .pt_2p5()
+        .pb_3p5()
         .gap_1()
         .child(
             canvas(
@@ -500,14 +506,15 @@ fn snippet_card(
                 .flex_none()
                 .gap_2()
                 .child(div().flex_1().min_w_0().child(name_line(&record.name)))
-                .children(languages_note(&record, theme)),
+                .children(languages_note(&record, theme))
+                .child(snippet_options(id, &library, cx)),
         )
         .child(
             div()
                 .flex_1()
                 .min_h_0()
                 // Clear of the folded corner.
-                .pr_3()
+                .pr_4()
                 .overflow_hidden()
                 .child(excerpt_text(&record, theme)),
         );
@@ -520,20 +527,96 @@ fn snippet_card(
         .child(sheet)
         .on_hover(on_hover)
         .on_click(cx.listener(move |this, _, window, cx| this.select(Some(id), window, cx)))
+        .context_menu(move |menu, window, cx| snippet_menu(menu, id, &library, window, cx))
         .into_any_element()
 }
 
-/// A round icon button that stands out on a folder's pocket.
+/// The button with snippet `id`'s menu.
+fn snippet_options(id: u64, library: &WeakEntity<Library>, cx: &App) -> impl IntoElement + use<> {
+    let library = library.clone();
+    div()
+        .flex_none()
+        // Pressing the button doesn't also open the snippet.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            round_button(("snippet-options", id), IconName::Ellipsis, cx)
+                .tooltip("Snippet options")
+                .dropdown_menu(move |menu, window, cx| {
+                    snippet_menu(menu, id, &library, window, cx)
+                }),
+        )
+}
+
+/// What can be done with snippet `id` without opening it.
+fn snippet_menu(
+    menu: PopupMenu,
+    id: u64,
+    library: &WeakEntity<Library>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let (copy, target, delete) = (library.clone(), library.clone(), library.clone());
+    menu.item(
+        PopupMenuItem::new("Duplicate")
+            .icon(AppIcon::Copy)
+            .on_click(move |_, _, cx| {
+                let _ = copy.update(cx, |lib, cx| lib.copy_snippet(id, cx));
+            }),
+    )
+    .submenu_with_icon(
+        Some(Icon::new(AppIcon::Folder)),
+        "Move to",
+        window,
+        cx,
+        move |menu, _, cx| move_menu(menu, id, &target, cx),
+    )
+    .separator()
+    .item(
+        PopupMenuItem::new("Delete…")
+            .icon(AppIcon::Trash)
+            .danger()
+            .on_click(move |_, window, cx| {
+                let _ = delete.update(cx, |lib, cx| lib.confirm_delete(id, window, cx));
+            }),
+    )
+}
+
+/// The folders snippet `id` can move to, with the one it's in checked.
+fn move_menu(menu: PopupMenu, id: u64, library: &WeakEntity<Library>, cx: &App) -> PopupMenu {
+    let Some(library) = library.upgrade() else {
+        return menu;
+    };
+    let store = library.read(cx).store.clone();
+    let current = store.read(cx).get(id).and_then(|s| s.folder);
+    let folders = store.read(cx).folders().iter();
+    let places = std::iter::once((None, "No folder".to_owned()))
+        .chain(folders.map(|f| (Some(f.id), f.name.clone())));
+    places.fold(menu, |menu, (folder, name)| {
+        let store = store.clone();
+        menu.item(
+            PopupMenuItem::new(name)
+                .checked(folder == current)
+                .on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.set_folder(id, folder, cx));
+                }),
+        )
+    })
+}
+
+/// A round icon button that stands out on folders and sheets.
 fn round_button(id: impl Into<ElementId>, icon: impl Into<Icon>, cx: &App) -> Button {
     let tone = |amount| cx.theme().foreground.opacity(amount);
     Button::new(id)
         .custom(
             ButtonCustomVariant::new(cx)
-                .hover(tone(0.28))
-                .active(tone(0.36)),
+                // Colors the border. As the fill it's shown at a fifth of its strength, so
+                // that's set apart.
+                .color(tone(0.16))
+                .hover(tone(0.18))
+                .active(tone(0.26)),
         )
-        // Not as the variant's color, which is shown at a fifth of its strength.
-        .bg(tone(0.18))
+        .bg(tone(0.1))
+        .border_1()
         // Half its size.
         .rounded(px(16.))
         .icon(icon.into())

@@ -2027,18 +2027,20 @@ impl Library {
 
     fn duplicate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_leave(
-            |lib, window, cx| lib.duplicate_saved(window, cx),
+            |lib, window, cx| {
+                if let Some(copy) = lib.selected.and_then(|id| lib.copy_snippet(id, cx)) {
+                    lib.select(Some(copy), window, cx);
+                }
+            },
             window,
             cx,
         );
     }
 
-    /// Copies the open snippet as saved.
-    fn duplicate_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(record) = self.selected_record(cx) else {
-            return;
-        };
-        let id = self.store.update(cx, |s, cx| {
+    /// Copies snippet `id` as saved. Returns the copy's id.
+    fn copy_snippet(&self, id: u64, cx: &mut Context<Self>) -> Option<u64> {
+        let record = self.store.read(cx).get(id).cloned()?;
+        Some(self.store.update(cx, |s, cx| {
             let id = s.add(
                 format!("{} (copy)", record.name),
                 record.body.clone(),
@@ -2047,8 +2049,32 @@ impl Library {
             );
             s.set_content(id, record.options.clone(), record.versions(), cx);
             id
+        }))
+    }
+
+    /// Deletes snippet `id` from the overview, after asking.
+    fn confirm_delete(&self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let Some(record) = store.read(cx).get(id) else {
+            return;
+        };
+        let name = match record.name.trim() {
+            "" => "Untitled".to_owned(),
+            name => name.to_owned(),
+        };
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let store = store.clone();
+            alert
+                .title(format!("Delete \u{201c}{name}\u{201d}?"))
+                .description("This can't be undone.")
+                .ok_text("Delete")
+                .ok_variant(ButtonVariant::Danger)
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.remove(id, cx));
+                    true
+                })
         });
-        self.select(Some(id), window, cx);
     }
 
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
