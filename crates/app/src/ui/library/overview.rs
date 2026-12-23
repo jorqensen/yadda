@@ -529,10 +529,11 @@ fn round_button(id: impl Into<ElementId>, icon: impl Into<Icon>, cx: &App) -> Bu
     Button::new(id)
         .custom(
             ButtonCustomVariant::new(cx)
-                .color(tone(0.09))
-                .hover(tone(0.17))
-                .active(tone(0.24)),
+                .hover(tone(0.28))
+                .active(tone(0.36)),
         )
+        // Not as the variant's color, which is shown at a fifth of its strength.
+        .bg(tone(0.18))
         // Half its size.
         .rounded(px(16.))
         .icon(icon.into())
