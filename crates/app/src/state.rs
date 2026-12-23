@@ -76,10 +76,11 @@ pub fn quit(cx: &mut App) {
     finish_quit(cx);
 }
 
-/// Saves pending changes and ends the message loop.
+/// Saves pending changes, removes the tray icon and ends the message loop.
 fn finish_quit(cx: &mut App) {
     let store = cx.global::<AppState>().store.clone();
     store.update(cx, |store, _| store.flush());
+    cx.global::<AppState>().shell.remove_icon();
     snippets_win::quit();
 }
 

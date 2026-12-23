@@ -138,6 +138,13 @@ impl Shell {
         }
         Ok(())
     }
+
+    /// Removes the tray icon. Call it once the app is certain to quit, in case it exits
+    /// without dropping the `Shell`.
+    pub fn remove_icon(&self) {
+        // SAFETY: created in `new` and used only on this thread.
+        unsafe { &*self.state }.tray(NIM_DELETE);
+    }
 }
 
 impl Drop for Shell {
@@ -274,11 +281,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 MENU_OPEN => state.emit(ShellEvent::Open),
                 MENU_SETTINGS => state.emit(ShellEvent::Settings),
                 MENU_PAUSE => state.set_paused(!state.paused),
-                MENU_QUIT => {
-                    // Remove the icon now, in case the app exits without dropping the Shell.
-                    let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &state.tray_data()) };
-                    state.emit(ShellEvent::Quit);
-                }
+                // The icon stays: the user can still cancel quitting.
+                MENU_QUIT => state.emit(ShellEvent::Quit),
                 _ => {}
             }
         }
