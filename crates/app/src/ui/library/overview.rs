@@ -290,7 +290,8 @@ impl Library {
                     .top(px(slip.top))
                     .bottom(px(LABEL_H - 24.))
                     .left(px(slip.inset + slip.shift))
-                    .right(px(slip.inset - slip.shift))
+                    // Beside the tab, not over it.
+                    .right(px(slip.inset - slip.shift + paper::TAB_W - 12.))
                     .child(
                         canvas(
                             |_, _, _| {},
@@ -453,8 +454,8 @@ struct Slip {
 
 impl Slip {
     /// The slip `i` from the front with `behind` slips behind it, in a folder that's `open`
-    /// (0 to 1). In a closed one only the edges of the back slips show; in an open one, their
-    /// names do, and the last one sticks out.
+    /// (0 to 1). They stick out over its back. In a closed one only the edges of the back
+    /// slips show; in an open one, their names do.
     fn new(i: usize, behind: usize, open: f32) -> Self {
         // (shift, degrees when closed, degrees when open): each lies its own way.
         let (shift, closed, opened) = match i {
@@ -464,7 +465,7 @@ impl Slip {
         };
         let behind = behind as f32;
         Self {
-            top: paper::mix(24. + 9. * behind, 4. + 27. * behind, open),
+            top: paper::mix(10. + 9. * behind, -4. + 27. * behind, open),
             inset: 14. + 7. * i as f32,
             shift: shift * open,
             degrees: paper::mix(closed, opened, open),

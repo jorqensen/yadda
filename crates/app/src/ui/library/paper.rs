@@ -15,6 +15,12 @@ pub const FOLDER_TIME: Duration = Duration::from_millis(260);
 pub const SHEET_TIME: Duration = Duration::from_millis(180);
 /// How far a sheet turns, in degrees.
 const SHEET_TURN: f32 = 0.6;
+/// The top of a folder's back, which its sheets stick out over, and how far the tab goes up
+/// from there.
+const BACK_TOP: f32 = 36.;
+const TAB_H: f32 = 14.;
+/// The part of a folder's width that the tab takes, on the right.
+pub const TAB_W: f32 = 62.;
 /// The top of a folder's pocket, from the bottom of the folder.
 const POCKET_H: f32 = 78.;
 
@@ -137,20 +143,20 @@ impl Tones {
 pub fn paint_folder_back(bounds: Bounds<Pixels>, tones: &Tones, window: &mut Window) {
     let (w, h) = (bounds.size.width, bounds.size.height);
     let at = |x: Pixels, y: Pixels| bounds.origin + point(x, y);
-    let (r, tab) = (px(10.), px(14.));
-    let tab_start = w * 0.62;
+    let (r, top, tab_top) = (px(10.), px(BACK_TOP), px(BACK_TOP - TAB_H));
+    let tab_start = w - px(TAB_W);
     let mut path = PathBuilder::fill();
-    path.move_to(at(px(0.), tab + r));
-    round_to(&mut path, r, at(r, tab));
-    path.line_to(at(tab_start, tab));
+    path.move_to(at(px(0.), top + r));
+    round_to(&mut path, r, at(r, top));
+    path.line_to(at(tab_start, top));
     // Up to the tab in an S.
     path.cubic_bezier_to(
-        at(tab_start + px(26.), px(0.)),
-        at(tab_start + px(13.), tab),
-        at(tab_start + px(13.), px(0.)),
+        at(tab_start + px(26.), tab_top),
+        at(tab_start + px(13.), top),
+        at(tab_start + px(13.), tab_top),
     );
-    path.line_to(at(w - r, px(0.)));
-    round_to(&mut path, r, at(w, r));
+    path.line_to(at(w - r, tab_top));
+    round_to(&mut path, r, at(w, tab_top + r));
     path.line_to(at(w, h - r));
     round_to(&mut path, r, at(w - r, h));
     path.line_to(at(r, h));
