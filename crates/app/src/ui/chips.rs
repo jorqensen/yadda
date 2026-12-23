@@ -5,13 +5,19 @@ use std::ops::Range;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement, Pixels, SharedString, Styled, div, px,
+    AnyElement, App, FontWeight, IntoElement, ParentElement, Pixels, SharedString, Styled, Window,
+    div, px,
 };
+use gpui_component::input::InlineTokenContext;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
-use snippets_core::expr::{Condition, RuleOp};
-use snippets_core::{Field, FieldKind, Tag, TagKind, tags_with};
+use snippets_core::expr::Condition;
+use snippets_core::{Field, FieldKind, Tag, TagKind, Texts, tags_with};
 
+use super::body_edit;
 use super::icons::AppIcon;
+
+/// Between a chip's name and what it says about its texts, which is shown lighter.
+const DETAIL: char = '\u{2002}';
 
 /// The kinds of tag the editor offers, in the order it offers them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +51,7 @@ pub enum Family {
 }
 
 impl ChipKind {
-    /// What the form can ask for. A checkbox's answer only decides what's inserted.
+    /// What the form can ask for.
     pub const FORM: [Self; 6] = [
         Self::Text,
         Self::Multiline,
@@ -62,6 +68,8 @@ impl ChipKind {
         Self::Formula,
         Self::Cursor,
     ];
+    /// Everything a snippet can have, as the editor offers it: in groups.
+    pub const ALL: [&[Self]; 3] = [&Self::FORM, &Self::VALUES, &[Self::If]];
     /// Kinds filled in automatically when inserting.
     pub const AUTOMATIC: [Self; 4] = [Self::Today, Self::Time, Self::Clipboard, Self::Cursor];
 
@@ -208,13 +216,6 @@ fn field_label(name: &str, fields: &[Field]) -> String {
         .to_owned()
 }
 
-/// The field, if a condition only asks whether that checkbox is on.
-pub fn single_option(source: &str) -> Option<String> {
-    let mut rules = Condition::from_source(source)?.rules;
-    let rule = rules.pop()?;
-    (rules.is_empty() && rule.op == RuleOp::IsOn).then_some(rule.field)
-}
-
 /// A condition in words, e.g. `Tone is Formal and Urgent is on`. A formula the builder
 /// can't show is given as written.
 pub fn describe_condition(source: &str, fields: &[Field]) -> String {
@@ -246,17 +247,15 @@ fn shorten(s: &str, max: usize) -> String {
 }
 
 /// What a chip says: the field's label, the built-in's name, the condition in words.
-/// `fields` is every field of the snippet, for their labels. Optional text says just what
-/// turns it on.
+/// `fields` is every field of the snippet, for their labels.
 pub fn label(tag: &TagKind, fields: &[Field]) -> String {
     match tag {
         TagKind::Field { field, .. } => field.label().to_owned(),
         TagKind::Cursor => "Cursor".to_owned(),
         TagKind::Formula(source) => format!("= {}", shorten(source, 32)),
-        TagKind::If(source) => match single_option(source) {
-            Some(name) => shorten(&field_label(&name, fields), 40),
-            None => format!("If {}", shorten(&describe_condition(source, fields), 40)),
-        },
+        TagKind::If(source) => {
+            format!("If {}", shorten(&describe_condition(source, fields), 40))
+        }
         TagKind::ElseIf(source) => {
             format!(
                 "Otherwise if {}",
@@ -267,6 +266,33 @@ pub fn label(tag: &TagKind, fields: &[Field]) -> String {
         TagKind::EndIf => "End".to_owned(),
         other => ChipKind::of(other).name().to_owned(),
     }
+}
+
+/// What a field with its own texts inserts, in a few words: the start of a checkbox's text,
+/// how many texts a dropdown has.
+pub fn describe_texts(texts: &Texts, fields: &[Field]) -> String {
+    let quote = |text: &str| {
+        let all = tags_with(fields, text);
+        let words = body_edit::excerpt(text, &all, fields, 0..text.len());
+        format!("\u{201c}{}\u{201d}", shorten(&words, 28))
+    };
+    match texts {
+        _ if texts.is_empty() => "no text yet".to_owned(),
+        Texts::Checkbox { on, off } if off.is_empty() => quote(on),
+        Texts::Checkbox { on, off } if on.is_empty() => format!("unless ticked {}", quote(off)),
+        Texts::Checkbox { on, off } => format!("{} or {}", quote(on), quote(off)),
+        Texts::Dropdown { choices, other } => {
+            let count = choices.iter().filter(|(_, text)| !text.is_empty()).count()
+                + usize::from(!other.is_empty());
+            format!("{count} text{}", if count == 1 { "" } else { "s" })
+        }
+    }
+}
+
+/// The chip label of the field `name` with its texts.
+pub fn texts_label(name: &str, texts: &Texts, fields: &[Field]) -> String {
+    let label = shorten(&field_label(name, fields), 40);
+    format!("{label}{DETAIL}{}", describe_texts(texts, fields))
 }
 
 /// Whether a tag inserts nothing where it stands: a checkbox, a block marker, or a field
@@ -286,6 +312,11 @@ pub fn token_id(tag: &TagKind, index: usize) -> String {
     let kind = ChipKind::of(tag);
     let hidden = kind.is_field() && kind != ChipKind::Toggle && is_silent(tag);
     format!("{}{}:{index}", kind.key(), if hidden { "~" } else { "" })
+}
+
+/// The [`token_id`] of a field with its texts.
+pub fn kind_id(kind: ChipKind, index: usize) -> String {
+    format!("{}:{index}", kind.key())
 }
 
 /// The kind encoded in a [`token_id`], and whether it's marked as not inserted.
@@ -349,8 +380,34 @@ pub fn chip(
         .text_color(fg)
         .font_weight(FontWeight::MEDIUM)
         .child(Icon::new(kind.icon()).xsmall())
-        .child(div().whitespace_nowrap().child(label))
+        .map(|d| match label.split_once(DETAIL) {
+            Some((name, detail)) => d
+                .child(div().whitespace_nowrap().child(name.to_owned()))
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .pl(px(3.))
+                        .text_sm()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(fg.opacity(0.75))
+                        .child(detail.to_owned()),
+                ),
+            None => d.child(div().whitespace_nowrap().child(label)),
+        })
         .into_any_element()
+}
+
+/// Draws an editor's inline token as its chip.
+pub fn render_token(token: &InlineTokenContext, _: &mut Window, cx: &mut App) -> AnyElement {
+    let (kind, hidden) = kind_of_token(token.token().id()).unwrap_or((ChipKind::Text, false));
+    chip(
+        kind,
+        token.token().label().clone(),
+        token.is_selected(),
+        hidden,
+        token.line_height(),
+        cx,
+    )
 }
 
 /// A line of `body` for a one-line summary, with each tag replaced by its chip label.
@@ -422,8 +479,32 @@ mod tests {
         assert_eq!(describe_condition("len(x) > 2", &all), "len(x) > 2");
         let if_label = |source: &str| label(&TagKind::If(source.to_owned()), &all);
         assert_eq!(if_label("tone = \"A\""), "If Tone is A");
-        assert_eq!(if_label("u"), "u");
+        assert_eq!(if_label("u"), "If u is ticked");
         assert_eq!(if_label("not u"), "If u is not ticked");
+    }
+
+    #[test]
+    fn texts_in_words() {
+        let fields = fields(
+            &[],
+            &tags("{{n label=\"Name\"}}{{ps:toggle label=\"Add a P.S.\"}}"),
+        );
+        let say = |on: &str, off: &str| {
+            let (on, off) = (on.to_owned(), off.to_owned());
+            describe_texts(&Texts::Checkbox { on, off }, &fields)
+        };
+        assert_eq!(say("", ""), "no text yet");
+        assert_eq!(say("\nHi {{n}}", ""), "\u{201c}Hi Name\u{201d}");
+        assert_eq!(say("", "a"), "unless ticked \u{201c}a\u{201d}");
+        assert_eq!(say("a", "b"), "\u{201c}a\u{201d} or \u{201c}b\u{201d}");
+        let texts = Texts::Dropdown {
+            choices: vec![("A".into(), "x".into()), ("B".into(), String::new())],
+            other: String::new(),
+        };
+        assert_eq!(
+            texts_label("ps", &texts, &fields),
+            "Add a P.S.\u{2002}1 text"
+        );
     }
 
     #[test]

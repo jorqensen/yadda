@@ -2,6 +2,8 @@
 //! condition. It shows only what that kind needs and builds the `{{…}}` source, so nobody
 //! has to know the syntax.
 
+use std::ops::Range;
+
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, EventEmitter, FontWeight, SharedString,
     Subscription, Window, div, prelude::*, px,
@@ -9,15 +11,16 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use snippets_core::expr::{Category, Condition, Expr, FUNCTIONS, Rule, RuleOp};
 use snippets_core::{
-    Context as RenderContext, DateFormat, DateTime, Field, FieldKind, TagKind, Template, Values,
-    field_name, parse,
+    Context as RenderContext, DateFormat, DateTime, Field, FieldKind, TagKind, Template, Texts,
+    Values, field_name, parse, tags_with,
 };
 
-use super::chips::ChipKind;
+use super::body_edit;
+use super::chips::{self, ChipKind};
 use super::icons::AppIcon;
 
 const DATE_FORMATS: &[&str] = &[
@@ -44,31 +47,47 @@ const DEFAULT_SEPARATOR: &str = ", ";
 pub enum Built {
     /// A tag that replaces the one edited, or goes in at the caret.
     Tag(String),
-    /// A field: a tag in the text, or one of the snippet's options.
-    Field(Field),
-    /// A condition: its formula, and the checkboxes it needs that don't exist yet. A new one
-    /// goes around the highlighted text.
-    Condition {
-        source: String,
-        with_else: bool,
-        create: Vec<Field>,
+    /// A field, with its texts if it inserts those instead of the answer.
+    Field {
+        field: Field,
+        texts: Option<Texts>,
+        /// Choices that were renamed (`Some`) or removed (`None`), by their old name.
+        changes: Vec<(String, Option<String>)>,
     },
+    /// A condition's formula. A new one goes around the highlighted text.
+    Condition { source: String, with_else: bool },
 }
 
-/// Enter was pressed in one of the inputs: apply the edit.
-pub struct Submit;
+/// What happens in the editor that the snippet's editor has to act on.
+pub enum Event {
+    /// Enter was pressed in one of the inputs: apply the edit.
+    Submit,
+    /// A field's text changed: its chips need updating.
+    TextChanged(Entity<TextareaState>),
+    /// A chip in a field's text was clicked.
+    EditIn(Entity<TextareaState>, Range<usize>),
+    /// Something is to be added to a field's text, at its caret.
+    AddTo(Entity<TextareaState>, ChipKind),
+}
 
-impl EventEmitter<Submit> for TagEditor {}
+impl EventEmitter<Event> for TagEditor {}
 
 /// What the editor needs to know about the snippet.
 pub struct Snippet {
-    /// The edited field is (or becomes) an option: asked, but not inserted.
-    pub option: bool,
+    /// The field stands in the text, so it's edited with what it inserts there. Otherwise
+    /// it's an option that's edited by itself.
+    pub placed: bool,
+    /// "Only ask" is possible: this isn't just another use of the field.
+    pub can_only_ask: bool,
+    /// Something depends on the field's type, so it stays.
+    pub fixed_kind: bool,
+    /// The texts the field inserts there, instead of its answer.
+    pub texts: Option<Texts>,
     /// Field names already used in this text, other than the edited field.
     pub taken: Vec<String>,
     /// The same for every language's text: an option is shared by all of them.
     pub taken_anywhere: Vec<String>,
-    /// The field a new condition starts with. `None` starts with a new checkbox.
+    /// The field a new condition starts with.
     pub start: Option<String>,
     /// Every field, for conditions and formulas.
     pub fields: Vec<Field>,
@@ -77,14 +96,26 @@ pub struct Snippet {
 struct Choice {
     input: Entity<InputState>,
     default: bool,
+    /// Its name when the editor opened.
+    original: Option<String>,
+    /// What it inserts, if the dropdown has its own texts.
+    text: Entity<TextareaState>,
+}
+
+/// What a field inserts where it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Inserts {
+    Answer,
+    /// A text for each answer.
+    Texts,
+    /// It's only asked, for conditions and formulas.
+    Nothing,
 }
 
 /// One row of the condition builder.
 struct RuleUi {
     field: String,
     op: RuleOp,
-    /// It's about a checkbox that's made with the condition. `value` is its name.
-    new: bool,
     value: Entity<InputState>,
 }
 
@@ -101,7 +132,9 @@ impl RuleUi {
 pub struct TagEditor {
     kind: ChipKind,
     is_new: bool,
-    option: bool,
+    placed: bool,
+    can_only_ask: bool,
+    fixed_kind: bool,
     /// The field's name when editing one: kept, so other uses of it still match.
     original_name: Option<String>,
     taken: Vec<String>,
@@ -117,8 +150,14 @@ pub struct TagEditor {
     date_format: String,
     time_format: String,
     separator: String,
-    /// "Insert the answer here".
-    insert: bool,
+    inserts: Inserts,
+    /// What a checkbox inserts when it's ticked, and when it isn't.
+    on: Entity<TextareaState>,
+    off: Entity<TextareaState>,
+    /// What a dropdown inserts for choices without a text, if it has that.
+    other: Option<Entity<TextareaState>>,
+    /// Choices the field had that were removed.
+    removed: Vec<String>,
     /// A checkbox's starting state.
     checked: bool,
     formula: Entity<InputState>,
@@ -152,10 +191,14 @@ impl TagEditor {
         let subscriptions = [&formula, &condition, &label, &default]
             .map(|input| Self::watch(input, cx))
             .into();
+        let on = Self::text_input("", window, cx);
+        let off = Self::text_input("Nothing", window, cx);
         let mut this = Self {
             kind,
             is_new: existing.is_none(),
-            option: snippet.option,
+            placed: snippet.placed,
+            can_only_ask: snippet.can_only_ask,
+            fixed_kind: snippet.fixed_kind,
             original_name: None,
             taken: snippet.taken,
             taken_anywhere: snippet.taken_anywhere,
@@ -169,7 +212,11 @@ impl TagEditor {
             date_format: DATE_FORMATS[0].to_owned(),
             time_format: TIME_FORMATS[0].to_owned(),
             separator: DEFAULT_SEPARATOR.to_owned(),
-            insert: !snippet.option,
+            inserts: Inserts::Answer,
+            on,
+            off,
+            other: None,
+            removed: Vec::new(),
             checked: false,
             formula,
             category: Category::Text,
@@ -185,20 +232,139 @@ impl TagEditor {
             Some(tag) => this.load(tag, window, cx),
             None => this.set_kind(kind, window, cx),
         }
+        if let Some(texts) = snippet.texts {
+            this.load_texts(texts, window, cx);
+        }
+        for text in this.texts_inputs() {
+            this.watch_text(&text, cx);
+        }
         this
     }
 
     fn watch(input: &Entity<InputState>, cx: &mut Context<Self>) -> Subscription {
         cx.subscribe(input, |_, _, event: &InputEvent, cx| match event {
             InputEvent::Change => cx.notify(),
-            InputEvent::PressEnter { .. } => cx.emit(Submit),
+            InputEvent::PressEnter { .. } => cx.emit(Event::Submit),
             _ => {}
         })
+    }
+
+    fn text_input(
+        placeholder: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextareaState> {
+        cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 8)
+                .placeholder(placeholder)
+        })
+    }
+
+    fn watch_text(&mut self, text: &Entity<TextareaState>, cx: &mut Context<Self>) {
+        let subscription = cx.subscribe(text, |_, text, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.emit(Event::TextChanged(text));
+                cx.notify();
+            }
+        });
+        self._subscriptions.push(subscription);
+    }
+
+    /// Every text the field can insert, whether it's shown now or not.
+    pub fn texts_inputs(&self) -> Vec<Entity<TextareaState>> {
+        [&self.on, &self.off]
+            .into_iter()
+            .chain(self.choices.iter().map(|c| &c.text))
+            .chain(&self.other)
+            .cloned()
+            .collect()
+    }
+
+    /// Fills in the texts the field inserts.
+    fn load_texts(&mut self, texts: Texts, window: &mut Window, cx: &mut Context<Self>) {
+        let mut set = |input: &Entity<TextareaState>, text: String| {
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
+        };
+        match texts {
+            Texts::Checkbox { on, off } => {
+                set(&self.on, on);
+                set(&self.off, off);
+            }
+            Texts::Dropdown { choices, other } => {
+                self.inserts = Inserts::Texts;
+                for (value, text) in choices {
+                    let choice = self
+                        .choices
+                        .iter()
+                        .find(|c| c.original.as_ref() == Some(&value));
+                    if let Some(choice) = choice {
+                        set(&choice.text, text);
+                    }
+                }
+                if !other.is_empty() {
+                    let input = Self::text_input("Nothing", window, cx);
+                    input.update(cx, |s, cx| s.set_value(other, window, cx));
+                    self.other = Some(input);
+                    for choice in &self.choices {
+                        choice.text.update(cx, |s, cx| {
+                            s.set_placeholder("Same as any other choice", window, cx)
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// The texts as edited, if the field inserts those.
+    fn texts(&self, cx: &App) -> Result<Option<Texts>, String> {
+        let read = |input: &Entity<TextareaState>| -> Result<String, String> {
+            let text = body_edit::unpack(&input.read(cx).value());
+            if !body_edit::orphans(&tags_with(&self.fields, &text)).is_empty() {
+                return Err("A condition in this text is missing its start or end.".to_owned());
+            }
+            Ok(text)
+        };
+        if !self.placed {
+            return Ok(None);
+        }
+        let texts = match self.kind {
+            ChipKind::Toggle => Texts::Checkbox {
+                on: read(&self.on)?,
+                off: read(&self.off)?,
+            },
+            ChipKind::Select if self.inserts == Inserts::Texts => {
+                let mut choices = Vec::new();
+                for choice in &self.choices {
+                    let name = choice.input.read(cx).value().trim().to_owned();
+                    if !name.is_empty() {
+                        choices.push((name, read(&choice.text)?));
+                    }
+                }
+                let other = self
+                    .other
+                    .as_ref()
+                    .map(read)
+                    .transpose()?
+                    .unwrap_or_default();
+                if !other.is_empty() && choices.iter().all(|(_, text)| text.is_empty()) {
+                    return Err("Write a text for at least one choice.".to_owned());
+                }
+                Texts::Dropdown { choices, other }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(texts))
     }
 
     /// The name of the field being edited, as conditions know it.
     pub fn field(&self) -> Option<&str> {
         self.original_name.as_deref()
+    }
+
+    /// What a ticked checkbox inserts, as edited.
+    pub fn ticked_text(&self, cx: &App) -> String {
+        body_edit::unpack(&self.on.read(cx).value())
     }
 
     pub fn show_error(&mut self, error: &'static str, cx: &mut Context<Self>) {
@@ -219,7 +385,12 @@ impl TagEditor {
         match tag {
             TagKind::Field { field, .. } => {
                 self.original_name = Some(field.name.clone());
-                self.insert = field.insert;
+                if self.can_only_ask
+                    && !field.insert
+                    && !matches!(field.kind, FieldKind::Toggle { .. })
+                {
+                    self.inserts = Inserts::Nothing;
+                }
                 let label = field.label().to_owned();
                 self.label
                     .update(cx, |s, cx| s.set_value(label, window, cx));
@@ -281,7 +452,7 @@ impl TagEditor {
                 self.any = condition.any;
                 self.rules.clear();
                 for rule in condition.rules {
-                    self.add_rule(Some(rule), window, cx);
+                    self.add_rule(rule, window, cx);
                 }
             }
             None => {
@@ -303,8 +474,7 @@ impl TagEditor {
         } else if this.raw {
             Some(this.condition.clone())
         } else {
-            // The name of a new checkbox.
-            this.rules.iter().find(|r| r.new).map(|r| r.value.clone())
+            None
         };
         if let Some(input) = input {
             input.update(cx, |s, cx| s.focus(window, cx));
@@ -313,52 +483,47 @@ impl TagEditor {
 
     fn add_choice(
         &mut self,
-        text: &str,
+        name: &str,
         default: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = text.to_owned();
+        let original = !name.is_empty();
+        let name = name.to_owned();
+        let text = name.clone();
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(format!("Choice {}", self.choices.len() + 1))
                 .default_value(text)
         });
-        self.choices.push(Choice { input, default });
+        let label = if self.other.is_some() {
+            "Same as any other choice"
+        } else {
+            "Nothing"
+        };
+        self.choices.push(Choice {
+            input,
+            default,
+            original: original.then_some(name),
+            text: Self::text_input(label, window, cx),
+        });
     }
 
-    /// A builder row: `rule`, or a new checkbox.
-    fn add_rule(&mut self, rule: Option<Rule>, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_rule(&mut self, rule: Rule, window: &mut Window, cx: &mut Context<Self>) {
         let ui = self.rule_ui(rule, window, cx);
         self.rules.push(ui);
     }
 
-    fn rule_ui(
-        &mut self,
-        rule: Option<Rule>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> RuleUi {
-        let new = rule.is_none();
-        let rule = rule.unwrap_or(Rule {
-            field: String::new(),
-            op: RuleOp::IsOn,
-            value: String::new(),
-        });
+    fn rule_ui(&mut self, rule: Rule, window: &mut Window, cx: &mut Context<Self>) -> RuleUi {
         let value = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(if new {
-                    "Name it, e.g. Add a P.S."
-                } else {
-                    "Value"
-                })
+                .placeholder("Value")
                 .default_value(rule.value)
         });
         self._subscriptions.push(Self::watch(&value, cx));
         RuleUi {
             field: rule.field,
             op: rule.op,
-            new,
             value,
         }
     }
@@ -399,19 +564,16 @@ impl TagEditor {
         }
     }
 
-    /// Points rule `index` at the field `name`, or at a new checkbox.
+    /// Points rule `index` at the field `name`.
     fn set_rule_field(
         &mut self,
         index: usize,
-        name: Option<String>,
+        name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let rule = name.map(|n| self.rule_on(n));
+        let rule = self.rule_on(name);
         let ui = self.rule_ui(rule, window, cx);
-        if ui.new {
-            ui.value.update(cx, |s, cx| s.focus(window, cx));
-        }
         if let Some(slot) = self.rules.get_mut(index) {
             *slot = ui;
         }
@@ -422,6 +584,9 @@ impl TagEditor {
     fn set_kind(&mut self, kind: ChipKind, window: &mut Window, cx: &mut Context<Self>) {
         self.kind = kind;
         self.error = None;
+        if kind != ChipKind::Select && self.inserts == Inserts::Texts {
+            self.inserts = Inserts::Answer;
+        }
         if matches!(kind, ChipKind::Select | ChipKind::Multi) {
             while self.choices.len() < 2 {
                 self.add_choice("", false, window, cx);
@@ -436,13 +601,28 @@ impl TagEditor {
             }
         }
         if matches!(kind, ChipKind::If | ChipKind::ElseIf) && self.rules.is_empty() {
-            let rule = self.start.take().map(|n| self.rule_on(n));
-            self.add_rule(rule, window, cx);
+            self.add_first_rule(window, cx);
         }
         if kind.is_field() {
             self.label.update(cx, |s, cx| s.focus(window, cx));
         }
         cx.notify();
+    }
+
+    /// Starts the builder with a rule about `start`, or the first field. A snippet without
+    /// fields can only have a formula.
+    fn add_first_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .start
+            .take()
+            .or_else(|| self.fields.first().map(|f| f.name.clone()));
+        match name {
+            Some(name) => {
+                let rule = self.rule_on(name);
+                self.add_rule(rule, window, cx);
+            }
+            None => self.raw = true,
+        }
     }
 
     fn toggle_default(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -476,13 +656,13 @@ impl TagEditor {
                 || Condition::from_source(&source).is_some_and(|c| known(&c))
             {
                 self.rules.clear();
+                self.raw = false;
+                self.error = None;
                 if source.trim().is_empty() {
-                    self.add_rule(None, window, cx);
+                    self.add_first_rule(window, cx);
                 } else {
                     self.load_condition(&source, window, cx);
                 }
-                self.raw = false;
-                self.error = None;
             } else {
                 self.error = Some("This formula is too complex for the rule builder.".into());
             }
@@ -507,59 +687,11 @@ impl TagEditor {
         if self.raw {
             return self.condition.read(cx).value().trim().to_owned();
         }
-        // A checkbox that isn't made yet has no name to write.
-        let rules: Vec<Rule> = self
-            .rules
-            .iter()
-            .filter(|r| !r.new)
-            .map(|r| r.rule(cx))
-            .collect();
-        if rules.is_empty() {
-            return String::new();
-        }
         Condition {
             any: self.any,
-            rules,
+            rules: self.rules.iter().map(|r| r.rule(cx)).collect(),
         }
         .to_source()
-    }
-
-    /// The builder's rules, and the checkboxes to make for them.
-    fn resolve_rules(&self, cx: &App) -> Result<(Vec<Rule>, Vec<Field>), String> {
-        let mut rules = Vec::new();
-        let mut create: Vec<Field> = Vec::new();
-        for ui in &self.rules {
-            let mut rule = ui.rule(cx);
-            if ui.new {
-                let label = std::mem::take(&mut rule.value).trim().to_owned();
-                if label.is_empty() {
-                    return Err("Give the checkbox a name.".to_owned());
-                }
-                // Typing the name of one that exists means that one.
-                let known = self.fields.iter().chain(&create).find(|f| {
-                    matches!(f.kind, FieldKind::Toggle { .. })
-                        && f.label().to_lowercase() == label.to_lowercase()
-                });
-                rule.field = match known {
-                    Some(field) => field.name.clone(),
-                    None => {
-                        let name = field_name(&label, |n| {
-                            self.taken_anywhere.iter().any(|t| t == n)
-                                || create.iter().any(|f| f.name == n)
-                        });
-                        create.push(Field {
-                            label: (label != name).then_some(label),
-                            name: name.clone(),
-                            insert: true,
-                            kind: FieldKind::Toggle { default: false },
-                        });
-                        name
-                    }
-                };
-            }
-            rules.push(rule);
-        }
-        Ok((rules, create))
     }
 
     /// The tag's source, or `None` (and an error shown) if something is missing.
@@ -605,19 +737,11 @@ impl TagEditor {
                 return Ok(Built::Tag(TagKind::Formula(source).to_tag()));
             }
             ChipKind::If | ChipKind::ElseIf => {
-                let (source, create) = if self.raw {
-                    let source = self.condition_source(cx);
-                    self.check_formula(&source)?;
-                    (source, Vec::new())
-                } else {
-                    let (rules, create) = self.resolve_rules(cx)?;
-                    let any = self.any;
-                    (Condition { any, rules }.to_source(), create)
-                };
+                let source = self.condition_source(cx);
+                self.check_formula(&source)?;
                 return Ok(Built::Condition {
                     source,
                     with_else: self.with_else,
-                    create,
                 });
             }
             ChipKind::Else => return Ok(Built::Tag(TagKind::Else.to_tag())),
@@ -672,8 +796,10 @@ impl TagEditor {
             return Err("Give the field a name.".to_owned());
         }
         let toggle = matches!(field_kind, FieldKind::Toggle { .. });
-        // What's only asked becomes an option, which every language shares.
-        let taken = if self.insert && !toggle {
+        let texts = self.texts(cx)?;
+        let insert = self.inserts != Inserts::Nothing;
+        // What's only asked, or has texts, becomes an option, which every language shares.
+        let taken = if insert && !toggle && texts.is_none() {
             &self.taken
         } else {
             &self.taken_anywhere
@@ -685,10 +811,20 @@ impl TagEditor {
         let field = Field {
             label: (label != name).then_some(label),
             name,
-            insert: self.insert || toggle,
+            insert: insert || toggle,
             kind: field_kind,
         };
-        Ok(Built::Field(field))
+        let removed = self.removed.iter().map(|old| (old.clone(), None));
+        let renamed = self.choices.iter().filter_map(|c| {
+            let name = c.input.read(cx).value().trim().to_owned();
+            let old = c.original.clone().filter(|old| *old != name)?;
+            Some((old, (!name.is_empty()).then_some(name)))
+        });
+        Ok(Built::Field {
+            changes: removed.chain(renamed).collect(),
+            field,
+            texts,
+        })
     }
 
     /// A formula's value with every field at its default, for a live result.
@@ -784,10 +920,11 @@ impl TagEditor {
 
     fn choices(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let removable = self.choices.len() > 1;
+        let has_texts = self.placed && self.has_texts();
         v_flex()
             .gap_1p5()
             .children(self.choices.iter().enumerate().map(|(i, c)| {
-                h_flex()
+                let row = h_flex()
                     .gap_1()
                     .child(div().flex_1().min_w_0().child(Input::new(&c.input).small()))
                     .child(
@@ -809,11 +946,20 @@ impl TagEditor {
                             .disabled(!removable)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.choices.len() > 1 {
-                                    this.choices.remove(i);
+                                    let choice = this.choices.remove(i);
+                                    this.removed.extend(choice.original);
                                     cx.notify();
                                 }
                             })),
-                    )
+                    );
+                v_flex().gap_1().child(row).when(has_texts, |d| {
+                    d.child(div().mb_2().child(self.text_box(
+                        ("choice-text", i),
+                        "Inserts",
+                        &c.text,
+                        cx,
+                    )))
+                })
             }))
             .child(
                 div().child(
@@ -826,36 +972,126 @@ impl TagEditor {
                             this.add_choice("", false, window, cx);
                             if let Some(c) = this.choices.last() {
                                 c.input.update(cx, |s, cx| s.focus(window, cx));
+                                let text = c.text.clone();
+                                this.watch_text(&text, cx);
                             }
                             cx.notify();
                         })),
                 ),
             )
+            .when_some(self.other.as_ref().filter(|_| has_texts), |d, other| {
+                d.child(self.text_box(
+                    ("choice-text", usize::MAX),
+                    "Any other choice inserts",
+                    other,
+                    cx,
+                ))
+            })
     }
 
-    /// "Insert the answer here", for fields.
-    fn insert_switch(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.option {
+    fn has_texts(&self) -> bool {
+        self.kind == ChipKind::Select && self.inserts == Inserts::Texts
+    }
+
+    /// One of the texts a field inserts. It's written like the snippet itself: with chips.
+    fn text_box(
+        &self,
+        id: impl Into<ElementId>,
+        title: &'static str,
+        text: &Entity<TextareaState>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let this = cx.entity().downgrade();
+        let (added, clicked) = ((this.clone(), text.clone()), (this, text.clone()));
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(title),
+                    )
+                    .child(
+                        Button::new(id)
+                            .ghost()
+                            .xsmall()
+                            .icon(AppIcon::Plus)
+                            .tooltip("Add a field to this text")
+                            .dropdown_menu(move |menu, _, _| {
+                                let (this, text) = added.clone();
+                                kinds_menu(menu, None, move |kind, _, cx| {
+                                    let _ = this.update(cx, |_, cx| {
+                                        cx.emit(Event::AddTo(text.clone(), kind))
+                                    });
+                                })
+                            }),
+                    ),
+            )
+            .child(
+                Textarea::new(text)
+                    .token(chips::render_token)
+                    .on_token_click(move |event, _, cx| {
+                        let (this, text) = &clicked;
+                        let range = event.range();
+                        let _ =
+                            this.update(cx, |_, cx| cx.emit(Event::EditIn(text.clone(), range)));
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// What the field inserts where it stands.
+    fn inserts_choice(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.placed {
             return hint_text(
                 "Not in the text: only asked, for conditions and formulas.",
                 cx,
             );
         }
-        v_flex()
-            .gap_1()
+        let mut options = vec![(Inserts::Answer, "The answer")];
+        if self.kind == ChipKind::Select {
+            options.push((Inserts::Texts, "A text per choice"));
+        }
+        if self.can_only_ask {
+            options.push((Inserts::Nothing, "Nothing"));
+        }
+        if options.len() == 1 {
+            return div().into_any_element();
+        }
+        section("Inserts", "", cx)
             .child(
-                Checkbox::new("insert")
-                    .label("Insert the answer in the text")
-                    .checked(self.insert)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.insert = *checked;
-                        cx.notify();
-                    })),
+                h_flex()
+                    .flex_wrap()
+                    .gap_1p5()
+                    .children(
+                        options
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (inserts, label))| {
+                                pill(
+                                    ("inserts", i),
+                                    label,
+                                    None,
+                                    self.inserts == inserts,
+                                    true,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.inserts = inserts;
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
+                    ),
             )
-            .child(hint_text(
-                "Turn off to only ask, for a condition or formula.",
-                cx,
-            ))
+            .when(self.inserts == Inserts::Nothing, |d| {
+                d.child(hint_text("Only asked, for conditions and formulas.", cx))
+            })
             .into_any_element()
     }
 
@@ -955,13 +1191,8 @@ impl TagEditor {
         let removable = self.rules.len() > 1;
         let rows = self.rules.iter().enumerate().map(|(i, rule)| {
             let field = self.fields.iter().find(|f| f.name == rule.field);
-            let field_label = if rule.new {
-                "New checkbox".to_owned()
-            } else {
-                field.map_or(rule.field.clone(), |f| f.label().to_owned())
-            };
-            let toggle =
-                rule.new || matches!(field.map(|f| &f.kind), Some(FieldKind::Toggle { .. }));
+            let field_label = field.map_or(rule.field.clone(), |f| f.label().to_owned());
+            let toggle = matches!(field.map(|f| &f.kind), Some(FieldKind::Toggle { .. }));
             let ops: &[RuleOp] = if toggle {
                 &RuleOp::TOGGLE_OPS
             } else {
@@ -992,20 +1223,12 @@ impl TagEditor {
                                     .checked(*name == current)
                                     .on_click(move |_, window, cx| {
                                         let _ = this.update(cx, |e, cx| {
-                                            e.set_rule_field(i, Some(name.clone()), window, cx)
+                                            e.set_rule_field(i, name.clone(), window, cx)
                                         });
                                     }),
                             );
                         }
-                        let this = this.clone();
-                        menu.separator().item(
-                            PopupMenuItem::new("New checkbox")
-                                .icon(AppIcon::Plus)
-                                .on_click(move |_, window, cx| {
-                                    let _ = this
-                                        .update(cx, |e, cx| e.set_rule_field(i, None, window, cx));
-                                }),
-                        )
+                        menu
                     })
             };
             let op_menu = {
@@ -1042,7 +1265,7 @@ impl TagEditor {
                 }
                 _ => None,
             };
-            let value = (rule.new || rule.op.takes_value()).then(|| match options {
+            let value = rule.op.takes_value().then(|| match options {
                 Some(options) => {
                     let current = rule.value.read(cx).value().to_string();
                     h_flex()
@@ -1140,9 +1363,12 @@ impl TagEditor {
                                 .fields
                                 .iter()
                                 .find(|f| !this.rules.iter().any(|r| r.field == f.name))
+                                .or(this.fields.first())
                                 .map(|f| f.name.clone());
-                            let rule = next.map(|n| this.rule_on(n));
-                            this.add_rule(rule, window, cx);
+                            if let Some(name) = next {
+                                let rule = this.rule_on(name);
+                                this.add_rule(rule, window, cx);
+                            }
                             cx.notify();
                         })),
                 ),
@@ -1226,7 +1452,7 @@ impl TagEditor {
                     section("Pre-filled text", "Already typed in, ready to change.", cx)
                         .child(Input::new(&self.default).small()),
                 )
-                .child(self.insert_switch(cx))
+                .child(self.inserts_choice(cx))
                 .into_any_element(),
             ChipKind::Multiline => v_flex()
                 .gap_4()
@@ -1235,7 +1461,7 @@ impl TagEditor {
                     section("Pre-filled text", "Already typed in, ready to change.", cx)
                         .child(Textarea::new(&self.long_default).h(px(72.))),
                 )
-                .child(self.insert_switch(cx))
+                .child(self.inserts_choice(cx))
                 .into_any_element(),
             ChipKind::Date => v_flex()
                 .gap_4()
@@ -1249,14 +1475,18 @@ impl TagEditor {
                         cx,
                     )),
                 )
-                .child(self.insert_switch(cx))
+                .child(self.inserts_choice(cx))
                 .into_any_element(),
             ChipKind::Toggle => v_flex()
                 .gap_4()
                 .child(
-                    section("Name", "Shown next to the checkbox.", cx)
+                    section("Question", "Shown next to the checkbox.", cx)
                         .child(div().child(Input::new(&self.label).small())),
                 )
+                .when(self.placed, |d| {
+                    d.child(self.text_box("on-text", "When ticked, insert", &self.on, cx))
+                        .child(self.text_box("off-text", "When not ticked, insert", &self.off, cx))
+                })
                 .child(
                     Checkbox::new("checked")
                         .label("Checked to begin with")
@@ -1266,10 +1496,6 @@ impl TagEditor {
                             cx.notify();
                         })),
                 )
-                .child(hint_text(
-                    "It isn't inserted itself: use it in a condition, to decide what is.",
-                    cx,
-                ))
                 .into_any_element(),
             ChipKind::Select | ChipKind::Multi => {
                 let hint = if self.kind == ChipKind::Select {
@@ -1280,6 +1506,9 @@ impl TagEditor {
                 v_flex()
                     .gap_4()
                     .child(label().child(name_input))
+                    .when(self.kind == ChipKind::Select, |d| {
+                        d.child(self.inserts_choice(cx))
+                    })
                     .child(section("Choices", hint, cx).child(self.choices(cx)))
                     .when(self.kind == ChipKind::Multi, |d| {
                         d.child(
@@ -1287,7 +1516,9 @@ impl TagEditor {
                                 .child(self.separators(cx)),
                         )
                     })
-                    .child(self.insert_switch(cx))
+                    .when(self.kind == ChipKind::Multi, |d| {
+                        d.child(self.inserts_choice(cx))
+                    })
                     .into_any_element()
             }
             ChipKind::Today => section("Looks like", "Filled in with the date you insert on.", cx)
@@ -1340,7 +1571,7 @@ impl Render for TagEditor {
         let theme = cx.theme().clone();
         v_flex()
             .gap_5()
-            .when(self.kind.is_field(), |d| {
+            .when(self.kind.is_field() && !self.fixed_kind, |d| {
                 d.child(section("Type", "", cx).child(div().child(self.kind_menu(cx))))
             })
             .child(self.settings(cx))
@@ -1356,6 +1587,30 @@ impl Render for TagEditor {
                 )
             })
     }
+}
+
+/// Adds everything a snippet can have to `menu`, in groups. `taken` is one it can't have
+/// again.
+pub fn kinds_menu(
+    mut menu: PopupMenu,
+    taken: Option<ChipKind>,
+    pick: impl Fn(ChipKind, &mut Window, &mut App) + Clone + 'static,
+) -> PopupMenu {
+    for (i, kinds) in ChipKind::ALL.into_iter().enumerate() {
+        if i > 0 {
+            menu = menu.separator();
+        }
+        for &kind in kinds {
+            let pick = pick.clone();
+            menu = menu.item(
+                PopupMenuItem::new(kind.name())
+                    .icon(kind.icon())
+                    .disabled(taken == Some(kind))
+                    .on_click(move |_, window, cx| pick(kind, window, cx)),
+            );
+        }
+    }
+    menu
 }
 
 fn non_empty(s: String) -> Option<String> {

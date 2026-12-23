@@ -18,11 +18,11 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use snippets_core::{
-    Context as RenderContext, Field, FieldKind, Tag, TagKind, Values, parse_with, tags_with,
-    uses_option,
+    Context as RenderContext, Field, FieldKind, Tag, TagKind, Texts, Values, blocks, parse_with,
+    placed, reads, settle, tags_with, uses_option,
 };
 
-use super::body_edit::{self, removal};
+use super::body_edit;
 use super::chips::{self, ChipKind};
 use super::icons::AppIcon;
 use super::settings_view::SettingsView;
@@ -81,8 +81,9 @@ pub struct Library {
     body: Entity<TextareaState>,
     /// The open snippet's options, as edited. Its languages share them.
     options: Vec<Field>,
-    /// What's open in the side panel, instead of the overview.
-    panel: Option<PanelEdit>,
+    /// What's open in the side panel, instead of the overview. Each after the first edits
+    /// something in a text of the one before it.
+    panels: Vec<PanelEdit>,
     /// Whether every condition had its start and end after the last change, and how many
     /// such tags there were: tells a deleted half from one still being typed.
     whole_blocks: Option<usize>,
@@ -95,21 +96,67 @@ pub struct Library {
 /// What's open in the side panel.
 struct PanelEdit {
     editor: Entity<TagEditor>,
+    /// The text its tag is in: the snippet's, or one a field inserts.
+    surface: Entity<TextareaState>,
     target: Target,
-    /// Enter in one of its inputs applies.
-    _submit: Subscription,
+    /// The options there were when it opened.
+    options: Vec<String>,
+    _events: Subscription,
 }
 
 /// What the side panel edits.
 #[derive(Clone, PartialEq, Eq)]
 enum Target {
-    /// A new tag, for the caret's place.
+    /// Something new, for the caret's place. Also another place for an existing option.
     New,
-    /// A tag in the text: its range and source when the panel opened. The text can change
-    /// meanwhile, so it's found again by its source when applied.
+    /// A new checkbox around this text: its range and source when the panel opened.
+    Wrap(Range<usize>, String),
+    /// A tag in the text, or a field with its texts: its range and source when the panel
+    /// opened. The text can change meanwhile, so it's found again by its source when applied.
     Tag(Range<usize>, String),
     /// The option of this name.
     Option(String),
+}
+
+fn is_tag(target: &Target) -> bool {
+    matches!(target, Target::Tag(..))
+}
+
+/// What the side panel opens with.
+enum Open {
+    /// Something new. A condition can start with a field.
+    New(ChipKind, Option<String>),
+    Tag(TagKind),
+    /// A field, and its texts if it inserts those.
+    Field(Field, Option<Texts>),
+}
+
+/// The one of `items` that reads `source`, nearest to `range`.
+fn nearest(
+    items: &[Range<usize>],
+    text: &str,
+    range: &Range<usize>,
+    source: &str,
+) -> Option<usize> {
+    (0..items.len())
+        .filter(|&i| text.get(items[i].clone()) == Some(source))
+        .min_by_key(|&i| items[i].start.abs_diff(range.start))
+}
+
+fn unpacked(texts: Texts) -> Texts {
+    match texts {
+        Texts::Checkbox { on, off } => Texts::Checkbox {
+            on: body_edit::unpack(&on),
+            off: body_edit::unpack(&off),
+        },
+        Texts::Dropdown { choices, other } => Texts::Dropdown {
+            choices: choices
+                .into_iter()
+                .map(|(name, text)| (name, body_edit::unpack(&text)))
+                .collect(),
+            other: body_edit::unpack(&other),
+        },
+    }
 }
 
 impl Library {
@@ -119,7 +166,7 @@ impl Library {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Untitled"));
         let body = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Write your snippet. Add form elements and conditions from the panel.")
+                .placeholder("Write your snippet. Add fields from the panel, or highlight text to make it optional.")
         });
         let subscriptions = vec![
             cx.observe(&store, |this, _, cx| {
@@ -132,6 +179,8 @@ impl Library {
                     cx.notify();
                 }
             }),
+            // "Make optional" depends on what's highlighted.
+            cx.observe(&body, |_, _, cx| cx.notify()),
             // Edits stay in the editor (a draft) until saved; the spotlight keeps using the
             // saved snippet meanwhile.
             cx.subscribe(&name, |_, _, event: &InputEvent, cx| {
@@ -159,7 +208,7 @@ impl Library {
             name,
             body,
             options: Vec::new(),
-            panel: None,
+            panels: Vec::new(),
             whole_blocks: Some(0),
             versions: Vec::new(),
             active: 0,
@@ -208,26 +257,108 @@ impl Library {
         let (name, body, folder) =
             record.map_or_else(Default::default, |r| (r.name, r.body, r.folder));
         self.draft_folder = folder;
-        self.panel = None;
+        self.panels.clear();
         self.name.update(cx, |s, cx| s.set_value(name, window, cx));
-        self.body.update(cx, |s, cx| s.set_value(body, window, cx));
-        self.refresh_chips(cx);
+        self.show_body(&body, window, cx);
         cx.notify();
     }
 
-    /// Shows every valid tag in the body as a chip, and tints what's inside a condition. The
-    /// text itself keeps the `{{…}}` source.
+    /// Puts `body` (the snippet's own text) in the editor.
+    fn show_body(&mut self, body: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, _) = body_edit::pack(&self.options, body, 0);
+        self.body.update(cx, |s, cx| s.set_value(text, window, cx));
+        self.refresh_chips(cx);
+    }
+
     fn refresh_chips(&self, cx: &mut Context<Self>) {
+        for text in self.texts(cx) {
+            self.refresh_text(&text, cx);
+        }
+    }
+
+    /// Every text being edited: the fields' texts open in the side panel, innermost first,
+    /// then the snippet's.
+    fn texts(&self, cx: &App) -> Vec<Entity<TextareaState>> {
+        let mut out: Vec<_> = self
+            .panels
+            .iter()
+            .rev()
+            .flat_map(|p| p.editor.read(cx).texts_inputs())
+            .collect();
+        out.push(self.body.clone());
+        out
+    }
+
+    /// Every field of the snippet, as edited: the options, then those the texts define.
+    fn snippet_fields(&self, cx: &App) -> Vec<Field> {
+        let mut out = self.options.clone();
+        let mut bare = Vec::new();
+        for text in self.texts(cx) {
+            for (field, defined) in body_edit::definitions(&text.read(cx).value()) {
+                if !defined {
+                    bare.push(field);
+                } else if !out.iter().any(|f| f.name == field.name) {
+                    out.push(field);
+                }
+            }
+        }
+        for field in bare {
+            if !out.iter().any(|f| f.name == field.name) {
+                out.push(field);
+            }
+        }
+        out
+    }
+
+    /// The fields defined outside `text`.
+    fn fields_outside(&self, text: &Entity<TextareaState>, cx: &App) -> Vec<Field> {
+        if *text == self.body {
+            return self.options.clone();
+        }
+        let own = body_edit::definitions(&text.read(cx).value());
+        let mut fields = self.snippet_fields(cx);
+        fields.retain(|f| !own.iter().any(|(o, defined)| *defined && o.name == f.name));
+        fields
+    }
+
+    /// Shows every valid tag in `surface` as a chip, and tints what's inside a condition. The
+    /// text itself keeps the `{{…}}` source.
+    fn refresh_text(&self, surface: &Entity<TextareaState>, cx: &mut Context<Self>) {
         let tint = HighlightStyle {
             background_color: Some(cx.theme().magenta.opacity(0.07)),
             ..Default::default()
         };
-        self.body.update(cx, |state, cx| {
+        let options = self.fields_outside(surface, cx);
+        let fields = self.snippet_fields(cx);
+        surface.update(cx, |state, cx| {
             let text = state.value();
             let mut content = InputContent::new(text.clone());
-            let all = tags_with(&self.options, &text);
-            let fields = chips::fields(&self.options, &all);
-            for (i, tag) in all.iter().enumerate() {
+            // A field with its texts is one chip; what's inside isn't shown here.
+            let mut chips_at: Vec<Range<usize>> = Vec::new();
+            let outer = body_edit::outermost(&options, &text);
+            for (i, p) in placed(&options, &text).into_iter().enumerate() {
+                if !outer.contains(&p.range) {
+                    continue;
+                }
+                let kind = match p.texts {
+                    Texts::Checkbox { .. } => ChipKind::Toggle,
+                    Texts::Dropdown { .. } => ChipKind::Select,
+                };
+                let token = InlineToken::new(chips::kind_id(kind, i), &text[p.range.clone()])
+                    .with_label(chips::texts_label(&p.field, &unpacked(p.texts), &fields));
+                // One typed by hand over several lines can't be a chip until it's reopened.
+                if let Ok(with) = content.clone().with_token(p.range.clone(), token) {
+                    content = with;
+                    chips_at.push(p.range);
+                }
+            }
+            let hidden = |range: &Range<usize>| {
+                chips_at
+                    .iter()
+                    .any(|c| c.start <= range.start && range.end <= c.end)
+            };
+            let all = tags_with(&options, &text);
+            for (i, tag) in all.iter().enumerate().filter(|(_, t)| !hidden(&t.range)) {
                 let source = &text[tag.range.clone()];
                 let token = InlineToken::new(chips::token_id(&tag.kind, i), source)
                     .with_label(chips::label(&tag.kind, &fields));
@@ -241,142 +372,250 @@ impl Library {
                 log::debug!("chips not updated: {e}");
             }
             let depths = body_edit::depths(&all);
-            let tints = body_edit::blocks(&all)
+            let tints = blocks(&all)
                 .iter()
                 // Conditions inside another are tinted with it.
                 .filter(|b| depths.get(b.open) == Some(&0))
                 .filter_map(|b| {
                     let range = all.get(b.open)?.range.end..all.get(b.end?)?.range.start;
-                    (!range.is_empty()).then(|| TextDecoration::new(range, tint))
+                    (!range.is_empty() && !hidden(&range)).then(|| TextDecoration::new(range, tint))
                 })
                 .collect();
             state.set_decorations(tints, cx);
         });
     }
 
-    /// Replaces `range` of the body with `text` (undoable), and saves.
-    fn replace_body(
+    /// Makes `new` (the snippet's own text) the text of `surface`, as one undoable edit. The
+    /// caret goes `tail` bytes before the end, or stays where it is. Panels open for tags in it follow them, which
+    /// needs `new` to have the same tags, or the panel to close.
+    fn commit(
         &mut self,
-        range: Range<usize>,
-        text: String,
+        surface: &Entity<TextareaState>,
+        new: &str,
+        tail: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.body.update(cx, |s, cx| {
-            s.set_selected_range(range, cx);
-            s.replace(text, window, cx);
-            s.focus(window, cx);
+        let old = surface.read(cx).value().to_string();
+        let options = self.fields_outside(surface, cx);
+        let before = body_edit::items(&old);
+        let (packed, caret) =
+            body_edit::pack(&options, new, new.len() - tail.unwrap_or(0).min(new.len()));
+        surface.update(cx, |s, cx| {
+            let chips: Vec<Range<usize>> = s.tokens().iter().map(|t| t.range().clone()).collect();
+            if let Some((range, text)) = body_edit::difference(&old, &packed, chips.into_iter()) {
+                let text = text.to_owned();
+                let moved = |at: usize| {
+                    if at <= range.start {
+                        at
+                    } else {
+                        at.max(range.end) - range.end + range.start + text.len()
+                    }
+                };
+                let selection = s.selected_range();
+                let selection = moved(selection.start)..moved(selection.end);
+                s.set_selected_range(range, cx);
+                s.replace(text, window, cx);
+                s.set_selected_range(selection, cx);
+            }
+            if tail.is_some() {
+                s.set_selected_range(caret..caret, cx);
+                s.focus(window, cx);
+            }
         });
+        let after = body_edit::items(&packed);
+        if before.len() == after.len() {
+            for panel in self.panels.iter_mut().filter(|p| p.surface == *surface) {
+                if let Target::Tag(range, source) = &mut panel.target
+                    && let Some(i) = nearest(&before, &old, range, source)
+                {
+                    *range = after[i].clone();
+                    *source = packed[after[i].clone()].to_owned();
+                }
+            }
+        }
         self.refresh_chips(cx);
         cx.notify();
     }
 
-    /// Opens the side panel for the tag at `range`.
-    fn edit_tag(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let body = self.body.read(cx).value().to_string();
-        let all = tags_with(&self.options, &body);
-        let Some(clicked) = all.iter().position(|t| t.range == range) else {
-            return;
-        };
-        let tag = match &all[clicked].kind {
-            TagKind::Field { field, .. } if self.options.iter().any(|o| o.name == field.name) => {
-                // An option's answer in the text: the option itself.
-                let name = field.name.clone();
-                self.edit_option(name, window, cx);
-                return;
-            }
-            // A reused field is edited where it's defined: its first use.
-            TagKind::Field {
-                field,
-                first_use: false,
-                ..
-            } => all.iter().find(|t| {
-                matches!(&t.kind, TagKind::Field { field: f, first_use: true, .. } if f.name == field.name)
-            }),
-            // The parts of a condition are edited at its start, except an "otherwise if",
-            // which has its own rules.
-            TagKind::Else | TagKind::EndIf => {
-                body_edit::block_of(&all, clicked).and_then(|b| all.get(b.open))
-            }
-            _ => all.get(clicked),
-        };
-        if let Some(tag) = tag {
-            let source = body[tag.range.clone()].to_owned();
-            let target = Target::Tag(tag.range.clone(), source);
-            self.open_panel(
-                ChipKind::of(&tag.kind),
-                Some(&tag.kind),
-                target,
-                None,
-                window,
-                cx,
-            );
-        }
-    }
-
-    /// Opens the side panel for the option `name`.
-    fn edit_option(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(field) = self.options.iter().find(|o| o.name == name).cloned() else {
-            return;
-        };
-        let kind = ChipKind::of_field(&field.kind);
-        let existing = TagKind::Field {
-            field,
-            first_use: true,
-            format: None,
-        };
-        self.open_panel(
-            kind,
-            Some(&existing),
-            Target::Option(name),
-            None,
-            window,
-            cx,
-        );
-    }
-
-    /// Adds a form element or automatic value. What has settings opens in the side panel.
-    fn add_tag(&mut self, kind: ChipKind, window: &mut Window, cx: &mut Context<Self>) {
-        let tag = match kind {
-            ChipKind::Clipboard => TagKind::Clipboard,
-            ChipKind::Cursor => TagKind::Cursor,
-            _ => return self.open_panel(kind, None, Target::New, None, window, cx),
-        };
-        let selection = self.body.read(cx).selected_range();
-        self.replace_body(selection, tag.to_tag(), window, cx);
-    }
-
-    /// Opens a new condition for the highlighted text, about the form element `field`.
-    /// Without one it's about a checkbox nothing uses yet, or else a new checkbox.
-    fn add_condition(
+    /// Applies `edit` to every text of the snippet, in every language.
+    fn edit_everywhere(
         &mut self,
-        field: Option<String>,
+        edit: impl Fn(&str) -> String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let start = field.or_else(|| {
-            self.options
-                .iter()
-                .filter(|o| matches!(o.kind, FieldKind::Toggle { .. }))
-                .find(|o| !self.option_used(&o.name, cx))
-                .map(|o| o.name.clone())
-        });
-        self.open_panel(ChipKind::If, None, Target::New, start, window, cx);
+        for (i, version) in self.versions.iter_mut().enumerate() {
+            if i != self.active {
+                version.body = edit(&version.body);
+            }
+        }
+        for surface in self.texts(cx) {
+            let old = body_edit::unpack(&surface.read(cx).value());
+            let new = edit(&old);
+            if new != old {
+                self.commit(&surface, &new, None, window, cx);
+            }
+        }
+    }
+
+    /// Replaces `range` of `surface` with `text`; the caret goes after it. `fields` are the
+    /// snippet's: one whose definition is replaced is defined at its next use.
+    fn splice(
+        &mut self,
+        surface: &Entity<TextareaState>,
+        range: Range<usize>,
+        text: &str,
+        fields: &[Field],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old = surface.read(cx).value();
+        let (before, after) = (
+            body_edit::unpack(&old[..range.start]),
+            body_edit::unpack(&old[range.end..]),
+        );
+        let new = settle(
+            &body_edit::drop_removed(&format!("{before}{text}{after}")),
+            &self.options,
+            // Whether a field is defined before its use in a field's text isn't known until
+            // that text is put in the snippet.
+            if *surface == self.body { fields } else { &[] },
+        );
+        self.commit(surface, &new, Some(after.len()), window, cx);
+    }
+
+    /// Opens the side panel for the tag, or field with its texts, at `range` of `surface`.
+    fn edit_tag(
+        &mut self,
+        surface: &Entity<TextareaState>,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = surface.read(cx).value().to_string();
+        let Some(source) = text.get(range.clone()).map(str::to_owned) else {
+            return;
+        };
+        let options = self.fields_outside(surface, cx);
+        let target = Target::Tag(range.clone(), source);
+        // Its texts are read from the snippet's own text.
+        let start = body_edit::unpack(&text[..range.start]).len();
+        let found = placed(&options, &text)
+            .iter()
+            .any(|p| p.range == range)
+            .then(|| placed(&options, &body_edit::unpack(&text)))
+            .and_then(|all| all.into_iter().find(|p| p.range.start == start));
+        if let Some(found) = found {
+            let Some(field) = self
+                .snippet_fields(cx)
+                .into_iter()
+                .find(|f| f.name == found.field)
+            else {
+                return;
+            };
+            self.open_panel(
+                surface,
+                Open::Field(field, Some(found.texts)),
+                target,
+                window,
+                cx,
+            );
+            return;
+        }
+        let all = tags_with(&options, &text);
+        let Some(clicked) = all.iter().position(|t| t.range == range) else {
+            return;
+        };
+        match &all[clicked].kind {
+            TagKind::Field { field, .. } => {
+                let field = field.clone();
+                self.open_panel(surface, Open::Field(field, None), target, window, cx);
+            }
+            // The parts of a condition are edited at its start, except an "otherwise if",
+            // which has its own rules.
+            TagKind::Else | TagKind::EndIf => {
+                if let Some(open) = body_edit::block_of(&all, clicked).and_then(|b| all.get(b.open))
+                {
+                    let target =
+                        Target::Tag(open.range.clone(), text[open.range.clone()].to_owned());
+                    self.open_panel(surface, Open::Tag(open.kind.clone()), target, window, cx);
+                }
+            }
+            kind => self.open_panel(surface, Open::Tag(kind.clone()), target, window, cx),
+        }
+    }
+
+    /// Opens the side panel for the option `name` by itself, or to insert it at the cursor.
+    fn edit_option(
+        &mut self,
+        name: String,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(field) = self.options.iter().find(|o| o.name == name).cloned() {
+            let body = self.body.clone();
+            self.open_panel(&body, Open::Field(field, None), target, window, cx);
+        }
+    }
+
+    /// Adds something to `surface` at its caret. What has settings opens in the side panel. A
+    /// new checkbox takes the highlighted text as what it inserts.
+    fn add_tag(
+        &mut self,
+        surface: &Entity<TextareaState>,
+        kind: ChipKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tag = match kind {
+            ChipKind::Clipboard => TagKind::Clipboard,
+            ChipKind::Cursor => TagKind::Cursor,
+            ChipKind::Toggle => {
+                let range = self.highlighted(surface, cx);
+                let text = surface.read(cx).value();
+                let all = tags_with(&self.fields_outside(surface, cx), &text);
+                let source = text[range.clone()].to_owned();
+                let target = if !source.is_empty() && body_edit::is_balanced(&all, &range) {
+                    Target::Wrap(range, source)
+                } else {
+                    Target::New
+                };
+                self.open_panel(surface, Open::New(kind, None), target, window, cx);
+                return;
+            }
+            _ => {
+                self.open_panel(surface, Open::New(kind, None), Target::New, window, cx);
+                return;
+            }
+        };
+        let selection = surface.read(cx).selected_range();
+        let fields = self.snippet_fields(cx);
+        self.splice(surface, selection, &tag.to_tag(), &fields, window, cx);
     }
 
     fn open_panel(
         &mut self,
-        kind: ChipKind,
-        existing: Option<&TagKind>,
+        surface: &Entity<TextareaState>,
+        open: Open,
         target: Target,
-        start: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let body = self.body.read(cx).value().to_string();
-        let fields = chips::fields(&self.options, &tags_with(&self.options, &body));
-        let own = match existing {
-            Some(TagKind::Field { field, .. }) => Some(field.name.clone()),
+        // It goes on top of the panel its text is in.
+        let depth = self
+            .panels
+            .iter()
+            .position(|p| p.editor.read(cx).texts_inputs().contains(surface))
+            .map_or(0, |i| i + 1);
+        while self.panels.len() > depth {
+            self.close_panel(cx);
+        }
+
+        let fields = self.snippet_fields(cx);
+        let own = match &open {
+            Open::Field(field, _) => Some(field.name.clone()),
             _ => None,
         };
         let others = |names: Vec<String>| -> Vec<String> {
@@ -385,26 +624,109 @@ impl Library {
                 .filter(|n| Some(n) != own.as_ref())
                 .collect()
         };
+        let names = |fields: &[Field]| fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        let mut everywhere = self.names_everywhere(cx);
+        everywhere.extend(names(&fields));
+        let is_option = own
+            .as_ref()
+            .is_some_and(|n| self.options.iter().any(|o| o.name == *n));
+        let defined_here = own.as_ref().is_some_and(|n| {
+            let text = surface.read(cx).value();
+            matches!(&target, Target::Tag(range, _)
+                if tags_with(&self.fields_outside(surface, cx), &text).iter().any(|t| {
+                    t.range == *range
+                        && matches!(&t.kind, TagKind::Field { field, first_use: true, .. } if field.name == *n)
+                }))
+        });
+        let start = match &open {
+            Open::New(_, start) => start.clone(),
+            _ => None,
+        };
+        let (kind, existing, mut texts) = match open {
+            Open::New(kind, _) => (kind, None, None),
+            Open::Tag(tag) => (ChipKind::of(&tag), Some(tag), None),
+            Open::Field(field, texts) => (
+                ChipKind::of_field(&field.kind),
+                Some(TagKind::Field {
+                    field,
+                    first_use: true,
+                    format: None,
+                }),
+                texts,
+            ),
+        };
+        if let Target::Wrap(_, source) = &target {
+            texts = Some(Texts::Checkbox {
+                on: body_edit::unpack(source),
+                off: String::new(),
+            });
+        }
         let snippet = tag_editor::Snippet {
-            option: matches!(target, Target::Option(_)),
-            taken: others(fields.iter().map(|f| f.name.clone()).collect()),
-            taken_anywhere: others(self.names_everywhere(cx)),
+            placed: !matches!(target, Target::Option(_)),
+            can_only_ask: !is_option && (own.is_none() || defined_here),
+            fixed_kind: own
+                .as_ref()
+                .is_some_and(|n| texts.is_some() || self.has_condition_on(n, cx)),
+            texts,
+            taken: others(names(&fields)),
+            taken_anywhere: others(everywhere),
             start,
             fields,
         };
-        let editor = cx.new(|cx| TagEditor::new(kind, existing, snippet, window, cx));
-        TagEditor::focus(&editor, window, cx);
-        let submit = cx.subscribe_in(
+        let editor = cx.new(|cx| TagEditor::new(kind, existing.as_ref(), snippet, window, cx));
+        let events = cx.subscribe_in(
             &editor,
             window,
-            |this, _, _: &tag_editor::Submit, window, cx| this.apply_panel(window, cx),
+            |this, _, event: &tag_editor::Event, window, cx| match event {
+                tag_editor::Event::Submit => this.apply_panel(window, cx),
+                tag_editor::Event::TextChanged(text) => this.refresh_text(text, cx),
+                tag_editor::Event::EditIn(text, range) => {
+                    this.edit_tag(text, range.clone(), window, cx)
+                }
+                tag_editor::Event::AddTo(text, kind) => this.add_tag(text, *kind, window, cx),
+            },
         );
-        self.panel = Some(PanelEdit {
-            editor,
+        self.panels.push(PanelEdit {
+            editor: editor.clone(),
+            surface: surface.clone(),
             target,
-            _submit: submit,
+            options: self.options.iter().map(|o| o.name.clone()).collect(),
+            _events: events,
         });
+        for text in editor.read(cx).texts_inputs() {
+            let value = text.read(cx).value().to_string();
+            let (packed, _) = body_edit::pack(&self.fields_outside(&text, cx), &value, 0);
+            if packed != value {
+                text.update(cx, |s, cx| s.set_value(packed, window, cx));
+            }
+            self.refresh_text(&text, cx);
+        }
+        TagEditor::focus(&editor, window, cx);
         cx.notify();
+    }
+
+    /// Whether a condition, or a field's texts, depend on the field `name` in any language.
+    fn has_condition_on(&self, name: &str, cx: &App) -> bool {
+        self.every_text(cx).iter().any(|text| {
+            tags_with(&[], text)
+                .iter()
+                .any(|t| matches!(&t.kind, TagKind::If(s) | TagKind::ElseIf(s) if reads(s, name)))
+        })
+    }
+
+    /// The snippet's text in every language, and the fields' texts being edited.
+    fn every_text(&self, cx: &App) -> Vec<String> {
+        let mut texts: Vec<String> = self
+            .draft_versions(cx)
+            .into_iter()
+            .map(|v| v.body)
+            .collect();
+        for panel in &self.panels {
+            for text in panel.editor.read(cx).texts_inputs() {
+                texts.push(body_edit::unpack(&text.read(cx).value()));
+            }
+        }
+        texts
     }
 
     /// Deleting the chip at one end of a condition takes the rest of its chips too; the text
@@ -458,17 +780,15 @@ impl Library {
         names
     }
 
-    /// Whether another language's text defines a field `name` itself, so it can't become an
-    /// option they share.
-    fn defined_elsewhere(&self, name: &str) -> bool {
+    /// Whether another language's text defines the field `name` itself, other than as `field`,
+    /// so it can't become an option they share.
+    fn defined_differently(&self, name: &str, field: Option<&Field>) -> bool {
         self.versions
             .iter()
             .enumerate()
             .filter(|(i, _)| *i != self.active)
-            .any(|(_, v)| {
-                let all = tags_with(&self.options, &v.body);
-                chips::fields(&[], &all).iter().any(|f| f.name == name)
-            })
+            .flat_map(|(_, v)| body_edit::definitions(&v.body))
+            .any(|(f, _)| f.name == name && field.is_none_or(|field| f.kind != field.kind))
     }
 
     fn move_option(&mut self, index: usize, up: bool, cx: &mut Context<Self>) {
@@ -522,204 +842,362 @@ impl Library {
             .map(|v| v.body.clone())
             .unwrap_or_default();
         self.versions = versions;
-        if *self.body.read(cx).value() != *body {
-            self.body.update(cx, |s, cx| s.set_value(body, window, cx));
-        }
-        self.refresh_chips(cx);
-        self.close_panel(cx);
+        self.panels.clear();
+        self.show_body(&body, window, cx);
+        cx.notify();
     }
 
     /// Whether the text uses the option `name`, in any language.
     fn option_used(&self, name: &str, cx: &App) -> bool {
-        self.draft_versions(cx)
+        self.every_text(cx)
             .iter()
-            .any(|v| uses_option(&self.options, &v.body, name))
+            .any(|text| uses_option(&self.options, text, name))
     }
 
-    /// The highlighted text, without line breaks at its ends.
-    fn highlighted(&self, cx: &App) -> Range<usize> {
-        let body = self.body.read(cx);
-        body_edit::trim_selection(&body.value(), body.selected_range())
+    /// The highlighted text of `surface`, without line breaks at its ends.
+    fn highlighted(&self, surface: &Entity<TextareaState>, cx: &App) -> Range<usize> {
+        let text = surface.read(cx);
+        body_edit::trim_selection(&text.value(), text.selected_range())
     }
 
-    /// Puts a condition around the highlighted text. Returns what's wrong, if anything.
+    /// Puts a condition around the highlighted text of `surface`. Returns what's wrong, if
+    /// anything.
     fn wrap_highlighted(
         &mut self,
+        surface: &Entity<TextareaState>,
         source: String,
         with_else: bool,
-        create: Vec<Field>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
-        self.remove_orphans(window, cx);
-        let body = self.body.read(cx).value().to_string();
-        let range = self.highlighted(cx);
-        if !body_edit::is_balanced(&tags_with(&self.options, &body), &range) {
+        if *surface == self.body {
+            self.remove_orphans(window, cx);
+        }
+        let text = surface.read(cx).value().to_string();
+        let range = self.highlighted(surface, cx);
+        let all = tags_with(&self.fields_outside(surface, cx), &text);
+        if !body_edit::is_balanced(&all, &range) {
             return Err(
                 "This cuts another condition in half. Highlight all of it, or text inside it.",
             );
         }
-        self.options.extend(create);
         let open = TagKind::If(source).to_tag();
-        let inner = body.get(range.clone()).unwrap_or("");
+        let inner = body_edit::unpack(&text[range.clone()]);
         let otherwise = if with_else {
             TagKind::Else.to_tag()
         } else {
             String::new()
         };
-        let text = format!("{open}{inner}{otherwise}{}", TagKind::EndIf.to_tag());
+        let end = TagKind::EndIf.to_tag();
         // The caret goes where there's text to type: inside, if nothing was highlighted, or
         // in the "otherwise" part.
-        let caret = range.start
-            + if inner.is_empty() {
-                open.len()
-            } else if with_else {
-                open.len() + inner.len() + otherwise.len()
-            } else {
-                text.len()
-            };
-        self.replace_body(range, text, window, cx);
-        self.body
-            .update(cx, |s, cx| s.set_selected_range(caret..caret, cx));
+        let after = if inner.is_empty() {
+            otherwise.len() + end.len()
+        } else if with_else {
+            end.len()
+        } else {
+            0
+        };
+        let (before, rest) = (
+            body_edit::unpack(&text[..range.start]),
+            body_edit::unpack(&text[range.end..]),
+        );
+        let new = format!("{before}{open}{inner}{otherwise}{end}{rest}");
+        self.commit(surface, &new, Some(rest.len() + after), window, cx);
         Ok(())
     }
 
     /// Inserts an option's answer into the text at the caret.
     fn insert_answer(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let selection = self.body.read(cx).selected_range();
-        self.replace_body(selection, format!("{{{{{name}}}}}"), window, cx);
+        let body = self.body.clone();
+        let selection = body.read(cx).selected_range();
+        let fields = self.snippet_fields(cx);
+        self.splice(
+            &body,
+            selection,
+            &format!("{{{{{name}}}}}"),
+            &fields,
+            window,
+            cx,
+        );
         self.close_panel(cx);
     }
 
-    /// Where the panel's tag is now: the tag with its source nearest to where it was.
-    fn locate(&self, cx: &App) -> Option<(Range<usize>, Vec<Tag>, String)> {
-        let Target::Tag(range, source) = &self.panel.as_ref()?.target else {
+    /// Where the open panel's tag is now: the one with its source nearest to where it was.
+    fn locate(&self, cx: &App) -> Option<Range<usize>> {
+        let panel = self.panels.last()?;
+        let (Target::Tag(range, source) | Target::Wrap(range, source)) = &panel.target else {
             return None;
         };
-        let body = self.body.read(cx).value().to_string();
-        let all = tags_with(&self.options, &body);
-        let found = all
-            .iter()
-            .filter(|t| body.get(t.range.clone()) == Some(source.as_str()))
-            .min_by_key(|t| t.range.start.abs_diff(range.start))?
-            .range
-            .clone();
-        Some((found, all, body))
+        let text = panel.surface.read(cx).value();
+        if matches!(panel.target, Target::Wrap(..)) {
+            return (text.get(range.clone()) == Some(source.as_str())).then(|| range.clone());
+        }
+        let items = body_edit::items(&text);
+        nearest(&items, &text, range, source).map(|i| items[i].clone())
     }
 
+    /// Closes the side panel's top editor. Options made for its texts go if they're unused.
     fn close_panel(&mut self, cx: &mut Context<Self>) {
-        self.panel = None;
+        if let Some(panel) = self.panels.pop() {
+            let used: Vec<bool> = self
+                .options
+                .iter()
+                .map(|o| panel.options.contains(&o.name) || self.option_used(&o.name, cx))
+                .collect();
+            let mut used = used.into_iter();
+            self.options.retain(|_| used.next().unwrap_or(true));
+        }
         cx.notify();
     }
 
-    /// Puts the panel's tag into the body and closes the panel. Stays open if something is
-    /// missing or the tag can no longer be found.
+    /// The panel's edit is in the text: closes it, keeping the options it made.
+    fn finish_panel(&mut self, cx: &mut Context<Self>) {
+        self.panels.pop();
+        self.refresh_chips(cx);
+        cx.notify();
+    }
+
+    /// Puts the panel's tag into its text and closes the panel. Stays open if something is
+    /// missing.
     fn apply_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(panel) = &self.panel else {
+        let Some(panel) = self.panels.last() else {
             return;
         };
-        let (editor, target) = (panel.editor.clone(), panel.target.clone());
+        let (editor, surface) = (panel.editor.clone(), panel.surface.clone());
+        let is_tag = matches!(panel.target, Target::Tag(..));
         let Some(built) = editor.update(cx, |e, cx| e.build(cx)) else {
             return;
         };
-        // Where the edited tag is now.
-        let place = if matches!(target, Target::Tag(..)) {
-            match self.locate(cx) {
-                Some((range, _, _)) => Some(range),
-                None => {
-                    log::warn!("edited tag is gone from the body");
-                    self.close_panel(cx);
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-        let selection = self.body.read(cx).selected_range();
-        match built {
+        if is_tag && self.locate(cx).is_none() {
+            log::warn!("edited tag is gone from the text");
+            self.close_panel(cx);
+            return;
+        }
+        let result = match built {
             Built::Tag(tag) => {
-                self.replace_body(place.unwrap_or(selection), tag, window, cx);
+                let range = self
+                    .locate(cx)
+                    .unwrap_or_else(|| surface.read(cx).selected_range());
+                let fields = self.snippet_fields(cx);
+                self.splice(&surface, range, &tag, &fields, window, cx);
+                Ok(())
             }
-            Built::Field(field) => match target {
-                Target::Option(name) => {
-                    if let Some(option) = self.options.iter_mut().find(|o| o.name == name) {
-                        *option = field;
-                    }
-                    self.refresh_chips(cx);
-                }
-                // Only asked: it has no place in the text, so it becomes an option.
-                Target::New | Target::Tag(..)
-                    if (!field.insert || matches!(field.kind, FieldKind::Toggle { .. }))
-                        && !self.defined_elsewhere(&field.name) =>
-                {
-                    self.options.push(field);
-                    if let Some(place) = place {
-                        self.replace_body(place, String::new(), window, cx);
-                    }
-                }
-                Target::New | Target::Tag(..) => {
-                    self.replace_body(place.unwrap_or(selection), field.to_tag(), window, cx);
-                }
-            },
-            Built::Condition {
-                source,
-                with_else,
-                create,
-            } => match place {
-                Some(place) => {
+            Built::Condition { source, with_else } => match self.locate(cx) {
+                Some(range) => {
                     let tag = if editor.read(cx).kind() == ChipKind::ElseIf {
                         TagKind::ElseIf(source)
                     } else {
                         TagKind::If(source)
                     };
-                    self.options.extend(create);
-                    self.replace_body(place, tag.to_tag(), window, cx);
+                    let fields = self.snippet_fields(cx);
+                    self.splice(&surface, range, &tag.to_tag(), &fields, window, cx);
+                    Ok(())
                 }
-                None => {
-                    if let Err(e) = self.wrap_highlighted(source, with_else, create, window, cx) {
-                        editor.update(cx, |editor, cx| editor.show_error(e, cx));
-                        return;
-                    }
-                }
+                None => self.wrap_highlighted(&surface, source, with_else, window, cx),
             },
+            Built::Field {
+                field,
+                texts,
+                changes,
+            } => self.apply_field(&surface, field, texts, &changes, window, cx),
+        };
+        match result {
+            Ok(()) => self.finish_panel(cx),
+            Err(e) => editor.update(cx, |editor, cx| editor.show_error(e, cx)),
         }
-        self.close_panel(cx);
+    }
+
+    /// Applies the side panel's field: what it asks, everywhere it's used, and what it
+    /// inserts where the panel's tag stands. Returns what's wrong, if anything.
+    fn apply_field(
+        &mut self,
+        surface: &Entity<TextareaState>,
+        field: Field,
+        texts: Option<Texts>,
+        changes: &[(String, Option<String>)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let Some(target) = self.panels.last().map(|p| p.target.clone()) else {
+            return Ok(());
+        };
+        let name = field.name.clone();
+        let toggle = matches!(field.kind, FieldKind::Toggle { .. });
+        let mut fields = self.snippet_fields(cx);
+        let was = fields.iter().find(|f| f.name == name).cloned();
+        let is_option = self.options.iter().any(|o| o.name == name);
+        // A checkbox tag that's inside a condition's text, still without texts of its own.
+        let texts = texts.filter(|t| {
+            is_option || !matches!(target, Target::Tag(..)) || !toggle || !t.is_empty()
+        });
+        let only_asked = !toggle && !field.insert;
+        let becomes_option = !is_option
+            && (texts.is_some() || (only_asked && !self.defined_differently(&name, None)));
+        if becomes_option && self.defined_differently(&name, was.as_ref()) {
+            return Err(
+                "Another language has its own version of this field, so its texts can't be set.",
+            );
+        }
+
+        // An option isn't inserted where it's defined, as that's not in the text.
+        let option = Field {
+            insert: toggle,
+            ..field.clone()
+        };
+        if let Some(existing) = self.options.iter_mut().find(|o| o.name == name) {
+            *existing = option;
+        } else if becomes_option {
+            self.options.push(option);
+        }
+        if !changes.is_empty() {
+            self.edit_everywhere(
+                |text| body_edit::rename_choices(text, &name, changes),
+                window,
+                cx,
+            );
+        }
+        match fields.iter_mut().find(|f| f.name == name) {
+            Some(existing) => *existing = field.clone(),
+            None => fields.push(field.clone()),
+        }
+
+        let range = self.locate(cx).unwrap_or_else(|| {
+            let selection = surface.read(cx).selected_range();
+            // Text that's highlighted but isn't part of the edit stays.
+            if toggle {
+                selection.end..selection.end
+            } else {
+                selection
+            }
+        });
+        let text = surface.read(cx).value().to_string();
+        // Whether the panel's tag is the field's answer already, and defines the field.
+        let answer_here = tags_with(&self.fields_outside(surface, cx), &text)
+            .into_iter()
+            .find_map(|t| match t.kind {
+                TagKind::Field { first_use, .. } if t.range == range => Some(first_use),
+                _ => None,
+            });
+        let tag = if let Target::Option(_) = target {
+            None
+        } else if let Some(texts) = texts {
+            let (before, after) = (
+                body_edit::unpack(&text[..range.start]),
+                body_edit::unpack(&text[range.end..]),
+            );
+            Some(texts.to_block(&name, &before, &after))
+        } else if only_asked && (is_option || becomes_option) {
+            (is_tag(&target)).then(String::new)
+        } else if is_option {
+            answer_here.is_none().then(|| format!("{{{{{name}}}}}"))
+        } else if was.is_none() || answer_here == Some(true) {
+            Some(field.to_tag())
+        } else {
+            self.redefine(&field, window, cx);
+            None
+        };
+        if let Some(tag) = tag {
+            self.splice(surface, range, &tag, &fields, window, cx);
+        }
+        // What's left of its definition in the texts, now that it's an option; and the texts
+        // of removed choices.
+        if becomes_option || !changes.is_empty() {
+            let options = self.options.clone();
+            self.edit_everywhere(
+                |text| {
+                    let text = if becomes_option {
+                        body_edit::without_silent_definition(text, &name)
+                    } else {
+                        text.to_owned()
+                    };
+                    settle(&body_edit::drop_removed(&text), &options, &[])
+                },
+                window,
+                cx,
+            );
+            // A removed text may have defined a field that's used later.
+            let body = self.body.clone();
+            let text = body_edit::unpack(&body.read(cx).value());
+            let settled = settle(&text, &options, &fields);
+            if settled != text {
+                self.commit(&body, &settled, None, window, cx);
+            }
+        }
+        Ok(())
+    }
+
+    /// Changes the definition of a field that's in another place than the panel's tag.
+    fn redefine(&mut self, field: &Field, window: &mut Window, cx: &mut Context<Self>) {
+        let texts = self.texts(cx);
+        let find = |only_defined: bool, texts: &[Entity<TextareaState>], cx: &App| {
+            texts
+                .iter()
+                .find(|t| {
+                    body_edit::definitions(&t.read(cx).value())
+                        .iter()
+                        .any(|(f, defined)| f.name == field.name && (*defined || !only_defined))
+                })
+                .cloned()
+        };
+        let place = find(true, &texts, cx)
+            .or_else(|| find(false, std::slice::from_ref(&self.body), cx))
+            .or_else(|| find(false, &texts, cx));
+        if let Some(surface) = place {
+            let text = body_edit::unpack(&surface.read(cx).value());
+            let new = settle(&text, &self.options, std::slice::from_ref(field));
+            self.commit(&surface, &new, None, window, cx);
+        }
     }
 
     /// Removes the panel's tag. A condition goes with its other parts, keeping the text shown
-    /// when it holds.
-    fn remove_panel_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(PanelEdit {
-            target: Target::Option(name),
-            ..
-        }) = &self.panel
-        {
+    /// when it holds; a field goes with its texts, or `keep_text` leaves what a ticked
+    /// checkbox inserts. An option that nothing uses then goes too.
+    fn remove_panel_tag(&mut self, keep_text: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.panels.last() else {
+            return;
+        };
+        if let Target::Option(name) = &panel.target {
             let name = name.clone();
             self.remove_option(name, window, cx);
             return;
         }
-        let Some((range, all, body)) = self.locate(cx) else {
+        let (surface, editor) = (panel.surface.clone(), panel.editor.clone());
+        let Some(range) = self.locate(cx) else {
             self.close_panel(cx);
             return;
         };
-        let index = all.iter().position(|t| t.range == range);
-        let edit = match index.and_then(|i| all.get(i).map(|t| (i, &t.kind))) {
-            Some((i, TagKind::If(_))) => body_edit::block_of(&all, i)
-                .and_then(|block| body_edit::remove_block(&body, &all, &block)),
-            _ => removal(&body, &all, &range),
+        let text = surface.read(cx).value().to_string();
+        let all = tags_with(&self.fields_outside(&surface, cx), &text);
+        let block = all
+            .iter()
+            .position(|t| t.range == range && matches!(t.kind, TagKind::If(_)))
+            .and_then(|i| body_edit::block_of(&all, i))
+            .and_then(|block| body_edit::remove_block(&text, &all, &block));
+        let (range, kept) = match block {
+            Some((range, kept)) => (range, body_edit::unpack(&kept)),
+            None if keep_text => (range, editor.read(cx).ticked_text(cx)),
+            None => (range, String::new()),
         };
-        if let Some((range, text)) = edit {
-            self.replace_body(range, text, window, cx);
+        let fields = self.snippet_fields(cx);
+        self.splice(&surface, range, &kept, &fields, window, cx);
+        self.finish_panel(cx);
+        if let Some(name) = editor.read(cx).field().map(str::to_owned)
+            && !self.option_used(&name, cx)
+        {
+            self.options.retain(|o| o.name != name);
         }
-        self.close_panel(cx);
     }
 
     /// Adds an "otherwise if" or "otherwise" to the condition in the panel. An "otherwise
     /// if" opens next, to set its condition.
     fn add_branch(&mut self, otherwise: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((range, all, _)) = self.locate(cx) else {
+        let (Some(range), Some(panel)) = (self.locate(cx), self.panels.last()) else {
             return;
         };
+        let surface = panel.surface.clone();
+        let text = surface.read(cx).value().to_string();
+        let all = tags_with(&self.fields_outside(&surface, cx), &text);
         let Some(block) = all
             .iter()
             .position(|t| t.range == range)
@@ -730,12 +1208,11 @@ impl Library {
         let Some((at, tag)) = body_edit::add_branch(&all, &block, otherwise) else {
             return;
         };
-        let len = tag.len();
-        self.replace_body(at..at, tag, window, cx);
-        if otherwise {
-            self.close_panel(cx);
-        } else {
-            self.edit_tag(at..at + len, window, cx);
+        let fields = self.snippet_fields(cx);
+        self.splice(&surface, at..at, &tag, &fields, window, cx);
+        self.finish_panel(cx);
+        if !otherwise {
+            self.edit_tag(&surface, at..at + tag.len(), window, cx);
         }
     }
 
@@ -748,7 +1225,7 @@ impl Library {
             .h_full()
             .border_l_1()
             .border_color(theme.border.opacity(0.5));
-        let Some(panel) = &self.panel else {
+        let Some(panel) = self.panels.last() else {
             return shell.child(self.overview(cx)).into_any_element();
         };
         let editor = panel.editor.read(cx);
@@ -765,13 +1242,25 @@ impl Library {
         };
         let apply_label = match kind {
             _ if !is_new => "Apply",
-            ChipKind::If | ChipKind::Toggle => "Add",
+            ChipKind::If => "Add",
             _ => "Insert",
         };
-        // A form element can start a condition on it.
-        let field = editor.field().map(str::to_owned);
+        // Checkboxes and dropdowns have their own texts instead.
+        let condition_on = editor
+            .field()
+            .filter(|_| !matches!(kind, ChipKind::Toggle | ChipKind::Select))
+            .filter(|_| self.panels.len() == 1)
+            .map(str::to_owned);
+        // A checkbox or dropdown can stand in several places, with other texts in each.
+        let again = editor
+            .field()
+            .filter(|n| self.panels.len() == 1 && self.options.iter().any(|o| o.name == *n))
+            .filter(|_| matches!(kind, ChipKind::Toggle | ChipKind::Select))
+            .map(str::to_owned);
+        let keep_text = kind == ChipKind::Toggle && is_tag(&panel.target) && !is_new;
         let new_condition = is_new && kind == ChipKind::If;
         let is_if = kind == ChipKind::If && !is_new;
+        let is_removable = is_tag(&panel.target) || option.is_some();
         let remove_label = if is_if { "Remove condition" } else { "Remove" };
         shell
             .child(panel_header(kind.icon(), title, cx))
@@ -782,10 +1271,24 @@ impl Library {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_4()
-                    .when(new_condition, |d| d.child(self.highlight_box(cx)))
+                    .when(new_condition, |d| d.child(self.highlight_box(&panel.surface, cx)))
                     .child(panel.editor.clone())
-                    // A checkbox has no answer to insert.
-                    .when_some(option.filter(|_| kind != ChipKind::Toggle), |d, name| {
+                    .when_some(again, |d, name| {
+                        d.child(
+                            div().mt_4().child(
+                                Button::new("insert-again")
+                                    .small()
+                                    .outline()
+                                    .icon(AppIcon::TextCursorInput)
+                                    .label("Use at the cursor too")
+                                    .tooltip("Same question, with its own text there")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.edit_option(name.clone(), Target::New, window, cx)
+                                    })),
+                            ),
+                        )
+                    })
+                    .when_some(option.filter(|_| condition_on.is_some()), |d, name| {
                         d.child(
                             div().mt_4().child(
                                 Button::new("insert-answer")
@@ -799,7 +1302,7 @@ impl Library {
                             ),
                         )
                     })
-                    .when_some(field, |d, name| {
+                    .when_some(condition_on, |d, name| {
                         d.child(
                             div().mt_4().child(
                                 Button::new("condition-on")
@@ -809,7 +1312,9 @@ impl Library {
                                     .label("Use in a condition")
                                     .tooltip("Insert the highlighted text depending on this")
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.add_condition(Some(name.clone()), window, cx)
+                                        let body = this.body.clone();
+                                        let open = Open::New(ChipKind::If, Some(name.clone()));
+                                        this.open_panel(&body, open, Target::New, window, cx)
                                     })),
                             ),
                         )
@@ -846,7 +1351,8 @@ impl Library {
                     }),
             )
             .child(panel_footer(
-                (!is_new).then_some(remove_label),
+                is_removable.then_some(remove_label),
+                keep_text,
                 apply_label,
                 cx,
             ))
@@ -854,12 +1360,17 @@ impl Library {
     }
 
     /// The text a new condition goes around.
-    fn highlight_box(&self, cx: &App) -> AnyElement {
+    fn highlight_box(&self, surface: &Entity<TextareaState>, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let body = self.body.read(cx).value();
-        let all = tags_with(&self.options, &body);
-        let fields = chips::fields(&self.options, &all);
-        let text = body_edit::excerpt(&body, &all, &fields, self.highlighted(cx));
+        let body = surface.read(cx).value();
+        let all = tags_with(&self.fields_outside(surface, cx), &body);
+        let range = self.highlighted(surface, cx);
+        let text = body_edit::unpack(&body_edit::excerpt(
+            &body,
+            &all,
+            &self.snippet_fields(cx),
+            range,
+        ));
         let boxed = div()
             .mb_5()
             .px_2p5()
@@ -880,59 +1391,80 @@ impl Library {
         .into_any_element()
     }
 
-    /// The panel with nothing open: what the snippet is made of, in three lists that work
-    /// the same way. Each has its Add button; a click on a row edits it.
+    /// The panel with nothing open: everything the snippet has, in one list. A click on a row
+    /// edits it.
     fn overview(&self, cx: &mut Context<Self>) -> AnyElement {
         let body = self.body.read(cx).value().to_string();
         let all = tags_with(&self.options, &body);
         let has_cursor = all.iter().any(|t| t.kind == TagKind::Cursor);
-        let conditions_add = add_button("add-condition")
-            .tooltip("Highlight the text it's about first")
-            .on_click(cx.listener(|this, _, window, cx| this.add_condition(None, window, cx)));
+        let library = cx.entity().downgrade();
+        let add = Button::new("add-field")
+            .ghost()
+            .xsmall()
+            .icon(AppIcon::Plus)
+            .label("Add")
+            .dropdown_menu(move |menu, _, _| {
+                let library = library.clone();
+                let taken = has_cursor.then_some(ChipKind::Cursor);
+                tag_editor::kinds_menu(menu, taken, move |kind, window, cx| {
+                    let _ = library.update(cx, |lib, cx| {
+                        let body = lib.body.clone();
+                        lib.add_tag(&body, kind, window, cx)
+                    });
+                })
+            });
+        let highlighted = !self.highlighted(&self.body, cx).is_empty();
         v_flex()
             .id("overview")
             .size_full()
             .overflow_y_scroll()
             .px_3()
             .py_4()
-            .gap_6()
+            .gap_4()
             .child(group(
-                "Form elements",
-                "What you fill in when inserting, like a name or a checkbox.",
-                add_menu("add-element", &ChipKind::FORM, None, cx),
-                self.form_rows(&all, cx),
+                "Fields",
+                "What you fill in when inserting, text that's optional, and what's filled in \
+                 for you, like today's date.",
+                add,
+                self.rows_of(&body, &all, cx),
                 cx,
             ))
-            .child(group(
-                "Conditions",
-                "Highlight text and add a condition to only insert it sometimes.",
-                conditions_add,
-                self.condition_rows(&body, &all, cx),
-                cx,
-            ))
-            .child(group(
-                "Automatic values",
-                "Filled in for you, like today's date or a calculation.",
-                add_menu(
-                    "add-value",
-                    &ChipKind::VALUES,
-                    has_cursor.then_some(ChipKind::Cursor),
-                    cx,
+            .child(
+                div().px_2().child(
+                    Button::new("make-optional")
+                        .small()
+                        .outline()
+                        .icon(AppIcon::SquareCheck)
+                        .label("Make optional")
+                        .tooltip("Highlight text first. A checkbox then decides if it's inserted")
+                        .disabled(!highlighted)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let body = this.body.clone();
+                            this.add_tag(&body, ChipKind::Toggle, window, cx)
+                        })),
                 ),
-                self.value_rows(&all, cx),
-                cx,
-            ))
+            )
             .into_any_element()
     }
 
-    /// Every form element, in the form's order: those that are only asked come first.
-    fn form_rows(&self, all: &[Tag], cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The options in the form's order, then everything else in the order of the text.
+    fn rows_of(&self, body: &str, all: &[Tag], cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let count = self.options.len();
+        let fields = chips::fields(&self.options, all);
+        let with_texts = placed(&self.options, body);
         let mut rows: Vec<AnyElement> = Vec::new();
         for (i, option) in self.options.iter().enumerate() {
             let kind = ChipKind::of_field(&option.kind);
             let name = option.name.clone();
+            let places: Vec<(Range<usize>, String)> = with_texts
+                .iter()
+                .filter(|p| p.field == option.name)
+                .map(|p| {
+                    let texts = unpacked(p.texts.clone());
+                    (p.range.clone(), chips::describe_texts(&texts, &fields))
+                })
+                .collect();
             let used = self.option_used(&option.name, cx);
             let hover = SharedString::from(format!("option-{i}"));
             let arrow = |id: &'static str, icon: IconName, up: bool, enabled: bool| {
@@ -947,6 +1479,11 @@ impl Library {
                         this.move_option(i, up, cx)
                     }))
             };
+            // With one place, the row is that place.
+            let single = match places.as_slice() {
+                [place] => Some(place.clone()),
+                _ => None,
+            };
             rows.push(
                 list_row(
                     ("option", i),
@@ -955,15 +1492,12 @@ impl Library {
                     &theme,
                 )
                 .group(hover.clone())
+                .when_some(single.clone(), |d, (_, about)| {
+                    d.child(row_detail(about, theme.muted_foreground))
+                })
                 // It isn't asked until something depends on it.
                 .when(!used, |d| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(theme.warning)
-                            .child("Not used yet"),
-                    )
+                    d.child(row_detail("Not used".to_owned(), theme.warning))
                 })
                 .when(count > 1, |d| {
                     d.child(
@@ -980,89 +1514,71 @@ impl Library {
                             )),
                     )
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.edit_option(name.clone(), window, cx)
+                .on_click(cx.listener(move |this, _, window, cx| match &single {
+                    Some((range, _)) => {
+                        let body = this.body.clone();
+                        this.edit_tag(&body, range.clone(), window, cx)
+                    }
+                    None => {
+                        let target = Target::Option(name.clone());
+                        this.edit_option(name.clone(), target, window, cx)
+                    }
                 }))
                 .into_any_element(),
             );
+            if places.len() > 1 {
+                for (range, about) in places {
+                    rows.push(
+                        h_flex()
+                            .id(("place", range.start))
+                            .min_h(px(26.))
+                            .ml(px(24.))
+                            .px_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(theme.accent))
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(div().flex_1().min_w_0().truncate().child(about))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let body = this.body.clone();
+                                this.edit_tag(&body, range.clone(), window, cx)
+                            }))
+                            .into_any_element(),
+                    );
+                }
+            }
         }
         for (i, tag) in all.iter().enumerate() {
-            if let TagKind::Field {
-                field,
-                first_use: true,
-                ..
-            } = &tag.kind
-            {
-                let icon = ChipKind::of_field(&field.kind).icon();
-                rows.push(self.tag_row(i, icon, field.label().to_owned(), tag, cx));
+            let shown = match &tag.kind {
+                TagKind::Field { first_use, .. } => *first_use,
+                TagKind::If(_) => {
+                    // A field with its texts, whose field isn't an option.
+                    match with_texts.iter().find(|p| p.range.start == tag.range.start) {
+                        Some(p) if self.options.iter().any(|o| o.name == p.field) => false,
+                        Some(p) => {
+                            let kind = match p.texts {
+                                Texts::Checkbox { .. } => ChipKind::Toggle,
+                                Texts::Dropdown { .. } => ChipKind::Select,
+                            };
+                            let texts = unpacked(p.texts.clone());
+                            let label = chips::texts_label(&p.field, &texts, &fields);
+                            rows.push(self.tag_row(i, kind.icon(), label, p.range.clone(), cx));
+                            false
+                        }
+                        None => true,
+                    }
+                }
+                TagKind::ElseIf(_) | TagKind::Else | TagKind::EndIf => false,
+                _ => true,
+            };
+            if shown {
+                let icon = ChipKind::of(&tag.kind).icon();
+                let label = chips::label(&tag.kind, &fields);
+                rows.push(self.tag_row(i, icon, label, tag.range.clone(), cx));
             }
         }
         rows
-    }
-
-    /// Every condition, with the text it's about. One inside another is indented.
-    fn condition_rows(&self, body: &str, all: &[Tag], cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = cx.theme().clone();
-        let fields = chips::fields(&self.options, all);
-        let depths = body_edit::depths(all);
-        body_edit::blocks(all)
-            .into_iter()
-            .filter_map(|block| {
-                let tag = all.get(block.open)?;
-                let end = block
-                    .branches
-                    .first()
-                    .copied()
-                    .or(block.end)
-                    .and_then(|i| all.get(i))
-                    .map_or(tag.range.end, |t| t.range.start);
-                let text = body_edit::excerpt(body, all, &fields, tag.range.end..end);
-                let depth = depths.get(block.open).copied().unwrap_or(0);
-                let range = tag.range.clone();
-                Some(
-                    v_flex()
-                        .id(("condition", block.open))
-                        .ml(px(14. * depth as f32))
-                        .px_2()
-                        .py_1p5()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|d| d.bg(theme.accent))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_sm()
-                                .child(chips::label(&tag.kind, &fields)),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(if text.is_empty() {
-                                    "No text yet".to_owned()
-                                } else {
-                                    text
-                                }),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.edit_tag(range.clone(), window, cx)
-                        }))
-                        .into_any_element(),
-                )
-            })
-            .collect()
-    }
-
-    fn value_rows(&self, all: &[Tag], cx: &mut Context<Self>) -> Vec<AnyElement> {
-        all.iter()
-            .enumerate()
-            .filter(|(_, t)| ChipKind::VALUES.contains(&ChipKind::of(&t.kind)))
-            .map(|(i, tag)| {
-                let icon = ChipKind::of(&tag.kind).icon();
-                self.tag_row(i, icon, chips::label(&tag.kind, &[]), tag, cx)
-            })
-            .collect()
     }
 
     /// A row for a tag in the text.
@@ -1071,14 +1587,14 @@ impl Library {
         index: usize,
         icon: AppIcon,
         label: String,
-        tag: &Tag,
+        range: Range<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let range = tag.range.clone();
         list_row(("tag", index), icon, label, cx.theme())
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.edit_tag(range.clone(), window, cx)),
-            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let body = this.body.clone();
+                this.edit_tag(&body, range.clone(), window, cx)
+            }))
             .into_any_element()
     }
 
@@ -1086,7 +1602,7 @@ impl Library {
     fn draft_versions(&self, cx: &App) -> Vec<Version> {
         let mut versions = self.versions.clone();
         if let Some(v) = versions.get_mut(self.active) {
-            v.body = self.body.read(cx).value().to_string();
+            v.body = body_edit::unpack(&self.body.read(cx).value());
         }
         versions
     }
@@ -1099,9 +1615,8 @@ impl Library {
         self.versions = self.draft_versions(cx);
         self.active = index;
         let body = self.versions[index].body.clone();
-        self.body.update(cx, |s, cx| s.set_value(body, window, cx));
-        self.panel = None;
-        self.refresh_chips(cx);
+        self.panels.clear();
+        self.show_body(&body, window, cx);
         cx.notify();
     }
 
@@ -1140,7 +1655,7 @@ impl Library {
         if versions.iter().any(|v| v.is_in(&language)) {
             return Err(format!("There's already a {language} text."));
         }
-        let body = self.body.read(cx).value().to_string();
+        let body = body_edit::unpack(&self.body.read(cx).value());
         versions.push(Version {
             language: Some(language),
             body,
@@ -1415,7 +1930,7 @@ impl Library {
 
     /// Back to the empty state: no snippet open.
     fn close_snippet(&mut self, _: &CloseSnippet, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel.is_some() {
+        if !self.panels.is_empty() {
             self.close_panel(cx);
             return;
         }
@@ -2166,7 +2681,7 @@ impl Library {
     /// Parse status, a preview with default values (no form yet, no clipboard), and the
     /// first formula problem in it.
     fn preview(&self, cx: &mut Context<Self>) -> (String, bool, Option<(String, Option<String>)>) {
-        let body = self.body.read(cx).value().to_string();
+        let body = body_edit::unpack(&self.body.read(cx).value());
         match parse_with(&self.options, &body) {
             Ok(template) => {
                 let summary = match template.fields().len() {
@@ -2350,21 +2865,13 @@ impl Library {
                     Textarea::new(&self.body)
                         .appearance(false)
                         .h_full()
-                        .token(|token, _, cx| {
-                            let (kind, hidden) = chips::kind_of_token(token.token().id())
-                                .unwrap_or((ChipKind::Text, false));
-                            chips::chip(
-                                kind,
-                                token.token().label().clone(),
-                                token.is_selected(),
-                                hidden,
-                                token.line_height(),
-                                cx,
-                            )
-                        })
+                        .token(chips::render_token)
                         .on_token_click(move |event, window, cx| {
                             let range = event.range();
-                            let _ = library.update(cx, |lib, cx| lib.edit_tag(range, window, cx));
+                            let _ = library.update(cx, |lib, cx| {
+                                let body = lib.body.clone();
+                                lib.edit_tag(&body, range, window, cx)
+                            });
                         }),
                 ),
             )
@@ -2414,7 +2921,7 @@ impl Library {
     }
 }
 
-/// One of the side panel's lists: a title with its Add button, then the rows or, without
+/// The side panel's list: a title with its Add button, then the rows or, without
 /// any, a line on what belongs there.
 fn group(
     title: &'static str,
@@ -2447,39 +2954,18 @@ fn group(
         .into_any_element()
 }
 
-fn add_button(id: &'static str) -> Button {
-    Button::new(id)
-        .ghost()
-        .xsmall()
-        .icon(AppIcon::Plus)
-        .label("Add")
+/// A short note at the end of a row.
+fn row_detail(text: String, color: gpui::Hsla) -> gpui::Div {
+    div()
+        .max_w(px(130.))
+        .flex_none()
+        .truncate()
+        .text_xs()
+        .text_color(color)
+        .child(text)
 }
 
-/// An Add button with a menu of `kinds`. `taken` is one the snippet can't have again.
-fn add_menu(
-    id: &'static str,
-    kinds: &'static [ChipKind],
-    taken: Option<ChipKind>,
-    cx: &mut Context<Library>,
-) -> impl IntoElement + use<> {
-    let library = cx.entity().downgrade();
-    add_button(id).dropdown_menu(move |mut menu, _, _| {
-        for &kind in kinds {
-            let library = library.clone();
-            menu = menu.item(
-                PopupMenuItem::new(kind.name())
-                    .icon(kind.icon())
-                    .disabled(taken == Some(kind))
-                    .on_click(move |_, window, cx| {
-                        let _ = library.update(cx, |lib, cx| lib.add_tag(kind, window, cx));
-                    }),
-            );
-        }
-        menu
-    })
-}
-
-/// A row in one of the side panel's lists.
+/// A row in the side panel's list.
 fn list_row(
     id: impl Into<ElementId>,
     icon: AppIcon,
@@ -2536,6 +3022,7 @@ fn panel_header(
 /// The side panel's buttons: Remove (if there's something to remove), Cancel and `apply`.
 fn panel_footer(
     remove: Option<&'static str>,
+    keep_text: bool,
     apply: &'static str,
     cx: &mut Context<Library>,
 ) -> impl IntoElement + use<> {
@@ -2554,7 +3041,21 @@ fn panel_footer(
                     .small()
                     .icon(AppIcon::Trash)
                     .label(label)
-                    .on_click(cx.listener(|this, _, window, cx| this.remove_panel_tag(window, cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.remove_panel_tag(false, window, cx)),
+                    ),
+            )
+        })
+        .when(keep_text, |d| {
+            d.child(
+                Button::new("panel-keep")
+                    .ghost()
+                    .small()
+                    .label("Keep text")
+                    .tooltip("Remove the checkbox, but keep its text in the snippet")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.remove_panel_tag(true, window, cx)),
+                    ),
             )
         })
         .child(div().flex_1())
