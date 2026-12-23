@@ -1,6 +1,7 @@
 //! The library: an overview of the snippets, and the builder that one opens in.
 
 mod overview;
+mod paper;
 
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, FocusHandle, FontWeight, HighlightStyle,

@@ -2,16 +2,16 @@
 
 use gpui::{
     AnyElement, App, Context, ElementId, FontWeight, HighlightStyle, MouseButton, SharedString,
-    StyledText, WeakEntity, Window, div, point, prelude::*, px,
+    StyledText, WeakEntity, Window, canvas, div, point, prelude::*, px,
 };
 use std::ops::Range;
-use std::time::{Duration, Instant};
 
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::Input;
 use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex};
 
+use super::paper::{self, Tones};
 use super::{Library, Page, chips};
 use crate::store::{FolderRecord, SnippetRecord};
 use crate::ui::icons::AppIcon;
@@ -19,13 +19,11 @@ use crate::ui::icons::AppIcon;
 /// The list stays readable on a wide window.
 const MAX_W: f32 = 960.;
 const COLUMNS: u16 = 3;
-const FOLDER_H: f32 = 200.;
-/// The strip with a folder's name, in front of its slips.
+const FOLDER_H: f32 = 204.;
+/// The part of a folder's pocket that holds its name.
 const LABEL_H: f32 = 56.;
 /// How many of its snippets a folder shows.
 const SLIPS: usize = 3;
-/// How long a folder's slips take to spread out or close up.
-const FAN_TIME: Duration = Duration::from_millis(220);
 const CARD_H: f32 = 128.;
 /// How much of a snippet's text its card starts with; what doesn't fit is cut off.
 const EXCERPT_LINES: usize = 8;
@@ -103,8 +101,10 @@ impl Library {
             let rows = snippets.into_iter().map(|s| self.result_row(s, &theme, cx));
             v_flex().mx(px(-12.)).children(rows).into_any_element()
         } else {
-            let cards = snippets.into_iter().map(|s| snippet_card(s, &theme, cx));
-            grid().gap_4().children(cards).into_any_element()
+            let cards = snippets
+                .into_iter()
+                .map(|s| snippet_card(s, &theme, window, cx));
+            grid().gap_5().children(cards).into_any_element()
         };
 
         v_flex()
@@ -256,8 +256,8 @@ impl Library {
             )
     }
 
-    /// A folder as a tray of slips, one per snippet. They're stacked until the mouse is over
-    /// it; then they spread out, so the names can be read.
+    /// A folder with its first snippets in it. They're stacked until the mouse is over it;
+    /// then they slide up and fan out, so the names can be read.
     fn folder_tile(
         &self,
         folder: FolderRecord,
@@ -266,16 +266,8 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = folder.id;
-        let fan = window.use_keyed_state(("folder-fan", id), cx, |_, _| Fan::default());
-        let now = Instant::now();
-        let spread = if cx.reduce_motion() {
-            fan.read(cx).target()
-        } else {
-            if fan.read(cx).is_moving(now) {
-                window.request_animation_frame();
-            }
-            fan.read(cx).position(now)
-        };
+        let (open, on_hover) = paper::hover(("folder-hover", id).into(), window, cx);
+        let tones = Tones::new(theme);
         let library = cx.entity().downgrade();
         let inside: Vec<&SnippetRecord> = self
             .store
@@ -287,25 +279,39 @@ impl Library {
         let count = inside.len();
         let shown = count.min(SLIPS);
         // From the back to the front one, which is the first snippet.
-        let slips = (0..shown).rev().map(|i| {
-            let inset = px(14. + 8. * i as f32);
-            div()
-                .absolute()
-                .top(px(slip_top(shown - 1 - i, spread)))
-                .bottom(px(LABEL_H - 12.))
-                .left(inset)
-                .right(inset)
-                .px_3()
-                .pt_1p5()
-                .overflow_hidden()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .child(name_line(&inside[i].name))
-                .when(i == 0, |d| d.child(excerpt_text(inside[i], theme)))
-        });
-        let slips: Vec<_> = slips.collect();
+        let slips: Vec<_> = (0..shown)
+            .rev()
+            .map(|i| {
+                let slip = Slip::new(i, shown - 1 - i, open);
+                div()
+                    .absolute()
+                    .top(px(slip.top))
+                    .bottom(px(LABEL_H - 24.))
+                    .left(px(slip.inset + slip.shift))
+                    .right(px(slip.inset - slip.shift))
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _| {
+                                paper::paint_slip(bounds, slip.degrees, &tones, window)
+                            },
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
+                    .child(
+                        div()
+                            .size_full()
+                            .px_3()
+                            .pt_1p5()
+                            .overflow_hidden()
+                            .child(name_line(&inside[i].name))
+                            .when(i == 0, |d| d.child(excerpt_text(inside[i], theme))),
+                    )
+            })
+            .collect();
         let label = h_flex()
             .absolute()
             .bottom_0()
@@ -314,16 +320,7 @@ impl Library {
             .h(px(LABEL_H))
             .pl_4()
             .pr_2()
-            .gap_2p5()
-            .rounded_b(px(11.))
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .child(
-                Icon::new(AppIcon::Folder)
-                    .small()
-                    .text_color(theme.muted_foreground),
-            )
+            .gap_2()
             .child(
                 v_flex()
                     .flex_1()
@@ -351,26 +348,35 @@ impl Library {
                             .dropdown_menu(move |menu, _, _| folder_menu(menu, id, &library))
                     }),
             );
-        let hover = theme.muted_foreground.opacity(0.5);
         div()
             .id(ElementId::NamedInteger("folder".into(), id))
             .relative()
             .min_w_0()
             .h(px(FOLDER_H))
-            .rounded_xl()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
             .cursor_pointer()
-            .hover(move |d| d.border_color(hover))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| paper::paint_folder_back(bounds, &tones, window),
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
             .children(slips)
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| paper::paint_pocket(bounds, open, &tones, window),
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
             .child(label)
-            .on_hover(move |&hovered, _, cx| {
-                fan.update(cx, |fan, cx| {
-                    fan.set_open(hovered, Instant::now());
-                    cx.notify();
-                })
-            })
+            .on_hover(on_hover)
             .on_click(cx.listener(move |this, _, _, cx| this.browse(Some(id), cx)))
             .context_menu(move |menu, _, _| folder_menu(menu, id, &library))
             .into_any_element()
@@ -424,75 +430,66 @@ impl Library {
     }
 }
 
-/// How far a folder's slips are spread: 0 stacked, 1 fully. Turning around halfway
-/// continues from where they are.
-struct Fan {
-    open: bool,
-    /// Where the slips were when `open` last changed.
-    from: f32,
-    since: Instant,
+/// Where a snippet's slip is in its folder.
+#[derive(Clone, Copy)]
+struct Slip {
+    top: f32,
+    /// From the folder's sides.
+    inset: f32,
+    /// To the right.
+    shift: f32,
+    degrees: f32,
 }
 
-impl Default for Fan {
-    fn default() -> Self {
+impl Slip {
+    /// The slip `i` from the front with `behind` slips behind it, in a folder that's `open`
+    /// (0 to 1). In a closed one only the edges of the back slips show; in an open one, their
+    /// names do, and the last one sticks out.
+    fn new(i: usize, behind: usize, open: f32) -> Self {
+        // (shift, degrees when closed, degrees when open): each lies its own way.
+        let (shift, closed, opened) = match i {
+            0 => (0., 0., -0.6),
+            1 => (5., 0.8, 2.),
+            _ => (-4., -0.9, -2.4),
+        };
+        let behind = behind as f32;
         Self {
-            open: false,
-            from: 0.,
-            since: Instant::now(),
+            top: paper::mix(24. + 9. * behind, 4. + 27. * behind, open),
+            inset: 14. + 7. * i as f32,
+            shift: shift * open,
+            degrees: paper::mix(closed, opened, open),
         }
     }
 }
 
-impl Fan {
-    fn target(&self) -> f32 {
-        if self.open { 1. } else { 0. }
-    }
-
-    fn set_open(&mut self, open: bool, now: Instant) {
-        if self.open != open {
-            self.from = self.position(now);
-            self.since = now;
-            self.open = open;
-        }
-    }
-
-    fn is_moving(&self, now: Instant) -> bool {
-        self.from != self.target() && now.duration_since(self.since) < FAN_TIME
-    }
-
-    fn position(&self, now: Instant) -> f32 {
-        let elapsed = now.duration_since(self.since).as_secs_f32() / FAN_TIME.as_secs_f32();
-        // Fast at first, then slowing down.
-        let eased = 1. - (1. - elapsed.min(1.)).powi(3);
-        self.from + (self.target() - self.from) * eased
-    }
-}
-
-/// The top of the slip with `behind` slips behind it. Stacked, only their edges show; spread
-/// out, their names do.
-fn slip_top(behind: usize, spread: f32) -> f32 {
-    let behind = behind as f32;
-    let (stacked, open) = (20. + 10. * behind, 14. + 29. * behind);
-    stacked + (open - stacked) * spread
-}
-
-/// A snippet as a card: its name and the start of its text.
-fn snippet_card(record: SnippetRecord, theme: &Theme, cx: &mut Context<Library>) -> AnyElement {
+/// A snippet as a loose sheet: its name and the start of its text. It lifts a little, and
+/// its corner curls, when the mouse is over it.
+fn snippet_card(
+    record: SnippetRecord,
+    theme: &Theme,
+    window: &mut Window,
+    cx: &mut Context<Library>,
+) -> AnyElement {
     let id = record.id;
-    let hover = theme.muted_foreground.opacity(0.5);
-    v_flex()
-        .id(ElementId::NamedInteger("snippet".into(), id))
-        .min_w_0()
-        .h(px(CARD_H))
+    let (lift, on_hover) = paper::hover(("snippet-hover", id).into(), window, cx);
+    let tones = Tones::new(theme);
+    let sheet = v_flex()
+        .relative()
+        .top(px(-2. * lift))
+        .size_full()
         .px_4()
         .py_3p5()
         .gap_1()
-        .rounded_xl()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .cursor_pointer()
-        .hover(move |d| d.border_color(hover))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| paper::paint_sheet(bounds, lift, &tones, window),
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
         .child(
             h_flex()
                 .flex_none()
@@ -504,9 +501,19 @@ fn snippet_card(record: SnippetRecord, theme: &Theme, cx: &mut Context<Library>)
             div()
                 .flex_1()
                 .min_h_0()
+                // Clear of the folded corner.
+                .pr_3()
                 .overflow_hidden()
                 .child(excerpt_text(&record, theme)),
-        )
+        );
+    // Stays put, so the sheet doesn't move away from under the mouse.
+    div()
+        .id(ElementId::NamedInteger("snippet".into(), id))
+        .min_w_0()
+        .h(px(CARD_H))
+        .cursor_pointer()
+        .child(sheet)
+        .on_hover(on_hover)
         .on_click(cx.listener(move |this, _, window, cx| this.select(Some(id), window, cx)))
         .into_any_element()
 }
@@ -532,7 +539,7 @@ fn excerpt_text(record: &SnippetRecord, theme: &Theme) -> impl IntoElement + use
     div()
         .text_xs()
         .line_height(px(18.))
-        .text_color(theme.muted_foreground)
+        .text_color(theme.foreground.opacity(0.7))
         .child(with_labels(text, labels))
 }
 
@@ -623,24 +630,4 @@ fn folder_menu(menu: PopupMenu, id: u64, library: &WeakEntity<Library>) -> Popup
                 lib.delete_folder(id, true, window, cx)
             })),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fan_turns_around_where_it_is() {
-        let start = Instant::now();
-        let mut fan = Fan::default();
-        assert!(!fan.is_moving(start));
-        fan.set_open(true, start);
-        let half = start + FAN_TIME / 2;
-        let reached = fan.position(half);
-        assert!(reached > 0. && reached < 1.);
-        fan.set_open(false, half);
-        assert!((fan.position(half) - reached).abs() < 1e-6);
-        assert_eq!(fan.position(half + FAN_TIME), 0.);
-        assert!(!fan.is_moving(half + FAN_TIME));
-    }
 }

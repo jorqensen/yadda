@@ -1,0 +1,283 @@
+//! The overview's folders and sheets of paper, drawn as shapes, and how they move when the
+//! mouse is over them.
+
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, Bounds, ElementId, Entity, Hsla, Path, PathBuilder, Pixels, Point, Window, black, point,
+    px,
+};
+use gpui_component::Theme;
+
+/// How long it takes to react to the mouse.
+const REACT_TIME: Duration = Duration::from_millis(260);
+/// The top of a folder's pocket, from the bottom of the folder.
+const POCKET_H: f32 = 78.;
+
+/// How far something has reacted to the mouse: 0 at rest, 1 fully. Turning around halfway
+/// continues from where it is.
+pub struct Hover {
+    over: bool,
+    /// How far it was when `over` last changed.
+    from: f32,
+    since: Instant,
+}
+
+impl Default for Hover {
+    fn default() -> Self {
+        Self {
+            over: false,
+            from: 0.,
+            since: Instant::now(),
+        }
+    }
+}
+
+impl Hover {
+    fn target(&self) -> f32 {
+        if self.over { 1. } else { 0. }
+    }
+
+    fn set(&mut self, over: bool, now: Instant) {
+        if self.over != over {
+            self.from = self.position(now);
+            self.since = now;
+            self.over = over;
+        }
+    }
+
+    fn is_moving(&self, now: Instant) -> bool {
+        self.from != self.target() && now.duration_since(self.since) < REACT_TIME
+    }
+
+    fn position(&self, now: Instant) -> f32 {
+        let elapsed = now.duration_since(self.since).as_secs_f32() / REACT_TIME.as_secs_f32();
+        // Fast at first, then slowing down.
+        let eased = 1. - (1. - elapsed.min(1.)).powi(3);
+        self.from + (self.target() - self.from) * eased
+    }
+}
+
+/// How far the element `id` has reacted by now, and what to pass its hover changes to.
+/// Draws the next frame while it's moving. Without animations (a Windows setting) it's
+/// either 0 or 1.
+pub fn hover(
+    id: ElementId,
+    window: &mut Window,
+    cx: &mut App,
+) -> (f32, impl Fn(&bool, &mut Window, &mut App) + 'static + use<>) {
+    let state: Entity<Hover> = window.use_keyed_state(id, cx, |_, _| Hover::default());
+    let now = Instant::now();
+    let position = if cx.reduce_motion() {
+        state.read(cx).target()
+    } else {
+        if state.read(cx).is_moving(now) {
+            window.request_animation_frame();
+        }
+        state.read(cx).position(now)
+    };
+    let on_hover = move |over: &bool, _: &mut Window, cx: &mut App| {
+        state.update(cx, |state, cx| {
+            state.set(*over, Instant::now());
+            cx.notify();
+        })
+    };
+    (position, on_hover)
+}
+
+/// Between `rest` and `reacted`.
+pub fn mix(rest: f32, reacted: f32, position: f32) -> f32 {
+    rest + (reacted - rest) * position
+}
+
+/// The tones of folders and paper, mixed from the theme. Told apart by tone, not outlines.
+#[derive(Clone, Copy)]
+pub struct Tones {
+    /// Inside of a folder.
+    back: Hsla,
+    pocket: Hsla,
+    pocket_edge: Hsla,
+    /// A sheet in a folder.
+    slip: Hsla,
+    slip_edge: Hsla,
+    /// A sheet on its own.
+    sheet: Hsla,
+    /// The underside of its folded corner.
+    fold: Hsla,
+}
+
+impl Tones {
+    pub fn new(theme: &Theme) -> Self {
+        let tone = |light, dark| {
+            let amount = if theme.mode.is_dark() { dark } else { light };
+            theme.background.blend(theme.foreground.opacity(amount))
+        };
+        Self {
+            back: tone(0.15, 0.07),
+            pocket: tone(0.08, 0.11),
+            pocket_edge: tone(0.02, 0.19),
+            slip: tone(0., 0.16),
+            slip_edge: tone(0.14, 0.08),
+            sheet: tone(0.04, 0.06),
+            fold: tone(0.13, 0.17),
+        }
+    }
+}
+
+/// The back of a folder, with a tab on the right.
+pub fn paint_folder_back(bounds: Bounds<Pixels>, tones: &Tones, window: &mut Window) {
+    let (w, h) = (bounds.size.width, bounds.size.height);
+    let at = |x: Pixels, y: Pixels| bounds.origin + point(x, y);
+    let (r, tab) = (px(10.), px(14.));
+    let tab_start = w * 0.62;
+    let mut path = PathBuilder::fill();
+    path.move_to(at(px(0.), tab + r));
+    round_to(&mut path, r, at(r, tab));
+    path.line_to(at(tab_start, tab));
+    // Up to the tab in an S.
+    path.cubic_bezier_to(
+        at(tab_start + px(26.), px(0.)),
+        at(tab_start + px(13.), tab),
+        at(tab_start + px(13.), px(0.)),
+    );
+    path.line_to(at(w - r, px(0.)));
+    round_to(&mut path, r, at(w, r));
+    path.line_to(at(w, h - r));
+    round_to(&mut path, r, at(w - r, h));
+    path.line_to(at(r, h));
+    round_to(&mut path, r, at(px(0.), h - r));
+    path.close();
+    fill(path, tones.back, window);
+}
+
+/// The front of a folder: a pocket with a dip in its edge. It leans open with `position`.
+pub fn paint_pocket(bounds: Bounds<Pixels>, position: f32, tones: &Tones, window: &mut Window) {
+    let (w, h) = (bounds.size.width, bounds.size.height);
+    let r = px(10.);
+    let top = h - px(POCKET_H);
+    let (left, right) = (top + px(2.) * position, top + px(9.) * position);
+    let pocket = |raise: Pixels| {
+        let at = |x: Pixels, y: Pixels| bounds.origin + point(x, y);
+        let (left, right) = (left - raise, right - raise);
+        // Along the leaning edge.
+        let edge = |part: f32| left + (right - left) * part;
+        let dip = px(11.);
+        let mut path = PathBuilder::fill();
+        path.move_to(at(px(0.), left + r));
+        round_to(&mut path, r, at(r, left));
+        path.line_to(at(w * 0.28, edge(0.28)));
+        path.cubic_bezier_to(
+            at(w * 0.5, edge(0.5) + dip),
+            at(w * 0.37, edge(0.37)),
+            at(w * 0.4, edge(0.4) + dip),
+        );
+        path.cubic_bezier_to(
+            at(w * 0.72, edge(0.72)),
+            at(w * 0.6, edge(0.6) + dip),
+            at(w * 0.63, edge(0.63)),
+        );
+        path.line_to(at(w - r, right));
+        round_to(&mut path, r, at(w, right + r));
+        path.line_to(at(w, h - r));
+        round_to(&mut path, r, at(w - r, h));
+        path.line_to(at(r, h));
+        round_to(&mut path, r, at(px(0.), h - r));
+        path.close();
+        path
+    };
+    // Its shadow on the sheets, then a thin lit edge.
+    fill(pocket(px(3.)), black().opacity(0.10), window);
+    fill(pocket(px(1.)), tones.pocket_edge, window);
+    fill(pocket(px(0.)), tones.pocket, window);
+}
+
+/// A sheet in a folder, turned by `degrees` around the start of its name, so that the name,
+/// which can't be turned, stays on it.
+pub fn paint_slip(bounds: Bounds<Pixels>, degrees: f32, tones: &Tones, window: &mut Window) {
+    let (w, h, r) = (bounds.size.width, bounds.size.height, px(6.));
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let pivot = point(px(50.), px(16.));
+    let at = |x: Pixels, y: Pixels| {
+        let (x, y) = (x - pivot.x, y - pivot.y);
+        bounds.origin + pivot + point(x * cos - y * sin, x * sin + y * cos)
+    };
+    let slip = |mut path: PathBuilder| {
+        path.move_to(at(px(0.), r));
+        round_to(&mut path, r, at(r, px(0.)));
+        path.line_to(at(w - r, px(0.)));
+        round_to(&mut path, r, at(w, r));
+        path.line_to(at(w, h));
+        path.line_to(at(px(0.), h));
+        path.close();
+        path
+    };
+    fill(slip(PathBuilder::fill()), tones.slip, window);
+    fill(slip(PathBuilder::stroke(px(1.))), tones.slip_edge, window);
+}
+
+/// A sheet on its own, with a folded corner that curls up with `position`.
+pub fn paint_sheet(bounds: Bounds<Pixels>, position: f32, tones: &Tones, window: &mut Window) {
+    let (w, h, r) = (bounds.size.width, bounds.size.height, px(8.));
+    let fold = px(mix(16., 26., position));
+    let sheet = |down: Pixels| {
+        let at = |x: Pixels, y: Pixels| bounds.origin + point(x, y + down);
+        let mut path = PathBuilder::fill();
+        path.move_to(at(px(0.), r));
+        round_to(&mut path, r, at(r, px(0.)));
+        path.line_to(at(w - r, px(0.)));
+        round_to(&mut path, r, at(w, r));
+        path.line_to(at(w, h - fold));
+        path.line_to(at(w - fold, h));
+        path.line_to(at(r, h));
+        round_to(&mut path, r, at(px(0.), h - r));
+        path.close();
+        path
+    };
+    if position > 0. {
+        fill(sheet(px(4.) * position), black().opacity(0.12), window);
+    }
+    fill(sheet(px(0.)), tones.sheet, window);
+
+    let at = |x: Pixels, y: Pixels| bounds.origin + point(x, y);
+    let r = px(4.);
+    let mut corner = PathBuilder::fill();
+    corner.move_to(at(w, h - fold));
+    corner.line_to(at(w - fold, h));
+    corner.line_to(at(w - fold, h - fold + r));
+    round_to(&mut corner, r, at(w - fold + r, h - fold));
+    corner.close();
+    fill(corner, tones.fold, window);
+}
+
+/// A quarter circle to `to`, clockwise.
+fn round_to(path: &mut PathBuilder, r: Pixels, to: Point<Pixels>) {
+    path.arc_to(point(r, r), px(0.), false, true, to);
+}
+
+fn fill(path: PathBuilder, color: Hsla, window: &mut Window) {
+    let path: Result<Path, _> = path.build();
+    match path {
+        Ok(path) => window.paint_path(path, color),
+        Err(e) => log::warn!("couldn't draw a shape: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hover_turns_around_where_it_is() {
+        let start = Instant::now();
+        let mut hover = Hover::default();
+        assert!(!hover.is_moving(start));
+        hover.set(true, start);
+        let half = start + REACT_TIME / 2;
+        let reached = hover.position(half);
+        assert!(reached > 0. && reached < 1.);
+        hover.set(false, half);
+        assert!((hover.position(half) - reached).abs() < 1e-6);
+        assert_eq!(hover.position(half + REACT_TIME), 0.);
+        assert!(!hover.is_moving(half + REACT_TIME));
+    }
+}
