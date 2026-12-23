@@ -146,9 +146,6 @@ fn languages(snippets: &[SnippetRecord]) -> Vec<String> {
 pub struct FolderRecord {
     pub id: u64,
     pub name: String,
-    /// Collapsed in the sidebar.
-    #[serde(default)]
-    pub collapsed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -345,15 +342,11 @@ impl Store {
         }
     }
 
-    /// Adds an empty folder at the end, expanded, and returns its id.
+    /// Adds an empty folder at the end and returns its id.
     pub fn add_folder(&mut self, name: String, cx: &mut Context<Self>) -> u64 {
         let id = self.next_folder_id;
         self.next_folder_id += 1;
-        self.folders.push(FolderRecord {
-            id,
-            name,
-            collapsed: false,
-        });
+        self.folders.push(FolderRecord { id, name });
         self.library_changed(cx);
         id
     }
@@ -363,15 +356,6 @@ impl Store {
             && f.name != name
         {
             f.name = name;
-            self.library_changed(cx);
-        }
-    }
-
-    pub fn set_collapsed(&mut self, id: u64, collapsed: bool, cx: &mut Context<Self>) {
-        if let Some(f) = self.folders.iter_mut().find(|f| f.id == id)
-            && f.collapsed != collapsed
-        {
-            f.collapsed = collapsed;
             self.library_changed(cx);
         }
     }
@@ -433,12 +417,11 @@ impl Store {
     }
 }
 
-/// The starter snippets, in an Examples folder (closed, so the sidebar starts tidy).
+/// The starter snippets, in an Examples folder.
 fn seed() -> (Vec<SnippetRecord>, FolderRecord) {
     let folder = FolderRecord {
         id: 1,
         name: EXAMPLES_FOLDER.to_owned(),
-        collapsed: true,
     };
     let plain = crate::snippets::STARTER
         .iter()

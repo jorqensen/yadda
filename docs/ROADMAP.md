@@ -120,8 +120,9 @@ One unexplained 49 MB reading on an earlier run; re-measure in M5.
 
 - Uses `gpui-component` (Apache-2.0, built for GPUI 0.3.0) for inputs, a multi-line editor, buttons and
   theming. Run the memory test flow right after adding it; drop it if it costs too much.
-- One normal window, opened from the tray (not pre-created; closing it frees it). Sidebar: Snippets and
-  Settings.
+- One normal window, opened from the tray (not pre-created; closing it frees it). It opens on an
+  overview: a search over all snippets, folders to browse, and the snippets. Opening one shows the builder
+  instead; Back or Esc returns to the same place, Ctrl+F to the search. Settings is in the title bar.
 - Snippets page: searchable list; name and body editing; placeholder errors with line/column; live preview;
   new, duplicate, delete.
 - Light/dark theme following the system, with a manual override. The spotlight uses the same theme.
@@ -174,9 +175,8 @@ The audience isn't technical: nobody should have to type `{{…}}` or know about
   with a default, a date/time format picked by example, how multiple choices are joined. Clicking a chip
   edits it; Remove deletes it (a reused field's definition moves to its next use).
 - Spotlight rows show fields by their label instead of `{{…}}`.
-- Folders (one level): collapsible in the sidebar, with new, rename and delete (keeping or deleting the
-  snippets), and a folder picker under the snippet's name. New snippets start at the top level (or in a
-  folder via its "New snippet here"). The editor opens empty; Close or Esc returns to that state.
+- Folders (one level): browsed in the overview, with new, rename and delete (keeping or deleting the
+  snippets), and a folder picker under the snippet's name. New snippets go in the folder being browsed.
 - Save/Discard: edits are a draft until saved (Ctrl+S), so the spotlight never inserts a half-edited
   snippet. Leaving a snippet, closing the window or quitting with unsaved edits asks Save / Discard /
   Cancel. A body with a broken field saves only after a warning.

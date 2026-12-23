@@ -99,7 +99,7 @@ pub fn open_main_window(page: Page, cx: &mut App) {
         // Fails once the window was closed.
         let shown = handle.update(cx, |root, window, cx| {
             if let Ok(view) = root.view().clone().downcast::<MainWindow>() {
-                view.update(cx, |view, cx| view.set_page(page, cx));
+                view.update(cx, |view, cx| view.set_page(page, window, cx));
             }
             hwnd(window)
         });
