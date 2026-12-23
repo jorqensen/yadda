@@ -62,7 +62,7 @@ pub fn quit(cx: &mut App) {
                 return false;
             }
             if let Some(hwnd) = hwnd(window) {
-                snippets_win::bring_to_front(hwnd);
+                bring_to_front(hwnd, cx);
             }
             library.update(cx, |lib, cx| {
                 lib.confirm_leave(|_, _, cx| finish_quit(cx), window, cx)
@@ -74,6 +74,13 @@ pub fn quit(cx: &mut App) {
         }
     }
     finish_quit(cx);
+}
+
+/// Brings a window to the front once GPUI is done with the current update. Windows sends the
+/// activation to the window during the call, and GPUI drops events that arrive mid-update.
+fn bring_to_front(hwnd: isize, cx: &mut App) {
+    cx.spawn(async move |_| snippets_win::bring_to_front(hwnd))
+        .detach();
 }
 
 /// Saves pending changes, removes the tray icon and ends the message loop.
@@ -97,7 +104,7 @@ pub fn open_main_window(page: Page, cx: &mut App) {
             hwnd(window)
         });
         if let Ok(Some(hwnd)) = shown {
-            snippets_win::bring_to_front(hwnd);
+            bring_to_front(hwnd, cx);
             return;
         }
     }
