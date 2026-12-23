@@ -290,8 +290,7 @@ impl Library {
                     .top(px(slip.top))
                     .bottom(px(LABEL_H - 24.))
                     .left(px(slip.inset + slip.shift))
-                    // Beside the tab, not over it.
-                    .right(px(slip.inset - slip.shift + paper::TAB_W - 12.))
+                    .right(px(slip.inset - slip.shift))
                     .child(
                         canvas(
                             |_, _, _| {},
@@ -307,8 +306,8 @@ impl Library {
                     .child(
                         div()
                             .size_full()
-                            .px_3()
-                            .pt_1p5()
+                            .px_4()
+                            .pt_2p5()
                             .overflow_hidden()
                             .child(name_line(&inside[i].name))
                             .when(i == 0, |d| d.child(excerpt_text(inside[i], theme))),
@@ -465,7 +464,7 @@ impl Slip {
         };
         let behind = behind as f32;
         Self {
-            top: paper::mix(10. + 9. * behind, -4. + 27. * behind, open),
+            top: paper::mix(10. + 9. * behind, -4. + 30. * behind, open),
             inset: 14. + 7. * i as f32,
             shift: shift * open,
             degrees: paper::mix(closed, opened, open),

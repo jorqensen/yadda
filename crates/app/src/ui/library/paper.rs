@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, ElementId, Entity, Hsla, Path, PathBuilder, Pixels, Point, Window, black, point,
-    px,
+    px, size,
 };
 use gpui_component::Theme;
 
@@ -15,12 +15,8 @@ pub const FOLDER_TIME: Duration = Duration::from_millis(260);
 pub const SHEET_TIME: Duration = Duration::from_millis(180);
 /// How far a sheet turns, in degrees.
 const SHEET_TURN: f32 = 0.6;
-/// The top of a folder's back, which its sheets stick out over, and how far the tab goes up
-/// from there.
+/// The top of a folder's back, which its sheets stick out over.
 const BACK_TOP: f32 = 36.;
-const TAB_H: f32 = 14.;
-/// The part of a folder's width that the tab takes, on the right.
-pub const TAB_W: f32 = 62.;
 /// The top of a folder's pocket, from the bottom of the folder.
 const POCKET_H: f32 = 78.;
 
@@ -139,30 +135,14 @@ impl Tones {
     }
 }
 
-/// The back of a folder, with a tab on the right.
+/// The back of a folder, lower than the sheets in it.
 pub fn paint_folder_back(bounds: Bounds<Pixels>, tones: &Tones, window: &mut Window) {
-    let (w, h) = (bounds.size.width, bounds.size.height);
-    let at = |x: Pixels, y: Pixels| bounds.origin + point(x, y);
-    let (r, top, tab_top) = (px(10.), px(BACK_TOP), px(BACK_TOP - TAB_H));
-    let tab_start = w - px(TAB_W);
-    let mut path = PathBuilder::fill();
-    path.move_to(at(px(0.), top + r));
-    round_to(&mut path, r, at(r, top));
-    path.line_to(at(tab_start, top));
-    // Up to the tab in an S.
-    path.cubic_bezier_to(
-        at(tab_start + px(26.), tab_top),
-        at(tab_start + px(13.), top),
-        at(tab_start + px(13.), tab_top),
+    let top = px(BACK_TOP);
+    let back = Bounds::new(
+        bounds.origin + point(px(0.), top),
+        size(bounds.size.width, bounds.size.height - top),
     );
-    path.line_to(at(w - r, tab_top));
-    round_to(&mut path, r, at(w, tab_top + r));
-    path.line_to(at(w, h - r));
-    round_to(&mut path, r, at(w - r, h));
-    path.line_to(at(r, h));
-    round_to(&mut path, r, at(px(0.), h - r));
-    path.close();
-    fill(path, tones.back, window);
+    window.paint_quad(gpui::fill(back, tones.back).corner_radii(px(10.)));
 }
 
 /// The front of a folder: a pocket with a dip in its edge. It leans open with `position`.
@@ -211,7 +191,7 @@ pub fn paint_pocket(bounds: Bounds<Pixels>, position: f32, tones: &Tones, window
 pub fn paint_slip(bounds: Bounds<Pixels>, degrees: f32, tones: &Tones, window: &mut Window) {
     let (w, h, r) = (bounds.size.width, bounds.size.height, px(6.));
     let (sin, cos) = degrees.to_radians().sin_cos();
-    let pivot = point(px(50.), px(16.));
+    let pivot = point(px(50.), px(20.));
     let at = |x: Pixels, y: Pixels| {
         let (x, y) = (x - pivot.x, y - pivot.y);
         bounds.origin + pivot + point(x * cos - y * sin, x * sin + y * cos)
