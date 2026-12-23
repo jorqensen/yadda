@@ -25,7 +25,7 @@ const LABEL_H: f32 = 56.;
 /// How many of its snippets a folder shows.
 const SLIPS: usize = 3;
 /// Low, since there can be hundreds: laid out like the part of a folder with its name.
-const CARD_H: f32 = 60.;
+const TILE_H: f32 = 60.;
 /// How much of its text a folder's first slip starts with; what doesn't fit is cut off.
 const EXCERPT_LINES: usize = 8;
 
@@ -97,16 +97,13 @@ impl Library {
                     "No snippets yet"
                 })
         });
-        // Cards to browse, a list to scan for results.
-        let list = if searching {
-            let rows = snippets.into_iter().map(|s| self.result_row(s, &theme, cx));
-            v_flex().mx(px(-12.)).children(rows).into_any_element()
-        } else {
-            let cards = snippets
-                .into_iter()
-                .map(|s| snippet_card(s, &theme, window, cx));
-            grid().gap_3().children(cards).into_any_element()
-        };
+        let tiles: Vec<_> = snippets
+            .into_iter()
+            .map(|s| self.snippet_tile(s, searching, &theme, window, cx))
+            .collect();
+        // A list is quicker to scan for results.
+        let list = if searching { v_flex() } else { grid() };
+        let list = list.gap_3().children(tiles);
 
         v_flex()
             .size_full()
@@ -295,7 +292,7 @@ impl Library {
                         canvas(
                             |_, _, _| {},
                             move |bounds, _, window, _| {
-                                paper::paint_slip(bounds, slip.degrees, &tones, window)
+                                paper::paint_slip(bounds, slip.degrees, open, &tones, window)
                             },
                         )
                         .absolute()
@@ -389,51 +386,66 @@ impl Library {
             .into_any_element()
     }
 
-    /// A match: its name over the start of its text, and the folder it's in.
-    fn result_row(
+    /// A snippet: a small page beside its name and a line of its text. The page moves a little
+    /// when the mouse is over it. With `show_folder` it says which folder it's in.
+    fn snippet_tile(
         &self,
         record: SnippetRecord,
+        show_folder: bool,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = record.id;
-        let muted = theme.muted_foreground;
+        let (position, on_hover) =
+            paper::hover(("snippet-hover", id).into(), paper::PAGE_TIME, window, cx);
+        let tones = Tones::new(theme);
+        let library = cx.entity().downgrade();
         let (line, labels) = chips::summary_line(&record.option_fields(), &record.body);
-        let preview = with_labels(line, labels);
-        // Snippets with fields get a different icon, so they're easy to spot.
-        let icon = if record.body.contains("{{") {
-            AppIcon::Braces
-        } else {
-            AppIcon::FileText
-        };
+        let has_fields = record.body.contains("{{");
         let folder = record
             .folder
+            .filter(|_| show_folder)
             .and_then(|f| self.store.read(cx).folder(f))
             .map(|f| SharedString::from(f.name.clone()));
-        let languages = languages_note(&record, theme);
-        let library = cx.entity().downgrade();
-        let hover = theme.accent.opacity(0.5);
         h_flex()
             .id(ElementId::NamedInteger("snippet".into(), id))
-            .w_full()
-            .h(px(54.))
+            .min_w_0()
+            .h(px(TILE_H))
             .flex_none()
             .px_3()
             .gap_3()
-            .rounded_lg()
+            .rounded(px(10.))
+            .bg(tones.tile(position))
             .cursor_pointer()
-            .hover(move |d| d.bg(hover))
-            .child(Icon::new(icon).small().text_color(muted))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        paper::paint_page(bounds, position, has_fields, &tones, window)
+                    },
+                )
+                .flex_none()
+                .w(px(paper::PAGE_W))
+                .h(px(paper::PAGE_H)),
+            )
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .child(name_line(&record.name))
-                    .child(div().truncate().text_xs().text_color(muted).child(preview)),
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(with_labels(line, labels)),
+                    ),
             )
             .children(folder.map(|f| note(AppIcon::Folder, f, theme)))
-            .children(languages)
+            .children(languages_note(&record, theme))
             .child(snippet_options(id, &library, cx))
+            .on_hover(on_hover)
             .on_click(cx.listener(move |this, _, window, cx| this.select(Some(id), window, cx)))
             .context_menu(move |menu, window, cx| snippet_menu(menu, id, &library, window, cx))
             .into_any_element()
@@ -470,65 +482,6 @@ impl Slip {
             degrees: paper::mix(closed, opened, open),
         }
     }
-}
-
-/// A snippet as a loose sheet: its name over a line of its text. It turns a
-/// little, and its corner curls, when the mouse is over it.
-fn snippet_card(
-    record: SnippetRecord,
-    theme: &Theme,
-    window: &mut Window,
-    cx: &mut Context<Library>,
-) -> AnyElement {
-    let id = record.id;
-    let (position, on_hover) =
-        paper::hover(("snippet-hover", id).into(), paper::SHEET_TIME, window, cx);
-    let tones = Tones::new(theme);
-    let library = cx.entity().downgrade();
-    let (line, labels) = chips::summary_line(&record.option_fields(), &record.body);
-    let sheet = h_flex()
-        .relative()
-        .size_full()
-        .pl_4()
-        .pr_3()
-        .gap_2()
-        .child(
-            canvas(
-                |_, _, _| {},
-                move |bounds, _, window, _| {
-                    paper::paint_sheet(bounds, position, id.is_multiple_of(2), &tones, window)
-                },
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(name_line(&record.name))
-                .child(
-                    div()
-                        .truncate()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(with_labels(line, labels)),
-                ),
-        )
-        .children(languages_note(&record, theme))
-        .child(snippet_options(id, &library, cx));
-    div()
-        .id(ElementId::NamedInteger("snippet".into(), id))
-        .min_w_0()
-        .h(px(CARD_H))
-        .cursor_pointer()
-        .child(sheet)
-        .on_hover(on_hover)
-        .on_click(cx.listener(move |this, _, window, cx| this.select(Some(id), window, cx)))
-        .context_menu(move |menu, window, cx| snippet_menu(menu, id, &library, window, cx))
-        .into_any_element()
 }
 
 /// The button with snippet `id`'s menu.
@@ -604,7 +557,7 @@ fn move_menu(menu: PopupMenu, id: u64, library: &WeakEntity<Library>, cx: &App) 
     })
 }
 
-/// A round icon button, `size` pixels wide, that stands out on folders and sheets.
+/// A round icon button, `size` pixels wide, that stands out on folders and tiles.
 fn round_button(id: impl Into<ElementId>, icon: impl Into<Icon>, size: f32, cx: &App) -> Button {
     let tone = |amount| cx.theme().foreground.opacity(amount);
     Button::new(id)

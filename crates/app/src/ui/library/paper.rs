@@ -11,10 +11,12 @@ use gpui_component::Theme;
 
 /// How long a folder takes to react to the mouse.
 pub const FOLDER_TIME: Duration = Duration::from_millis(260);
-/// The same for a sheet, which barely moves.
-pub const SHEET_TIME: Duration = Duration::from_millis(180);
-/// How far a sheet turns, in degrees.
-const SHEET_TURN: f32 = 0.6;
+/// The same for the page on a snippet's tile.
+pub const PAGE_TIME: Duration = Duration::from_millis(180);
+/// The size of that page, and how far it turns, in degrees.
+pub const PAGE_W: f32 = 26.;
+pub const PAGE_H: f32 = 34.;
+const PAGE_TURN: f32 = -5.;
 /// The top of a folder's back, which its sheets stick out over.
 const BACK_TOP: f32 = 36.;
 /// The top of a folder's pocket, from the bottom of the folder.
@@ -106,14 +108,15 @@ pub struct Tones {
     back: Hsla,
     pocket: Hsla,
     pocket_edge: Hsla,
-    /// A sheet in a folder.
-    slip: Hsla,
-    slip_edge: Hsla,
-    /// A sheet on its own, at rest and with the mouse over it.
-    sheet: Hsla,
-    sheet_lit: Hsla,
-    /// The underside of its folded corner.
+    /// A sheet of paper, the underside of its folded corner, and the writing on it.
+    paper: Hsla,
+    paper_edge: Hsla,
     fold: Hsla,
+    ink: Hsla,
+    field: Hsla,
+    /// What a snippet's page lies on, at rest and with the mouse over it.
+    tile: Hsla,
+    tile_lit: Hsla,
 }
 
 impl Tones {
@@ -126,12 +129,18 @@ impl Tones {
             back: tone(0.15, 0.07),
             pocket: tone(0.08, 0.11),
             pocket_edge: tone(0.02, 0.19),
-            slip: tone(0., 0.16),
-            slip_edge: tone(0.14, 0.08),
-            sheet: tone(0.04, 0.06),
-            sheet_lit: tone(0.065, 0.095),
-            fold: tone(0.13, 0.17),
+            paper: tone(0., 0.16),
+            paper_edge: tone(0.14, 0.08),
+            fold: tone(0.14, 0.3),
+            ink: tone(0.28, 0.42),
+            field: theme.blue,
+            tile: tone(0.035, 0.045),
+            tile_lit: tone(0.065, 0.075),
         }
+    }
+
+    pub fn tile(&self, position: f32) -> Hsla {
+        self.tile.blend(self.tile_lit.opacity(position))
     }
 }
 
@@ -187,71 +196,119 @@ pub fn paint_pocket(bounds: Bounds<Pixels>, position: f32, tones: &Tones, window
 }
 
 /// A sheet in a folder, turned by `degrees` around the start of its name, so that the name,
-/// which can't be turned, stays on it.
-pub fn paint_slip(bounds: Bounds<Pixels>, degrees: f32, tones: &Tones, window: &mut Window) {
-    let (w, h, r) = (bounds.size.width, bounds.size.height, px(6.));
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    let pivot = point(px(50.), px(20.));
-    let at = |x: Pixels, y: Pixels| {
-        let (x, y) = (x - pivot.x, y - pivot.y);
-        bounds.origin + pivot + point(x * cos - y * sin, x * sin + y * cos)
-    };
-    let slip = |mut path: PathBuilder| {
-        path.move_to(at(px(0.), r));
-        round_to(&mut path, r, at(r, px(0.)));
-        path.line_to(at(w - r, px(0.)));
-        round_to(&mut path, r, at(w, r));
-        path.line_to(at(w, h));
-        path.line_to(at(px(0.), h));
-        path.close();
-        path
-    };
-    fill(slip(PathBuilder::fill()), tones.slip, window);
-    fill(slip(PathBuilder::stroke(px(1.))), tones.slip_edge, window);
-}
-
-/// A sheet on its own, with its top right corner folded, which curls up with `position`.
-/// It also lights up and turns a little around its middle, clockwise or not. What's on it
-/// stays put: text can't be turned, and only moves by whole pixels.
-pub fn paint_sheet(
+/// which can't be turned, stays on it. Its corner curls up as the folder opens.
+pub fn paint_slip(
     bounds: Bounds<Pixels>,
-    position: f32,
-    clockwise: bool,
+    degrees: f32,
+    open: f32,
     tones: &Tones,
     window: &mut Window,
 ) {
-    let (w, h, r) = (bounds.size.width, bounds.size.height, px(8.));
-    let fold = px(mix(11., 16., position));
-    let turn = if clockwise { SHEET_TURN } else { -SHEET_TURN };
-    let (sin, cos) = (turn * position).to_radians().sin_cos();
-    let at = |x: Pixels, y: Pixels| {
-        let (x, y) = (x - w * 0.5, y - h * 0.5);
-        bounds.center() + point(x * cos - y * sin, x * sin + y * cos)
-    };
-    let sheet = {
-        let mut path = PathBuilder::fill();
-        path.move_to(at(px(0.), r));
-        round_to(&mut path, r, at(r, px(0.)));
-        path.line_to(at(w - fold, px(0.)));
-        path.line_to(at(w, fold));
-        path.line_to(at(w, h - r));
-        round_to(&mut path, r, at(w - r, h));
-        path.line_to(at(r, h));
-        round_to(&mut path, r, at(px(0.), h - r));
+    let pivot = point(px(50.), px(20.));
+    let sheet = Sheet::new(bounds, pivot, degrees, 6., mix(10., 14., open));
+    sheet.paint(tones, window);
+}
+
+/// The page that stands for a snippet, with a few lines of writing. In a snippet with
+/// `fields`, one of them starts with a field. It turns and its corner curls with `position`.
+pub fn paint_page(
+    bounds: Bounds<Pixels>,
+    position: f32,
+    fields: bool,
+    tones: &Tones,
+    window: &mut Window,
+) {
+    let middle = point(bounds.size.width * 0.5, bounds.size.height * 0.5);
+    let fold = mix(7., 10., position);
+    let sheet = Sheet::new(bounds, middle, PAGE_TURN * position, 3., fold);
+    sheet.paint(tones, window);
+    sheet.write(5., 14., 16., tones.ink, window);
+    sheet.write(5., 19., 16., tones.ink, window);
+    sheet.write(5., 24., 10., tones.ink, window);
+    if fields {
+        sheet.write(5., 19., 9., tones.field, window);
+    }
+}
+
+/// A turned sheet of paper with its top right corner folded.
+struct Sheet {
+    bounds: Bounds<Pixels>,
+    /// What it's turned around, from its top left.
+    pivot: Point<Pixels>,
+    sin: f32,
+    cos: f32,
+    radius: Pixels,
+    fold: Pixels,
+}
+
+impl Sheet {
+    fn new(
+        bounds: Bounds<Pixels>,
+        pivot: Point<Pixels>,
+        degrees: f32,
+        radius: f32,
+        fold: f32,
+    ) -> Self {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        Self {
+            bounds,
+            pivot,
+            sin,
+            cos,
+            radius: px(radius),
+            fold: px(fold),
+        }
+    }
+
+    /// Where a point on the sheet is in the window.
+    fn at(&self, x: Pixels, y: Pixels) -> Point<Pixels> {
+        let (x, y) = (x - self.pivot.x, y - self.pivot.y);
+        self.bounds.origin
+            + self.pivot
+            + point(x * self.cos - y * self.sin, x * self.sin + y * self.cos)
+    }
+
+    fn outline(&self, mut path: PathBuilder) -> PathBuilder {
+        let (w, h) = (self.bounds.size.width, self.bounds.size.height);
+        let (r, zero) = (self.radius, px(0.));
+        path.move_to(self.at(zero, r));
+        round_to(&mut path, r, self.at(r, zero));
+        path.line_to(self.at(w - self.fold, zero));
+        path.line_to(self.at(w, self.fold));
+        path.line_to(self.at(w, h - r));
+        round_to(&mut path, r, self.at(w - r, h));
+        path.line_to(self.at(r, h));
+        round_to(&mut path, r, self.at(zero, h - r));
         path.close();
         path
-    };
-    let lit = tones.sheet_lit.opacity(position);
-    fill(sheet, tones.sheet.blend(lit), window);
+    }
 
-    let r = px(3.);
-    let mut corner = PathBuilder::fill();
-    corner.move_to(at(w - fold, px(0.)));
-    corner.line_to(at(w, fold));
-    corner.line_to(at(w - fold + r, fold));
-    round_to(&mut corner, r, at(w - fold, fold - r));
-    corner.close();
-    fill(corner, tones.fold, window);
+    fn paint(&self, tones: &Tones, window: &mut Window) {
+        fill(self.outline(PathBuilder::fill()), tones.paper, window);
+        let edge = self.outline(PathBuilder::stroke(px(1.)));
+        fill(edge, tones.paper_edge, window);
+
+        let (w, fold, r) = (self.bounds.size.width, self.fold, px(2.));
+        let mut corner = PathBuilder::fill();
+        corner.move_to(self.at(w - fold, px(0.)));
+        corner.line_to(self.at(w, fold));
+        corner.line_to(self.at(w - fold + r, fold));
+        round_to(&mut corner, r, self.at(w - fold, fold - r));
+        corner.close();
+        fill(corner, tones.fold, window);
+    }
+
+    /// A line of writing, `length` long.
+    fn write(&self, x: f32, y: f32, length: f32, color: Hsla, window: &mut Window) {
+        let (left, right, top, bottom) = (px(x), px(x + length), px(y), px(y + 2.));
+        let mut line = PathBuilder::fill();
+        line.move_to(self.at(left, top));
+        line.line_to(self.at(right, top));
+        line.line_to(self.at(right, bottom));
+        line.line_to(self.at(left, bottom));
+        line.close();
+        fill(line, color, window);
+    }
 }
 
 /// A quarter circle to `to`, clockwise.
