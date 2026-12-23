@@ -6,7 +6,7 @@ use gpui::{
 };
 use std::ops::Range;
 
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::input::Input;
 use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex};
@@ -319,7 +319,7 @@ impl Library {
             .right_0()
             .h(px(LABEL_H))
             .pl_4()
-            .pr_2()
+            .pr_3()
             .gap_2()
             .child(
                 v_flex()
@@ -336,13 +336,11 @@ impl Library {
             .child(
                 h_flex()
                     .flex_none()
+                    .gap_1p5()
                     // Pressing a button doesn't also open the folder.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        Button::new(("folder-new", id))
-                            .ghost()
-                            .small()
-                            .icon(AppIcon::Plus)
+                        round_button(("folder-new", id), AppIcon::Plus, cx)
                             .tooltip("New snippet here")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.create_in(Some(id), window, cx)
@@ -350,10 +348,7 @@ impl Library {
                     )
                     .child({
                         let library = library.clone();
-                        Button::new(("folder-options", id))
-                            .ghost()
-                            .small()
-                            .icon(IconName::Ellipsis)
+                        round_button(("folder-options", id), IconName::Ellipsis, cx)
                             .tooltip("Folder options")
                             .dropdown_menu(move |menu, _, _| folder_menu(menu, id, &library))
                     }),
@@ -526,6 +521,21 @@ fn snippet_card(
         .on_hover(on_hover)
         .on_click(cx.listener(move |this, _, window, cx| this.select(Some(id), window, cx)))
         .into_any_element()
+}
+
+/// A round icon button that stands out on a folder's pocket.
+fn round_button(id: impl Into<ElementId>, icon: impl Into<Icon>, cx: &App) -> Button {
+    let tone = |amount| cx.theme().foreground.opacity(amount);
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(tone(0.09))
+                .hover(tone(0.17))
+                .active(tone(0.24)),
+        )
+        // Half its size.
+        .rounded(px(16.))
+        .icon(icon.into())
 }
 
 fn grid() -> gpui::Div {
