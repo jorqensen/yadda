@@ -11,3 +11,11 @@ license = "GPL-3.0-or-later"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# Day-to-day development: optimized like release, but rebuilds in seconds. Ship and measure with release.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false
