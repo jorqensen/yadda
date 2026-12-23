@@ -12,9 +12,9 @@ use gpui_component::Theme;
 /// How long a folder takes to react to the mouse.
 pub const FOLDER_TIME: Duration = Duration::from_millis(260);
 /// The same for a sheet, which barely moves.
-pub const SHEET_TIME: Duration = Duration::from_millis(120);
-/// How much a sheet grows on each side.
-const GROW: f32 = 1.5;
+pub const SHEET_TIME: Duration = Duration::from_millis(180);
+/// How far a sheet turns, in degrees.
+const SHEET_TURN: f32 = 0.6;
 /// The top of a folder's pocket, from the bottom of the folder.
 const POCKET_H: f32 = 78.;
 
@@ -107,8 +107,9 @@ pub struct Tones {
     /// A sheet in a folder.
     slip: Hsla,
     slip_edge: Hsla,
-    /// A sheet on its own.
+    /// A sheet on its own, at rest and with the mouse over it.
     sheet: Hsla,
+    sheet_lit: Hsla,
     /// The underside of its folded corner.
     fold: Hsla,
 }
@@ -126,6 +127,7 @@ impl Tones {
             slip: tone(0., 0.16),
             slip_edge: tone(0.14, 0.08),
             sheet: tone(0.04, 0.06),
+            sheet_lit: tone(0.065, 0.095),
             fold: tone(0.13, 0.17),
         }
     }
@@ -223,14 +225,24 @@ pub fn paint_slip(bounds: Bounds<Pixels>, degrees: f32, tones: &Tones, window: &
 }
 
 /// A sheet on its own, with its top right corner folded, which curls up with `position`.
-/// It also grows a little. What's on it stays put: text only moves by whole pixels, which
-/// looks jerky over such a short way.
-pub fn paint_sheet(bounds: Bounds<Pixels>, position: f32, tones: &Tones, window: &mut Window) {
-    let bounds = bounds.dilate(px(GROW * position));
+/// It also lights up and turns a little around its middle, clockwise or not. What's on it
+/// stays put: text can't be turned, and only moves by whole pixels.
+pub fn paint_sheet(
+    bounds: Bounds<Pixels>,
+    position: f32,
+    clockwise: bool,
+    tones: &Tones,
+    window: &mut Window,
+) {
     let (w, h, r) = (bounds.size.width, bounds.size.height, px(8.));
     let fold = px(mix(11., 16., position));
-    let sheet = |down: Pixels| {
-        let at = |x: Pixels, y: Pixels| bounds.origin + point(x, y + down);
+    let turn = if clockwise { SHEET_TURN } else { -SHEET_TURN };
+    let (sin, cos) = (turn * position).to_radians().sin_cos();
+    let at = |x: Pixels, y: Pixels| {
+        let (x, y) = (x - w * 0.5, y - h * 0.5);
+        bounds.center() + point(x * cos - y * sin, x * sin + y * cos)
+    };
+    let sheet = {
         let mut path = PathBuilder::fill();
         path.move_to(at(px(0.), r));
         round_to(&mut path, r, at(r, px(0.)));
@@ -243,12 +255,9 @@ pub fn paint_sheet(bounds: Bounds<Pixels>, position: f32, tones: &Tones, window:
         path.close();
         path
     };
-    if position > 0. {
-        fill(sheet(px(2.) * position), black().opacity(0.12), window);
-    }
-    fill(sheet(px(0.)), tones.sheet, window);
+    let lit = tones.sheet_lit.opacity(position);
+    fill(sheet, tones.sheet.blend(lit), window);
 
-    let at = |x: Pixels, y: Pixels| bounds.origin + point(x, y);
     let r = px(3.);
     let mut corner = PathBuilder::fill();
     corner.move_to(at(w - fold, px(0.)));

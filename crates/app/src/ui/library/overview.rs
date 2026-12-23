@@ -472,8 +472,8 @@ impl Slip {
     }
 }
 
-/// A snippet as a loose sheet: its name over a line of its text. It grows a little,
-/// and its corner curls, when the mouse is over it.
+/// A snippet as a loose sheet: its name over a line of its text. It turns a
+/// little, and its corner curls, when the mouse is over it.
 fn snippet_card(
     record: SnippetRecord,
     theme: &Theme,
@@ -481,7 +481,7 @@ fn snippet_card(
     cx: &mut Context<Library>,
 ) -> AnyElement {
     let id = record.id;
-    let (raised, on_hover) =
+    let (position, on_hover) =
         paper::hover(("snippet-hover", id).into(), paper::SHEET_TIME, window, cx);
     let tones = Tones::new(theme);
     let library = cx.entity().downgrade();
@@ -495,7 +495,9 @@ fn snippet_card(
         .child(
             canvas(
                 |_, _, _| {},
-                move |bounds, _, window, _| paper::paint_sheet(bounds, raised, &tones, window),
+                move |bounds, _, window, _| {
+                    paper::paint_sheet(bounds, position, id.is_multiple_of(2), &tones, window)
+                },
             )
             .absolute()
             .top_0()
