@@ -1224,7 +1224,7 @@ impl Library {
             .flex_none()
             .h_full()
             .border_l_1()
-            .border_color(theme.border.opacity(0.5));
+            .border_color(theme.border);
         let Some(panel) = self.panels.last() else {
             return shell.child(self.overview(cx)).into_any_element();
         };
@@ -1913,8 +1913,7 @@ impl Library {
         });
         Some(
             h_flex()
-                .px_6()
-                .pt_3()
+                .min_w_0()
                 .gap_1()
                 .flex_wrap()
                 .children(tabs)
@@ -2754,7 +2753,7 @@ impl Library {
         let (summary, error, preview) = self.preview(cx);
         let folder_button = self.folder_button(cx);
         let language_tabs = self.language_tabs(cx);
-        // Next to the folder until there are tabs, which have their own.
+        // The tabs have their own.
         let translation_button = language_tabs.is_none().then(|| self.translation_button(cx));
         let dirty = self.is_dirty(cx);
         let theme = cx.theme();
@@ -2763,103 +2762,109 @@ impl Library {
         } else {
             theme.muted_foreground
         };
+        let title_bar = h_flex()
+            .flex_none()
+            .px_6()
+            .py_3()
+            .gap_4()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(Input::new(&self.name).appearance(false).large()),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .when(dirty, |d| {
+                        d.child(
+                            Button::new("discard")
+                                .ghost()
+                                .label("Discard")
+                                .tooltip("Undo all changes since the last save")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.discard(window, cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("save")
+                                .primary()
+                                .label("Save")
+                                .tooltip("Save (Ctrl+S)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.save_action(&SaveSnippet, window, cx)
+                                })),
+                        )
+                        .child(div().w(px(8.)))
+                    })
+                    .child(
+                        Button::new("duplicate")
+                            .icon(AppIcon::Copy)
+                            .ghost()
+                            .tooltip("Duplicate")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.duplicate(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("delete")
+                            .icon(AppIcon::Trash)
+                            .ghost()
+                            .tooltip("Delete")
+                            .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
+                    )
+                    .child(
+                        Button::new("close-snippet")
+                            .icon(IconName::Close)
+                            .ghost()
+                            .tooltip("Close (Esc)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_snippet(&CloseSnippet, window, cx)
+                            })),
+                    ),
+            );
+        let toolbar = h_flex()
+            .flex_none()
+            .px_7()
+            .py_2()
+            .gap_x_4()
+            .gap_y_1()
+            .flex_wrap()
+            .justify_between()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap_2()
+                    .child(folder_button)
+                    .child(div().w(px(1.)).h(px(16.)).flex_none().bg(theme.border))
+                    .children(language_tabs)
+                    .children(translation_button),
+            )
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .text_xs()
+                    .text_color(status_color)
+                    .when(error, |d| {
+                        d.child(
+                            Icon::new(IconName::CircleAlert)
+                                .xsmall()
+                                .text_color(status_color),
+                        )
+                    })
+                    .child(summary),
+            );
         let column = v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(
-                h_flex()
-                    .px_6()
-                    .pt_6()
-                    .gap_2()
-                    .items_start()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(Input::new(&self.name).appearance(false).large()),
-                            )
-                            .child(
-                                h_flex()
-                                    .pl_1()
-                                    .gap_2()
-                                    .child(folder_button)
-                                    .children(translation_button)
-                                    .child(
-                                        h_flex()
-                                            .gap_1p5()
-                                            .text_xs()
-                                            .text_color(status_color)
-                                            .when(error, |d| {
-                                                d.child(
-                                                    Icon::new(IconName::CircleAlert)
-                                                        .xsmall()
-                                                        .text_color(status_color),
-                                                )
-                                            })
-                                            .child(summary),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .when(dirty, |d| {
-                                d.child(
-                                    Button::new("discard")
-                                        .ghost()
-                                        .label("Discard")
-                                        .tooltip("Undo all changes since the last save")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.discard(window, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new("save")
-                                        .primary()
-                                        .label("Save")
-                                        .tooltip("Save (Ctrl+S)")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.save_action(&SaveSnippet, window, cx)
-                                        })),
-                                )
-                                .child(div().w(px(8.)))
-                            })
-                            .child(
-                                Button::new("duplicate")
-                                    .icon(AppIcon::Copy)
-                                    .ghost()
-                                    .tooltip("Duplicate")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.duplicate(window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("delete")
-                                    .icon(AppIcon::Trash)
-                                    .ghost()
-                                    .tooltip("Delete")
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.delete(window, cx)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("close-snippet")
-                                    .icon(IconName::Close)
-                                    .ghost()
-                                    .tooltip("Close (Esc)")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_snippet(&CloseSnippet, window, cx)
-                                    })),
-                            ),
-                    ),
-            )
-            .children(language_tabs)
             .child(
                 div().flex_1().min_h_0().px_6().pt_4().pb_4().child(
                     Textarea::new(&self.body)
@@ -2883,7 +2888,7 @@ impl Library {
                         .pb_7()
                         .gap_2p5()
                         .border_t_1()
-                        .border_color(theme.border.opacity(0.5))
+                        .border_color(theme.border)
                         .child(
                             div()
                                 .text_xs()
@@ -2913,10 +2918,18 @@ impl Library {
                         }),
                 )
             });
-        h_flex()
+        v_flex()
             .size_full()
-            .child(column)
-            .child(self.panel(cx))
+            .child(title_bar)
+            .child(toolbar)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(column)
+                    .child(self.panel(cx)),
+            )
             .into_any_element()
     }
 }
