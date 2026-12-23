@@ -2827,10 +2827,10 @@ fn panel_footer(
 }
 
 impl Render for Library {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.page {
             Page::Snippets if self.selected.is_some() => self.editor(cx),
-            Page::Snippets => self.overview_page(cx),
+            Page::Snippets => self.overview_page(window, cx),
             Page::Settings => self.settings_page(cx),
         };
         let theme = cx.theme();

@@ -1,11 +1,11 @@
 //! The overview: folders and snippets to browse, or what matches the search.
 
 use gpui::{
-    AnyElement, App, Bounds, Context, ElementId, FontWeight, HighlightStyle, Hsla, MouseButton,
-    Path, PathBuilder, Pixels, Point, SharedString, StyledText, WeakEntity, Window, canvas, div,
-    linear_color_stop, linear_gradient, point, prelude::*, px, relative,
+    AnyElement, App, Context, ElementId, FontWeight, HighlightStyle, MouseButton, SharedString,
+    StyledText, WeakEntity, Window, div, point, prelude::*, px,
 };
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::Input;
@@ -19,9 +19,13 @@ use crate::ui::icons::AppIcon;
 /// The list stays readable on a wide window.
 const MAX_W: f32 = 960.;
 const COLUMNS: u16 = 3;
-const FOLDER_H: f32 = 208.;
-/// How far a folder's tab sticks out.
-const TAB_H: f32 = 14.;
+const FOLDER_H: f32 = 200.;
+/// The strip with a folder's name, in front of its slips.
+const LABEL_H: f32 = 56.;
+/// How many of its snippets a folder shows.
+const SLIPS: usize = 3;
+/// How long a folder's slips take to spread out or close up.
+const FAN_TIME: Duration = Duration::from_millis(220);
 const CARD_H: f32 = 128.;
 /// How much of a snippet's text its card starts with; what doesn't fit is cut off.
 const EXCERPT_LINES: usize = 8;
@@ -64,7 +68,7 @@ impl Library {
             .collect()
     }
 
-    pub(super) fn overview_page(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn overview_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let searching = !self.query(cx).is_empty();
         let folder = self.browsed_folder(cx).filter(|_| !searching);
@@ -77,7 +81,7 @@ impl Library {
             let folders = self.store.read(cx).folders().to_vec();
             folders
                 .into_iter()
-                .map(|f| self.folder_tile(f, &theme, cx))
+                .map(|f| self.folder_tile(f, &theme, window, cx))
                 .collect()
         };
         let has_folders = !folders.is_empty();
@@ -252,14 +256,26 @@ impl Library {
             )
     }
 
-    /// A folder with its first snippets sticking out behind its front.
+    /// A folder as a tray of slips, one per snippet. They're stacked until the mouse is over
+    /// it; then they spread out, so the names can be read.
     fn folder_tile(
         &self,
         folder: FolderRecord,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = folder.id;
+        let fan = window.use_keyed_state(("folder-fan", id), cx, |_, _| Fan::default());
+        let now = Instant::now();
+        let spread = if cx.reduce_motion() {
+            fan.read(cx).target()
+        } else {
+            if fan.read(cx).is_moving(now) {
+                window.request_animation_frame();
+            }
+            fan.read(cx).position(now)
+        };
         let library = cx.entity().downgrade();
         let inside: Vec<&SnippetRecord> = self
             .store
@@ -269,115 +285,92 @@ impl Library {
             .filter(|s| s.folder == Some(id))
             .collect();
         let count = inside.len();
-        let colors = FolderColors::new(theme);
-        let paper = inside.first().map(|s| {
+        let shown = count.min(SLIPS);
+        // From the back to the front one, which is the first snippet.
+        let slips = (0..shown).rev().map(|i| {
+            let inset = px(14. + 8. * i as f32);
             div()
                 .absolute()
-                .top(px(32.))
-                .bottom(px(16.))
-                .left(relative(0.1))
-                .right(relative(0.1))
+                .top(px(slip_top(shown - 1 - i, spread)))
+                .bottom(px(LABEL_H - 12.))
+                .left(inset)
+                .right(inset)
                 .px_3()
-                .py_2p5()
+                .pt_1p5()
                 .overflow_hidden()
                 .rounded_lg()
                 .border_1()
                 .border_color(theme.border)
-                .bg(colors.paper)
-                .child(name_line(&s.name))
-                .child(excerpt_text(s, theme))
+                .bg(theme.background)
+                .child(name_line(&inside[i].name))
+                .when(i == 0, |d| d.child(excerpt_text(inside[i], theme)))
         });
-        let front = v_flex()
+        let slips: Vec<_> = slips.collect();
+        let label = h_flex()
             .absolute()
             .bottom_0()
             .left_0()
             .right_0()
-            .h(px(112.))
-            .justify_end()
-            .rounded_xl()
-            .border_1()
+            .h(px(LABEL_H))
+            .pl_4()
+            .pr_2()
+            .gap_2p5()
+            .rounded_b(px(11.))
+            .border_t_1()
             .border_color(theme.border)
-            // See-through at the top, like frosted plastic, and solid behind the name.
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(colors.front.opacity(0.45), 0.),
-                linear_color_stop(colors.front, 0.55),
-            ))
-            .group_hover(FOLDER_GROUP, {
-                let border = theme.muted_foreground.opacity(0.5);
-                move |d| d.border_color(border)
-            })
+            .bg(theme.sidebar)
             .child(
-                h_flex()
-                    .pl_4()
-                    .pr_2()
-                    .pb_3()
-                    .gap_1()
+                Icon::new(AppIcon::Folder)
+                    .small()
+                    .text_color(theme.muted_foreground),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(name_line(&folder.name))
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(name_line(&folder.name))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(count_label(count)),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            // Pressing a button doesn't also open the folder.
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                div()
-                                    .invisible()
-                                    .group_hover(FOLDER_GROUP, |d| d.visible())
-                                    .child(
-                                        Button::new(("folder-new", id))
-                                            .ghost()
-                                            .small()
-                                            .icon(AppIcon::Plus)
-                                            .tooltip("New snippet here")
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.create_in(Some(id), window, cx)
-                                            })),
-                                    ),
-                            )
-                            .child({
-                                let library = library.clone();
-                                Button::new(("folder-options", id))
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::Ellipsis)
-                                    .tooltip("Folder options")
-                                    .dropdown_menu(move |menu, _, _| {
-                                        folder_menu(menu, id, &library)
-                                    })
-                            }),
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(count_label(count)),
                     ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    // Pressing the button doesn't also open the folder.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child({
+                        let library = library.clone();
+                        Button::new(("folder-options", id))
+                            .ghost()
+                            .small()
+                            .icon(IconName::Ellipsis)
+                            .tooltip("Folder options")
+                            .dropdown_menu(move |menu, _, _| folder_menu(menu, id, &library))
+                    }),
             );
-        let border = theme.border;
+        let hover = theme.muted_foreground.opacity(0.5);
         div()
             .id(ElementId::NamedInteger("folder".into(), id))
-            .group(FOLDER_GROUP)
             .relative()
             .min_w_0()
             .h(px(FOLDER_H))
+            .rounded_xl()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.sidebar)
             .cursor_pointer()
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        paint_folder_back(bounds, count, &colors, border, window)
-                    },
-                )
-                .absolute()
-                .size_full(),
-            )
-            .children(paper)
-            .child(front)
+            .hover(move |d| d.border_color(hover))
+            .children(slips)
+            .child(label)
+            .on_hover(move |&hovered, _, cx| {
+                fan.update(cx, |fan, cx| {
+                    fan.set_open(hovered, Instant::now());
+                    cx.notify();
+                })
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.browse(Some(id), cx)))
             .context_menu(move |menu, _, _| folder_menu(menu, id, &library))
             .into_any_element()
@@ -431,99 +424,59 @@ impl Library {
     }
 }
 
-const FOLDER_GROUP: &str = "folder";
-
-/// The tones of a folder, mixed from the theme so they work in light and dark.
-struct FolderColors {
-    back: Hsla,
-    paper: Hsla,
-    front: Hsla,
+/// How far a folder's slips are spread: 0 stacked, 1 fully. Turning around halfway
+/// continues from where they are.
+struct Fan {
+    open: bool,
+    /// Where the slips were when `open` last changed.
+    from: f32,
+    since: Instant,
 }
 
-impl FolderColors {
-    fn new(theme: &Theme) -> Self {
-        let mix = |amount| theme.background.blend(theme.foreground.opacity(amount));
+impl Default for Fan {
+    fn default() -> Self {
         Self {
-            back: mix(0.13),
-            paper: mix(0.015),
-            front: mix(0.045),
+            open: false,
+            from: 0.,
+            since: Instant::now(),
         }
     }
 }
 
-/// The folder's back with its tab, and the papers behind the first one, slightly turned.
-fn paint_folder_back(
-    bounds: Bounds<Pixels>,
-    papers: usize,
-    colors: &FolderColors,
-    border: Hsla,
-    window: &mut Window,
-) {
-    let (w, h) = (bounds.size.width, bounds.size.height);
-    let at = |x: Pixels, y: Pixels| bounds.origin + point(x, y);
-    let (zero, r, tab) = (px(0.), px(12.), px(TAB_H));
-    let corner = point(r, r);
-    // Ends above the bottom, where the front covers it.
-    let bottom = h - px(6.);
-    let tab_end = w * 0.36;
-    let mut back = PathBuilder::fill();
-    back.move_to(at(zero, r));
-    back.arc_to(corner, zero, false, true, at(r, zero));
-    back.line_to(at(tab_end, zero));
-    // The tab slopes down in an S.
-    back.cubic_bezier_to(
-        at(tab_end + px(28.), tab),
-        at(tab_end + px(14.), zero),
-        at(tab_end + px(14.), tab),
-    );
-    back.line_to(at(w - r, tab));
-    back.arc_to(corner, zero, false, true, at(w, tab + r));
-    back.line_to(at(w, bottom - r));
-    back.arc_to(corner, zero, false, true, at(w - r, bottom));
-    back.line_to(at(r, bottom));
-    back.arc_to(corner, zero, false, true, at(zero, bottom - r));
-    back.close();
-    if let Ok(path) = back.build() {
-        window.paint_path(path, colors.back);
+impl Fan {
+    fn target(&self) -> f32 {
+        if self.open { 1. } else { 0. }
     }
 
-    let center = at(w * 0.5, h * 0.5);
-    for angle in [3.5_f32, -2.5].into_iter().take(papers.saturating_sub(1)) {
-        let sheet = |builder| paper(builder, center, w * 0.8, h * 0.72, angle.to_radians());
-        if let Some(path) = sheet(PathBuilder::fill()) {
-            window.paint_path(path, colors.paper);
+    fn set_open(&mut self, open: bool, now: Instant) {
+        if self.open != open {
+            self.from = self.position(now);
+            self.since = now;
+            self.open = open;
         }
-        if let Some(path) = sheet(PathBuilder::stroke(px(1.))) {
-            window.paint_path(path, border);
-        }
+    }
+
+    fn is_moving(&self, now: Instant) -> bool {
+        self.from != self.target() && now.duration_since(self.since) < FAN_TIME
+    }
+
+    fn position(&self, now: Instant) -> f32 {
+        let elapsed = now.duration_since(self.since).as_secs_f32() / FAN_TIME.as_secs_f32();
+        // Fast at first, then slowing down.
+        let eased = 1. - (1. - elapsed.min(1.)).powi(3);
+        self.from + (self.target() - self.from) * eased
     }
 }
 
-/// A rounded sheet of `w`×`h` around `center`, turned by `angle` (radians).
-fn paper(
-    mut path: PathBuilder,
-    center: Point<Pixels>,
-    w: Pixels,
-    h: Pixels,
-    angle: f32,
-) -> Option<Path> {
-    let (sin, cos) = angle.sin_cos();
-    let at = |x: Pixels, y: Pixels| center + point(x * cos - y * sin, x * sin + y * cos);
-    let (x, y, r) = (w * 0.5, h * 0.5, px(8.));
-    let arc = |path: &mut PathBuilder, to| path.arc_to(point(r, r), px(0.), false, true, to);
-    path.move_to(at(-x, r - y));
-    arc(&mut path, at(r - x, -y));
-    path.line_to(at(x - r, -y));
-    arc(&mut path, at(x, r - y));
-    path.line_to(at(x, y - r));
-    arc(&mut path, at(x - r, y));
-    path.line_to(at(r - x, y));
-    arc(&mut path, at(-x, y - r));
-    path.close();
-    path.build().ok()
+/// The top of the slip with `behind` slips behind it. Stacked, only their edges show; spread
+/// out, their names do.
+fn slip_top(behind: usize, spread: f32) -> f32 {
+    let behind = behind as f32;
+    let (stacked, open) = (20. + 10. * behind, 14. + 29. * behind);
+    stacked + (open - stacked) * spread
 }
 
-/// A snippet as a sheet of paper: its name and the start of its text.
+/// A snippet as a card: its name and the start of its text.
 fn snippet_card(record: SnippetRecord, theme: &Theme, cx: &mut Context<Library>) -> AnyElement {
     let id = record.id;
     let hover = theme.muted_foreground.opacity(0.5);
@@ -537,7 +490,7 @@ fn snippet_card(record: SnippetRecord, theme: &Theme, cx: &mut Context<Library>)
         .rounded_xl()
         .border_1()
         .border_color(theme.border)
-        .bg(FolderColors::new(theme).front)
+        .bg(theme.background)
         .cursor_pointer()
         .hover(move |d| d.border_color(hover))
         .child(
@@ -644,7 +597,7 @@ fn caption(text: &'static str, theme: &Theme) -> impl IntoElement + use<> {
         .child(text)
 }
 
-/// What can be done with folder `id`.
+/// Managing folder `id`. New snippets are made with the header's button, inside the folder.
 fn folder_menu(menu: PopupMenu, id: u64, library: &WeakEntity<Library>) -> PopupMenu {
     let action = |f: fn(&mut Library, u64, &mut Window, &mut Context<Library>)| {
         let library = library.clone();
@@ -653,13 +606,6 @@ fn folder_menu(menu: PopupMenu, id: u64, library: &WeakEntity<Library>) -> Popup
         }
     };
     menu.item(
-        PopupMenuItem::new("New snippet here")
-            .icon(AppIcon::Plus)
-            .on_click(action(|lib, id, window, cx| {
-                lib.create_in(Some(id), window, cx)
-            })),
-    )
-    .item(
         PopupMenuItem::new("Rename…").on_click(action(|lib, id, window, cx| {
             lib.folder_dialog(Some(id), false, window, cx)
         })),
@@ -677,4 +623,24 @@ fn folder_menu(menu: PopupMenu, id: u64, library: &WeakEntity<Library>) -> Popup
                 lib.delete_folder(id, true, window, cx)
             })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fan_turns_around_where_it_is() {
+        let start = Instant::now();
+        let mut fan = Fan::default();
+        assert!(!fan.is_moving(start));
+        fan.set_open(true, start);
+        let half = start + FAN_TIME / 2;
+        let reached = fan.position(half);
+        assert!(reached > 0. && reached < 1.);
+        fan.set_open(false, half);
+        assert!((fan.position(half) - reached).abs() < 1e-6);
+        assert_eq!(fan.position(half + FAN_TIME), 0.);
+        assert!(!fan.is_moving(half + FAN_TIME));
+    }
 }
