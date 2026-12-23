@@ -41,6 +41,49 @@ pub fn tags(src: &str) -> Vec<Tag> {
     parser.tags.unwrap_or_default()
 }
 
+/// `src` with every field defined where it's first used, and only there. A first use that
+/// isn't a definition, or differs from the field in `fields`, becomes its definition; later
+/// ones become bare. Fields in `options` are defined outside the text.
+pub fn settle(src: &str, options: &[Field], fields: &[Field]) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut seen: Vec<String> = Vec::new();
+    let (mut copied, mut pos) = (0, 0);
+    while let Some(rel) = src[pos..].find("{{") {
+        let open = pos + rel;
+        let before = &src[pos..open];
+        let escaped = (before.len() - before.trim_end_matches('\\').len()) % 2 == 1;
+        let Some(tag) = (!escaped).then(|| scan_tag(src, open).ok()).flatten() else {
+            pos = open + 2;
+            continue;
+        };
+        pos = tag.span.end;
+        let Head::Field { name, ty } = &tag.head else {
+            continue;
+        };
+        let defines = ty.is_some() || tag.attrs.iter().any(|a| a.key != "format");
+        let first = !options.iter().any(|o| o.name == *name) && !seen.contains(name);
+        let replacement = if first {
+            seen.push(name.clone());
+            fields.iter().find(|f| f.name == *name).and_then(|field| {
+                let mut field = field.clone();
+                // A bare use inserts the answer, and still does as the definition.
+                field.insert |= !defines;
+                let now = new_field(&tag, name, ty.as_ref()).ok();
+                (now.as_ref() != Some(&field)).then(|| field.to_tag())
+            })
+        } else {
+            defines.then(|| format!("{{{{{name}}}}}"))
+        };
+        if let Some(text) = replacement {
+            out.push_str(&src[copied..open]);
+            out.push_str(&text);
+            copied = pos;
+        }
+    }
+    out.push_str(&src[copied..]);
+    out
+}
+
 struct Parser<'a> {
     src: &'a str,
     segments: Vec<Segment>,
@@ -688,7 +731,7 @@ fn scan_tag(src: &str, open: usize) -> Result<RawTag, ParseError> {
 
 /// If the tag at `open..end` is alone on its line (only spaces or tabs around it), where the
 /// line ends, after its line break.
-fn standalone(src: &str, open: usize, end: usize) -> Option<usize> {
+pub(crate) fn standalone(src: &str, open: usize, end: usize) -> Option<usize> {
     let line_start = src[..open].rfind('\n').map_or(0, |i| i + 1);
     if !src[line_start..open].chars().all(|c| c == ' ' || c == '\t') {
         return None;

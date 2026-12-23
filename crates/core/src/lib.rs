@@ -41,6 +41,7 @@
 //! - Unknown types, built-ins, attributes, fields and functions are errors.
 //! - Date formats are strftime-style: `%Y %y %m %d %e %H %I %M %S %p %A %a %B %b %j %%`.
 
+mod choice;
 mod date;
 mod error;
 pub mod expr;
@@ -51,13 +52,14 @@ mod template;
 mod text;
 mod write;
 
+pub use choice::{Block, Placed, Texts, blocks, placed};
 pub use date::{Date, DateFormat, DateTime};
 pub use error::{ParseError, ParseErrorKind};
 pub use fuzzy::{Match, Snippet, search};
 pub use options::{
     lift_options, option_fields, parse_with, reads, tags_with, uses_option, with_options,
 };
-pub use parse::{parse, tags};
+pub use parse::{parse, settle, tags};
 pub use template::{Context, Field, FieldKind, Rendered, Tag, TagKind, Template, Value, Values};
 pub use text::caret_steps;
 pub use write::field_name;
