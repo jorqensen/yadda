@@ -215,19 +215,19 @@ pub fn paint_slip(bounds: Bounds<Pixels>, degrees: f32, tones: &Tones, window: &
     fill(slip(PathBuilder::stroke(px(1.))), tones.slip_edge, window);
 }
 
-/// A sheet on its own, with a folded corner that curls up with `position`.
+/// A sheet on its own, with its top right corner folded, which curls up with `position`.
 pub fn paint_sheet(bounds: Bounds<Pixels>, position: f32, tones: &Tones, window: &mut Window) {
     let (w, h, r) = (bounds.size.width, bounds.size.height, px(8.));
-    let fold = px(mix(16., 26., position));
+    let fold = px(mix(11., 16., position));
     let sheet = |down: Pixels| {
         let at = |x: Pixels, y: Pixels| bounds.origin + point(x, y + down);
         let mut path = PathBuilder::fill();
         path.move_to(at(px(0.), r));
         round_to(&mut path, r, at(r, px(0.)));
-        path.line_to(at(w - r, px(0.)));
-        round_to(&mut path, r, at(w, r));
-        path.line_to(at(w, h - fold));
-        path.line_to(at(w - fold, h));
+        path.line_to(at(w - fold, px(0.)));
+        path.line_to(at(w, fold));
+        path.line_to(at(w, h - r));
+        round_to(&mut path, r, at(w - r, h));
         path.line_to(at(r, h));
         round_to(&mut path, r, at(px(0.), h - r));
         path.close();
@@ -239,12 +239,12 @@ pub fn paint_sheet(bounds: Bounds<Pixels>, position: f32, tones: &Tones, window:
     fill(sheet(px(0.)), tones.sheet, window);
 
     let at = |x: Pixels, y: Pixels| bounds.origin + point(x, y);
-    let r = px(4.);
+    let r = px(3.);
     let mut corner = PathBuilder::fill();
-    corner.move_to(at(w, h - fold));
-    corner.line_to(at(w - fold, h));
-    corner.line_to(at(w - fold, h - fold + r));
-    round_to(&mut corner, r, at(w - fold + r, h - fold));
+    corner.move_to(at(w - fold, px(0.)));
+    corner.line_to(at(w, fold));
+    corner.line_to(at(w - fold + r, fold));
+    round_to(&mut corner, r, at(w - fold, fold - r));
     corner.close();
     fill(corner, tones.fold, window);
 }

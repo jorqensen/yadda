@@ -24,8 +24,9 @@ const FOLDER_H: f32 = 204.;
 const LABEL_H: f32 = 56.;
 /// How many of its snippets a folder shows.
 const SLIPS: usize = 3;
-const CARD_H: f32 = 132.;
-/// How much of a snippet's text its card starts with; what doesn't fit is cut off.
+/// Low, since there can be hundreds: laid out like the part of a folder with its name.
+const CARD_H: f32 = 60.;
+/// How much of its text a folder's first slip starts with; what doesn't fit is cut off.
 const EXCERPT_LINES: usize = 8;
 
 impl Library {
@@ -104,7 +105,7 @@ impl Library {
             let cards = snippets
                 .into_iter()
                 .map(|s| snippet_card(s, &theme, window, cx));
-            grid().gap_5().children(cards).into_any_element()
+            grid().gap_3().children(cards).into_any_element()
         };
 
         v_flex()
@@ -470,7 +471,7 @@ impl Slip {
     }
 }
 
-/// A snippet as a loose sheet: its name and the start of its text. It lifts a little, and
+/// A snippet as a loose sheet: its name over a line of its text. It lifts a little, and
 /// its corner curls, when the mouse is over it.
 fn snippet_card(
     record: SnippetRecord,
@@ -482,15 +483,14 @@ fn snippet_card(
     let (lift, on_hover) = paper::hover(("snippet-hover", id).into(), window, cx);
     let tones = Tones::new(theme);
     let library = cx.entity().downgrade();
-    let sheet = v_flex()
+    let (line, labels) = chips::summary_line(&record.option_fields(), &record.body);
+    let sheet = h_flex()
         .relative()
         .top(px(-2. * lift))
         .size_full()
         .pl_4()
-        .pr_2p5()
-        .pt_2p5()
-        .pb_3p5()
-        .gap_1()
+        .pr_3()
+        .gap_2()
         .child(
             canvas(
                 |_, _, _| {},
@@ -502,22 +502,20 @@ fn snippet_card(
             .size_full(),
         )
         .child(
-            h_flex()
-                .flex_none()
-                .gap_2()
-                .child(div().flex_1().min_w_0().child(name_line(&record.name)))
-                .children(languages_note(&record, theme))
-                .child(snippet_options(id, &library, cx)),
-        )
-        .child(
-            div()
+            v_flex()
                 .flex_1()
-                .min_h_0()
-                // Clear of the folded corner.
-                .pr_4()
-                .overflow_hidden()
-                .child(excerpt_text(&record, theme)),
-        );
+                .min_w_0()
+                .child(name_line(&record.name))
+                .child(
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(with_labels(line, labels)),
+                ),
+        )
+        .children(languages_note(&record, theme))
+        .child(snippet_options(id, &library, cx));
     // Stays put, so the sheet doesn't move away from under the mouse.
     div()
         .id(ElementId::NamedInteger("snippet".into(), id))
