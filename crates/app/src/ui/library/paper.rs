@@ -9,8 +9,12 @@ use gpui::{
 };
 use gpui_component::Theme;
 
-/// How long it takes to react to the mouse.
-const REACT_TIME: Duration = Duration::from_millis(260);
+/// How long a folder takes to react to the mouse.
+pub const FOLDER_TIME: Duration = Duration::from_millis(260);
+/// The same for a sheet, which barely moves.
+pub const SHEET_TIME: Duration = Duration::from_millis(120);
+/// How much a sheet grows on each side.
+const GROW: f32 = 1.5;
 /// The top of a folder's pocket, from the bottom of the folder.
 const POCKET_H: f32 = 78.;
 
@@ -21,19 +25,20 @@ pub struct Hover {
     /// How far it was when `over` last changed.
     from: f32,
     since: Instant,
+    /// How long reacting takes.
+    time: Duration,
 }
 
-impl Default for Hover {
-    fn default() -> Self {
+impl Hover {
+    fn new(time: Duration) -> Self {
         Self {
+            time,
             over: false,
             from: 0.,
             since: Instant::now(),
         }
     }
-}
 
-impl Hover {
     fn target(&self) -> f32 {
         if self.over { 1. } else { 0. }
     }
@@ -47,26 +52,28 @@ impl Hover {
     }
 
     fn is_moving(&self, now: Instant) -> bool {
-        self.from != self.target() && now.duration_since(self.since) < REACT_TIME
+        self.from != self.target() && now.duration_since(self.since) < self.time
     }
 
     fn position(&self, now: Instant) -> f32 {
-        let elapsed = now.duration_since(self.since).as_secs_f32() / REACT_TIME.as_secs_f32();
+        let elapsed = now.duration_since(self.since).as_secs_f32() / self.time.as_secs_f32();
         // Fast at first, then slowing down.
         let eased = 1. - (1. - elapsed.min(1.)).powi(3);
         self.from + (self.target() - self.from) * eased
     }
 }
 
-/// How far the element `id` has reacted by now, and what to pass its hover changes to.
+/// How far the element `id`, which takes `time` to react, has reacted by now, and what to
+/// pass its hover changes to.
 /// Draws the next frame while it's moving. Without animations (a Windows setting) it's
 /// either 0 or 1.
 pub fn hover(
     id: ElementId,
+    time: Duration,
     window: &mut Window,
     cx: &mut App,
 ) -> (f32, impl Fn(&bool, &mut Window, &mut App) + 'static + use<>) {
-    let state: Entity<Hover> = window.use_keyed_state(id, cx, |_, _| Hover::default());
+    let state: Entity<Hover> = window.use_keyed_state(id, cx, |_, _| Hover::new(time));
     let now = Instant::now();
     let position = if cx.reduce_motion() {
         state.read(cx).target()
@@ -216,7 +223,10 @@ pub fn paint_slip(bounds: Bounds<Pixels>, degrees: f32, tones: &Tones, window: &
 }
 
 /// A sheet on its own, with its top right corner folded, which curls up with `position`.
+/// It also grows a little. What's on it stays put: text only moves by whole pixels, which
+/// looks jerky over such a short way.
 pub fn paint_sheet(bounds: Bounds<Pixels>, position: f32, tones: &Tones, window: &mut Window) {
+    let bounds = bounds.dilate(px(GROW * position));
     let (w, h, r) = (bounds.size.width, bounds.size.height, px(8.));
     let fold = px(mix(11., 16., position));
     let sheet = |down: Pixels| {
@@ -234,7 +244,7 @@ pub fn paint_sheet(bounds: Bounds<Pixels>, position: f32, tones: &Tones, window:
         path
     };
     if position > 0. {
-        fill(sheet(px(4.) * position), black().opacity(0.12), window);
+        fill(sheet(px(2.) * position), black().opacity(0.12), window);
     }
     fill(sheet(px(0.)), tones.sheet, window);
 
@@ -269,15 +279,15 @@ mod tests {
     #[test]
     fn hover_turns_around_where_it_is() {
         let start = Instant::now();
-        let mut hover = Hover::default();
+        let mut hover = Hover::new(FOLDER_TIME);
         assert!(!hover.is_moving(start));
         hover.set(true, start);
-        let half = start + REACT_TIME / 2;
+        let half = start + FOLDER_TIME / 2;
         let reached = hover.position(half);
         assert!(reached > 0. && reached < 1.);
         hover.set(false, half);
         assert!((hover.position(half) - reached).abs() < 1e-6);
-        assert_eq!(hover.position(half + REACT_TIME), 0.);
-        assert!(!hover.is_moving(half + REACT_TIME));
+        assert_eq!(hover.position(half + FOLDER_TIME), 0.);
+        assert!(!hover.is_moving(half + FOLDER_TIME));
     }
 }

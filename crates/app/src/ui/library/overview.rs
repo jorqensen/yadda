@@ -267,7 +267,8 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = folder.id;
-        let (open, on_hover) = paper::hover(("folder-hover", id).into(), window, cx);
+        let (open, on_hover) =
+            paper::hover(("folder-hover", id).into(), paper::FOLDER_TIME, window, cx);
         let tones = Tones::new(theme);
         let library = cx.entity().downgrade();
         let inside: Vec<&SnippetRecord> = self
@@ -341,7 +342,7 @@ impl Library {
                     // Pressing a button doesn't also open the folder.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        round_button(("folder-new", id), AppIcon::Plus, cx)
+                        round_button(("folder-new", id), AppIcon::Plus, 32., cx)
                             .tooltip("New snippet here")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.create_in(Some(id), window, cx)
@@ -349,7 +350,7 @@ impl Library {
                     )
                     .child({
                         let library = library.clone();
-                        round_button(("folder-options", id), IconName::Ellipsis, cx)
+                        round_button(("folder-options", id), IconName::Ellipsis, 32., cx)
                             .tooltip("Folder options")
                             .dropdown_menu(move |menu, _, _| folder_menu(menu, id, &library))
                     }),
@@ -471,8 +472,8 @@ impl Slip {
     }
 }
 
-/// A snippet as a loose sheet: its name over a line of its text. It lifts a little, and
-/// its corner curls, when the mouse is over it.
+/// A snippet as a loose sheet: its name over a line of its text. It grows a little,
+/// and its corner curls, when the mouse is over it.
 fn snippet_card(
     record: SnippetRecord,
     theme: &Theme,
@@ -480,13 +481,13 @@ fn snippet_card(
     cx: &mut Context<Library>,
 ) -> AnyElement {
     let id = record.id;
-    let (lift, on_hover) = paper::hover(("snippet-hover", id).into(), window, cx);
+    let (raised, on_hover) =
+        paper::hover(("snippet-hover", id).into(), paper::SHEET_TIME, window, cx);
     let tones = Tones::new(theme);
     let library = cx.entity().downgrade();
     let (line, labels) = chips::summary_line(&record.option_fields(), &record.body);
     let sheet = h_flex()
         .relative()
-        .top(px(-2. * lift))
         .size_full()
         .pl_4()
         .pr_3()
@@ -494,7 +495,7 @@ fn snippet_card(
         .child(
             canvas(
                 |_, _, _| {},
-                move |bounds, _, window, _| paper::paint_sheet(bounds, lift, &tones, window),
+                move |bounds, _, window, _| paper::paint_sheet(bounds, raised, &tones, window),
             )
             .absolute()
             .top_0()
@@ -516,7 +517,6 @@ fn snippet_card(
         )
         .children(languages_note(&record, theme))
         .child(snippet_options(id, &library, cx));
-    // Stays put, so the sheet doesn't move away from under the mouse.
     div()
         .id(ElementId::NamedInteger("snippet".into(), id))
         .min_w_0()
@@ -537,7 +537,8 @@ fn snippet_options(id: u64, library: &WeakEntity<Library>, cx: &App) -> impl Int
         // Pressing the button doesn't also open the snippet.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
-            round_button(("snippet-options", id), IconName::Ellipsis, cx)
+            round_button(("snippet-options", id), IconName::Ellipsis, 26., cx)
+                .small()
                 .tooltip("Snippet options")
                 .dropdown_menu(move |menu, window, cx| {
                     snippet_menu(menu, id, &library, window, cx)
@@ -601,8 +602,8 @@ fn move_menu(menu: PopupMenu, id: u64, library: &WeakEntity<Library>, cx: &App) 
     })
 }
 
-/// A round icon button that stands out on folders and sheets.
-fn round_button(id: impl Into<ElementId>, icon: impl Into<Icon>, cx: &App) -> Button {
+/// A round icon button, `size` pixels wide, that stands out on folders and sheets.
+fn round_button(id: impl Into<ElementId>, icon: impl Into<Icon>, size: f32, cx: &App) -> Button {
     let tone = |amount| cx.theme().foreground.opacity(amount);
     Button::new(id)
         .custom(
@@ -615,8 +616,8 @@ fn round_button(id: impl Into<ElementId>, icon: impl Into<Icon>, cx: &App) -> Bu
         )
         .bg(tone(0.1))
         .border_1()
-        // Half its size.
-        .rounded(px(16.))
+        .size(px(size))
+        .rounded(px(size / 2.))
         .icon(icon.into())
 }
 
