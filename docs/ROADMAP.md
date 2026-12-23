@@ -229,6 +229,25 @@ Text Blaze–style dynamic snippets, without making the user write code.
 
 ---
 
+## M12: Fields that hold their text
+
+Replaces M11's split between form elements and conditions. A snippet is text with fields, and each field decides
+what's inserted where it stands. The grammar, the form and `snippets.json` are unchanged.
+
+- **Checkboxes and dropdowns (done).** A checkbox holds the text for ticked and not ticked; a dropdown inserts the
+  choice, or a text per choice. Each is one chip with an excerpt, and the question and its texts are edited
+  together in the side panel. Texts are written like the snippet, with chips of their own; those open on top. The
+  same question can be used in several places, with other texts in each. "Make optional" turns highlighted text
+  into a checkbox. Renaming a choice follows through in every text and language. The panel has one list, Fields.
+- **How it's stored.** In the source it's an if-block about that field alone (`core`'s `placed` reads them,
+  `Texts::to_block` writes them). Chips can't hold line breaks, so the editor swaps them for private-use
+  characters inside one (`body_edit::pack`/`unpack`); they never reach the library file.
+- **Rule fields (next).** Every other condition (several fields, or a formula) still shows as M11's tinted text
+  with a start and end chip. They become one chip too, decided by a rule instead of a question.
+- **Interactive preview (next).** Tick and choose in the preview to see each result.
+
+---
+
 ## M10: Next roadmap section
 
 Plan: the installer (Inno Setup or WiX) and portable build, code signing, the final default hotkey, import/
