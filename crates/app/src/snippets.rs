@@ -72,7 +72,7 @@ pub const STARTER: &[(&str, &str)] = &[
         "Form: Every kind",
         "Text: {{text label=\"Text\" default=\"hello\"}}\nLong text: {{long:multiline label=\"Long text\"}}\nDate: {{day:date label=\"Date\"}}\nDropdown: {{one:select label=\"Dropdown\" options=\"Red|Green|Blue\"}}\nChoices: {{many:multi label=\"Choices\" options=\"A|B|C\" default=\"B\"}}\n{{check:toggle label=\"Checkbox\"}}Checkbox: {{#if check}}ticked{{#else}}not ticked{{/if}}\nToday: {{@date format=\"%e %B %Y\"}} at {{@time format=\"%I:%M %p\"}}\nClipboard: {{@clipboard}}\nCursor here: {{@cursor}}",
     ),
-    // Logic examples: conditions, checkboxes and formulas.
+    // Logic examples: text that depends on a checkbox or a dropdown.
     (
         "Logic: Reply by tone",
         "{{tone:select label=\"Tone\" options=\"Formal|Friendly|Short\" default=\"Friendly\" insert=no}}\n{{#if tone = \"Formal\"}}\nDear {{name label=\"Name\"}},\n\nThank you for your enquiry. We will get back to you shortly.\n\nKind regards\n{{#elif tone = \"Friendly\"}}\nHi {{name}}!\n\nThanks for reaching out, we'll be in touch soon.\n\nBest\n{{#else}}\nThanks {{name}}, on it.\n{{/if}}",
@@ -83,11 +83,7 @@ pub const STARTER: &[(&str, &str)] = &[
     ),
     (
         "Logic: Invoice reminder",
-        "{{invoice label=\"Invoice number\" insert=no}}\nHi {{name label=\"Name\"}},\n\nInvoice {{= upper(invoice)}} for {{amount label=\"Amount (DKK)\" default=\"1000\"}} DKK was due on {{due:date label=\"Due date\" format=\"%e %B\"}}. {{#if datediff(due, today()) > 14}}It is now {{= datediff(due, today())}} days overdue, so a fee of {{= round(number(amount) * 0.02, 2)}} DKK has been added.{{#else}}Please pay by {{= dateformat(dateadd(today(), 7), \"%A %e %B\")}}.{{/if}}",
-    ),
-    (
-        "Logic: Order number from clipboard",
-        "Your order {{= if(testregex(clipboard(), \"\\d{6}\"), extractregex(clipboard(), \"\\d{6}\"), \"(not found)\")}} has shipped.",
+        "{{status:select label=\"Status\" options=\"Not due yet|Overdue\" insert=no}}\nHi {{name label=\"Name\"}},\n\nInvoice {{invoice label=\"Invoice number\"}} for {{amount label=\"Amount (DKK)\" default=\"1000\"}} DKK is due on {{due:date label=\"Due date\" format=\"%e %B\"}}. {{#if status = \"Not due yet\"}}Please make sure to pay by then.{{#elif status = \"Overdue\"}}That date has passed, so please pay as soon as you can.{{/if}}",
     ),
 ];
 

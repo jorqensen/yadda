@@ -23,8 +23,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use snippets_core::{
-    Context as RenderContext, Field, FieldKind, Inserts, Optional, Tag, TagKind, Texts, Values,
-    blocks, parse_with, placed, reads, settle, tags_with, uses_option,
+    Context as RenderContext, Field, FieldKind, Inserts, Optional, Placed, Tag, TagKind, Texts,
+    Values, blocks, parse_with, placed, reads, settle, tags_with, uses_option,
 };
 
 use super::body_edit;
@@ -147,7 +147,10 @@ enum Open {
     Tag(TagKind),
     /// A field, and its texts if it inserts those.
     Field(Field, Option<Texts>),
+    /// Optional text that a checkbox or another field decides about.
     Optional(Optional),
+    /// The source of a formula, or of a condition there are no settings for.
+    Source(String),
 }
 
 /// The one of `items` that reads `source`, nearest to `range`.
@@ -396,7 +399,7 @@ impl Library {
                 if !outer.contains(&p.range) {
                     continue;
                 }
-                let (kind, label) = chips::block_label(&p.inserts, &fields);
+                let (kind, label) = chips::block_label(&p.inserts, &self.options, &fields);
                 let token = InlineToken::new(chips::kind_id(kind, i), &text[p.range.clone()])
                     .with_label(label);
                 // One typed by hand over several lines can't be a chip until it's reopened.
@@ -414,7 +417,7 @@ impl Library {
             for (i, tag) in all.iter().enumerate().filter(|(_, t)| !hidden(&t.range)) {
                 let source = &text[tag.range.clone()];
                 let token = InlineToken::new(chips::token_id(&tag.kind, i), source)
-                    .with_label(chips::label(&tag.kind, &fields));
+                    .with_label(chips::label(&tag.kind));
                 // A tag holding a tab can't be a token; it stays text.
                 if let Ok(with) = content.clone().with_token(tag.range.clone(), token) {
                     content = with;
@@ -558,15 +561,18 @@ impl Library {
             .iter()
             .position(|p| p.range == block)
         {
-            let target = Target::Tag(block.clone(), text[block].to_owned());
+            let target = Target::Tag(block.clone(), text[block.clone()].to_owned());
             // Its texts are read from the snippet's own text, which has the same blocks.
             let found = placed(&options, &body_edit::unpack(&text))
                 .into_iter()
                 .nth(index);
+            let fields = self.snippet_fields(cx);
             let open = match found.map(|p| p.inserts) {
+                Some(inserts) if !body_edit::is_simple(&inserts, &fields) => {
+                    Open::Source(body_edit::unpack(&text[block]))
+                }
                 Some(Inserts::Optional(optional)) => Open::Optional(optional),
                 Some(Inserts::Texts(name, texts)) => {
-                    let fields = self.snippet_fields(cx);
                     match fields.into_iter().find(|f| f.name == name) {
                         Some(field) => Open::Field(field, Some(texts)),
                         None => return,
@@ -580,11 +586,12 @@ impl Library {
         let Some(clicked) = clicked else {
             return;
         };
-        let target = Target::Tag(range, source);
+        let target = Target::Tag(range, source.clone());
         let open = match all[clicked].kind.clone() {
             TagKind::Field { field, .. } => Open::Field(field, None),
             // Half a block: there's nothing to edit until it's whole.
             kind if ChipKind::of(&kind).is_block() => return,
+            TagKind::Formula(_) => Open::Source(source),
             kind => Open::Tag(kind),
         };
         self.open_panel(surface, open, target, window, cx);
@@ -600,7 +607,16 @@ impl Library {
     ) {
         if let Some(field) = self.options.iter().find(|o| o.name == name).cloned() {
             let body = self.body.clone();
-            self.open_panel(&body, Open::Field(field, None), target, window, cx);
+            let open = match field.kind {
+                // It can decide about another text.
+                FieldKind::Toggle { .. } if target == Target::New => Open::Optional(Optional {
+                    condition: name,
+                    text: String::new(),
+                    otherwise: String::new(),
+                }),
+                _ => Open::Field(field, None),
+            };
+            self.open_panel(&body, open, target, window, cx);
         }
     }
 
@@ -615,7 +631,6 @@ impl Library {
         let tag = match kind {
             ChipKind::Clipboard => TagKind::Clipboard,
             ChipKind::Cursor => TagKind::Cursor,
-            ChipKind::If => return self.make_optional(surface, window, cx),
             _ => return self.open_panel(surface, Open::New(kind), Target::New, window, cx),
         };
         let selection = surface.read(cx).selected_range();
@@ -662,20 +677,33 @@ impl Library {
                         && matches!(&t.kind, TagKind::Field { field, first_use: true, .. } if field.name == *n)
                 }))
         });
+        let is_silent = matches!(&open, Open::Field(f, _)
+            if !f.insert && !matches!(f.kind, FieldKind::Toggle { .. }));
+        // A tag inside optional text or a dropdown's.
+        let inside_text = matches!(&target, Target::Tag(range, _)
+            if body_edit::outermost(&self.options, &surface.read(cx).value())
+                .iter()
+                .any(|o| o != range && o.start <= range.start && range.end <= o.end));
         let mut optional = None;
         let mut checkbox = None;
-        if let Target::Wrap(_, source) = &target {
-            optional = Some((body_edit::unpack(source), String::new()));
+        let mut rule = None;
+        let mut source = None;
+        if let Target::Wrap(_, text) = &target {
+            optional = Some((body_edit::unpack(text), String::new()));
         }
         let (kind, existing, texts) = match open {
             Open::New(kind) => (kind, None, None),
             Open::Optional(o) => {
-                let mut options = self.options.iter();
-                checkbox = options
-                    .find(|f| f.name == o.condition && matches!(f.kind, FieldKind::Toggle { .. }))
-                    .cloned();
+                checkbox = body_edit::checkbox_of(&o, &self.options).cloned();
+                if checkbox.is_none() {
+                    rule = body_edit::rule_of(&o, &fields);
+                }
                 optional = Some((o.text, o.otherwise));
-                (ChipKind::If, Some(TagKind::If(o.condition)), None)
+                (ChipKind::If, None, None)
+            }
+            Open::Source(text) => {
+                source = Some(text);
+                (ChipKind::Advanced, None, None)
             }
             Open::Tag(tag) => (ChipKind::of(&tag), Some(tag), None),
             Open::Field(field, texts) => (
@@ -690,13 +718,16 @@ impl Library {
         };
         let snippet = tag_editor::Snippet {
             placed: !matches!(target, Target::Option(_)),
-            can_only_ask: !is_option && (own.is_none() || defined_here),
+            only_asked: !is_option && defined_here && is_silent,
+            can_have_texts: *surface == self.body && !inside_text,
             fixed_kind: own
                 .as_ref()
                 .is_some_and(|n| texts.is_some() || self.has_condition_on(n, cx)),
             texts,
             optional,
             checkbox,
+            rule,
+            source,
             taken,
             fields,
         };
@@ -1163,22 +1194,22 @@ impl Library {
             kind.name().to_owned()
         };
         let apply_label = match kind {
-            _ if !is_new => "Apply",
+            _ if matches!(panel.target, Target::Tag(..) | Target::Option(_)) => "Apply",
             ChipKind::If => "Make optional",
             _ => "Insert",
         };
-        // A dropdown can stand in several places, with other texts in each.
+        // A dropdown or checkbox can stand in several places, with other texts in each.
         let again = editor
             .field()
             .filter(|n| self.panels.len() == 1 && self.options.iter().any(|o| o.name == *n))
-            .filter(|_| kind == ChipKind::Select)
+            .filter(|_| matches!(kind, ChipKind::Select | ChipKind::Toggle | ChipKind::If))
             .map(str::to_owned);
         // The answer of something that's only asked.
         let answer = option
             .clone()
             .filter(|_| !matches!(kind, ChipKind::Toggle | ChipKind::Select));
         let is_removable = is_tag(&panel.target) || option.is_some();
-        let keep_text = kind == ChipKind::If && !is_new;
+        let keep_text = kind == ChipKind::If && is_tag(&panel.target);
         shell
             .child(panel_header(kind.icon(), title, cx))
             .child(
@@ -1238,7 +1269,7 @@ impl Library {
             .dropdown_menu(move |menu, _, _| {
                 let library = library.clone();
                 let taken = has_cursor.then_some(ChipKind::Cursor);
-                tag_editor::kinds_menu(menu, taken, false, move |kind, window, cx| {
+                tag_editor::kinds_menu(menu, taken, move |kind, window, cx| {
                     let _ = library.update(cx, |lib, cx| {
                         let body = lib.body.clone();
                         lib.add_tag(&body, kind, window, cx)
@@ -1250,11 +1281,8 @@ impl Library {
             .xsmall()
             .icon(AppIcon::Plus)
             .label("Add")
-            .on_click(cx.listener(|this, _, window, cx| {
-                let body = this.body.clone();
-                this.make_optional(&body, window, cx)
-            }));
-        let (fields, optional) = self.rows_of(&body, &all, cx);
+            .on_click(cx.listener(|this, _, window, cx| this.make_optional(window, cx)));
+        let (fields, optional, advanced) = self.rows_of(&body, &all, cx);
         v_flex()
             .id("overview")
             .size_full()
@@ -1272,33 +1300,38 @@ impl Library {
             ))
             .child(group(
                 "Optional text",
-                "Highlight text to include it only sometimes: when you tick a checkbox, or \
-                 depending on a field.",
+                "Highlight text to include it only when you tick a checkbox, or when a field \
+                 has a certain answer.",
                 add_optional,
                 optional,
                 cx,
             ))
+            .when(!advanced.is_empty(), |d| {
+                d.child(group(
+                    "Advanced",
+                    "Older formulas and combined conditions. They still work, but new ones can't be \
+                     added here.",
+                    div(),
+                    advanced,
+                    cx,
+                ))
+            })
             .into_any_element()
     }
 
-    /// Opens the side panel to make the highlighted text of `surface` optional, or to write
-    /// some at the caret.
-    fn make_optional(
-        &mut self,
-        surface: &Entity<TextareaState>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let range = self.highlighted(surface, cx);
-        let text = surface.read(cx).value();
-        let all = tags_with(&self.fields_outside(surface, cx), &text);
-        let target = if !range.is_empty() && body_edit::is_balanced(&all, &range) {
+    /// Opens the side panel to make the highlighted text optional, or to write some at the
+    /// caret.
+    fn make_optional(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let body = self.body.clone();
+        let range = self.highlighted(&body, cx);
+        let text = body.read(cx).value();
+        let target = if !range.is_empty() && body_edit::is_plain(&text[range.clone()]) {
             let source = text[range.clone()].to_owned();
             Target::Wrap(range, source)
         } else {
             Target::New
         };
-        self.open_panel(surface, Open::New(ChipKind::If), target, window, cx);
+        self.open_panel(&body, Open::New(ChipKind::If), target, window, cx);
     }
 
     /// The button that floats at the highlighted text.
@@ -1307,10 +1340,11 @@ impl Library {
             return None;
         }
         let range = self.highlighted(&self.body, cx);
-        if range.is_empty() {
+        let body = self.body.read(cx);
+        // Text that depends on something can't hold more of it.
+        if range.is_empty() || !body_edit::is_plain(&body.value()[range.clone()]) {
             return None;
         }
-        let body = self.body.read(cx);
         let visible = body.input_bounds();
         let start = body.range_to_bounds(&(range.start..range.start))?;
         if start.top() < visible.top() || start.bottom() > visible.bottom() {
@@ -1344,10 +1378,9 @@ impl Library {
                                     .ghost()
                                     .small()
                                     .icon(AppIcon::GitBranch)
-                                    .label("Only include when\u{2026}")
+                                    .label("Make optional")
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        let body = this.body.clone();
-                                        this.make_optional(&body, window, cx)
+                                        this.make_optional(window, cx)
                                     })),
                             ),
                     ),
@@ -1357,18 +1390,23 @@ impl Library {
     }
 
     /// The rows for the fields: the options in the form's order, then everything else in the
-    /// order of the text. And those for the optional text: the checkboxes, then what depends
-    /// on something else. Everything is listed once.
+    /// order of the text. Then those for the optional text, and for formulas and conditions
+    /// that are edited as source. Everything is listed once.
     fn rows_of(
         &self,
         body: &str,
         all: &[Tag],
         cx: &mut Context<Self>,
-    ) -> (Vec<AnyElement>, Vec<AnyElement>) {
+    ) -> (Vec<AnyElement>, Vec<AnyElement>, Vec<AnyElement>) {
         let theme = cx.theme().clone();
         let is_toggle = |f: &Field| matches!(f.kind, FieldKind::Toggle { .. });
         let fields = chips::fields(&self.options, all);
-        let with_texts = placed(&self.options, body);
+        let outermost = body_edit::outermost(&self.options, body);
+        let (with_texts, complex): (Vec<_>, Vec<_>) = placed(&self.options, body)
+            .into_iter()
+            .filter(|p| outermost.contains(&p.range))
+            .partition(|p| body_edit::is_simple(&p.inserts, &fields));
+        let mut advanced: Vec<AnyElement> = Vec::new();
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut optional: Vec<AnyElement> = Vec::new();
         for (i, option) in self.options.iter().enumerate() {
@@ -1389,7 +1427,10 @@ impl Library {
                     Inserts::Texts(field, texts) if *field == name => {
                         Some((p.range.clone(), chips::describe_texts(texts)))
                     }
-                    Inserts::Optional(o) if chips::checkbox_of(o).as_ref() == Some(&name) => {
+                    Inserts::Optional(o)
+                        if body_edit::checkbox_of(o, &self.options)
+                            .is_some_and(|c| c.name == name) =>
+                    {
                         Some((p.range.clone(), chips::optional_excerpt(o, &fields)))
                     }
                     _ => None,
@@ -1481,30 +1522,35 @@ impl Library {
             let shown = match &tag.kind {
                 TagKind::Field { first_use, .. } => *first_use,
                 TagKind::If(_) => {
-                    let block = with_texts.iter().find(|p| p.range.start == tag.range.start);
-                    match block.map(|p| (&p.inserts, p.range.clone())) {
-                        // Listed with its checkbox.
-                        Some((Inserts::Optional(o), _))
-                            if chips::checkbox_of(o).is_some_and(|name| is_option(&name)) => {}
-                        Some((Inserts::Optional(o), range)) => {
-                            let (kind, label) = chips::describe_optional(o, &fields);
-                            let text = chips::optional_excerpt(o, &fields);
-                            optional.push(self.tag_row(
-                                i,
-                                kind.icon(),
-                                label,
-                                Some(text),
-                                range,
-                                cx,
-                            ));
+                    let starts_here = |p: &&Placed| p.range.start == tag.range.start;
+                    if let Some(block) = complex.iter().find(starts_here) {
+                        advanced.push(self.source_row(i, body, block.range.clone(), cx));
+                    } else if let Some(block) = with_texts.iter().find(starts_here) {
+                        let listed = match &block.inserts {
+                            Inserts::Texts(name, _) => is_option(name),
+                            Inserts::Optional(o) => {
+                                body_edit::checkbox_of(o, &self.options).is_some()
+                            }
+                        };
+                        // The others are listed with their option.
+                        if !listed {
+                            let (kind, label) =
+                                chips::block_label(&block.inserts, &self.options, &fields);
+                            let list = match kind {
+                                ChipKind::If => &mut optional,
+                                _ => &mut rows,
+                            };
+                            list.push(self.tag_row(i, kind.icon(), label, block.range.clone(), cx));
                         }
-                        Some((Inserts::Texts(name, _), _)) if is_option(name) => {}
-                        // A dropdown with its texts, that isn't an option.
-                        Some((inserts, range)) => {
-                            let (kind, label) = chips::block_label(inserts, &fields);
-                            rows.push(self.tag_row(i, kind.icon(), label, None, range, cx));
-                        }
-                        None => {}
+                    }
+                    false
+                }
+                TagKind::Formula(_) => {
+                    // One inside a condition is edited with it.
+                    let inside =
+                        |o: &Range<usize>| o.start <= tag.range.start && tag.range.end <= o.end;
+                    if !outermost.iter().any(inside) {
+                        advanced.push(self.source_row(i, body, tag.range.clone(), cx));
                     }
                     false
                 }
@@ -1513,11 +1559,23 @@ impl Library {
             };
             if shown {
                 let icon = ChipKind::of(&tag.kind).icon();
-                let label = chips::label(&tag.kind, &fields);
-                rows.push(self.tag_row(i, icon, label, None, tag.range.clone(), cx));
+                let label = chips::label(&tag.kind);
+                rows.push(self.tag_row(i, icon, label, tag.range.clone(), cx));
             }
         }
-        (rows, optional)
+        (rows, optional, advanced)
+    }
+
+    /// A row for a formula or condition that's edited as source.
+    fn source_row(
+        &self,
+        index: usize,
+        body: &str,
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = chips::describe_source(&body[range.clone()]);
+        self.tag_row(index, ChipKind::Advanced.icon(), label, range, cx)
     }
 
     /// A row for a tag in the text.
@@ -1526,15 +1584,11 @@ impl Library {
         index: usize,
         icon: AppIcon,
         label: String,
-        detail: Option<String>,
         range: Range<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         list_row(("tag", index), icon, label, theme)
-            .when_some(detail, |d, text| {
-                d.child(row_detail(text, theme.muted_foreground))
-            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 let body = this.body.clone();
                 this.edit_tag(&body, range.clone(), window, cx)

@@ -1,6 +1,6 @@
-//! Conditions as rows ("tone is Formal", "notes is filled in"), so the editor can offer a
-//! builder instead of a formula. [`Condition::from_source`] reads back exactly what
-//! [`Condition::to_source`] writes; any other formula is `None` and is edited as a formula.
+//! Conditions as rows ("tone is Formal", "notes is filled in"), so the editor can tell what
+//! decides about a text. [`Condition::from_source`] reads back exactly what
+//! [`Condition::to_source`] writes; any other formula is `None`.
 
 use super::func;
 use super::syntax::{BinOp, Expr, Node, UnOp};
@@ -44,8 +44,8 @@ impl RuleOp {
         match self {
             Self::Is => "is",
             Self::IsNot => "is not",
-            Self::Contains => "contains",
-            Self::NotContains => "doesn't contain",
+            Self::Contains => "includes",
+            Self::NotContains => "doesn't include",
             Self::IsEmpty => "is left empty",
             Self::IsFilled => "is filled in",
             Self::IsOn => "is ticked",
@@ -173,7 +173,7 @@ impl Condition {
             .join(join)
     }
 
-    /// The rules for a formula, if it's one the builder can show.
+    /// The rules for a formula, if it can be read as rules.
     pub fn from_source(src: &str) -> Option<Self> {
         let expr = Expr::parse(src).ok()?;
         let any = matches!(expr.root, Node::Binary(BinOp::Or, ..));

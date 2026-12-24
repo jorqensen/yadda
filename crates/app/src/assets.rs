@@ -115,7 +115,6 @@ const ICONS: &[(&str, &[u8])] = icons![
     "search",
     "settings-2",
     "settings",
-    "sigma",
     "sort-ascending",
     "sort-descending",
     "square-terminal",

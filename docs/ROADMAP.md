@@ -280,6 +280,29 @@ Replaces M11's way of making text conditional. The grammar, the form and `snippe
 
 ---
 
+## M14: Simpler logic
+
+The editor had grown into a small programming environment: formulas, a condition builder, and all of it nested. It
+now offers only what reads at a glance. Scripts may come later for the rest (see M10); until then no new logic.
+
+- **What the editor offers.** Fields, automatic values, optional text (and what to insert otherwise), and a dropdown
+  with a text per choice. Those texts can hold fields, but no conditions or formulas, so nothing is nested.
+- **What decides about optional text.** One thing: a checkbox made on the spot, or one field's answer (`Tone is
+  Formal`, `Phone is filled in`), picked and never written. There's no "and"/"or". This replaces M11's formula
+  editor and M12's rule builder.
+- **A path to follow.** The panel for optional text reads from the top as steps on a line: When (`Status` `is`
+  `Overdue`, picked from menus, with "New checkbox" first), Insert, Otherwise ("insert nothing" until something is
+  added). If more is needed later, it's more steps on the same path ("and" lines under When, another When + Insert
+  as an `{{#elif}}`), never something nested. The grammar has both already.
+- **Another place.** A checkbox or dropdown can decide about several texts: "Use at the cursor too" in its panel.
+- **Advanced.** The grammar still has formulas and combined conditions, so older snippets insert the same. In
+  the editor each is one "Advanced" chip, edited as its source and listed in a group of its own that only shows
+  when there are any (`body_edit::is_simple` decides).
+- **If scripts are added,** they replace the formula language: one named chip that gets the form's answers and
+  returns text, with its code in its own editor.
+
+---
+
 ## M10: Next roadmap section
 
 Plan: the installer (Inno Setup or WiX) and portable build, code signing, the final default hotkey, import/

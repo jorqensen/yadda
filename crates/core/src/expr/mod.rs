@@ -22,6 +22,5 @@ mod rule;
 mod syntax;
 
 pub(crate) use eval::{Env, Val};
-pub use func::{Category, FUNCTIONS, Function};
 pub use rule::{Condition, Rule, RuleOp};
 pub use syntax::{Expr, ExprError};

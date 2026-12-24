@@ -187,9 +187,9 @@ impl Template {
         walk.visible
     }
 
-    /// Evaluates a formula against this template's fields, for showing a live result while
-    /// it's edited. Errors are short messages.
-    pub fn evaluate(
+    /// Evaluates a formula against this template's fields. Errors are short messages.
+    #[cfg(test)]
+    pub(crate) fn evaluate(
         &self,
         formula: &str,
         values: &Values,

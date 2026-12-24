@@ -5,8 +5,10 @@ use std::cmp::Reverse;
 use std::ops::Range;
 
 use super::chips;
-use snippets_core::expr::{Condition, Expr, RuleOp};
-use snippets_core::{Block, Field, Tag, TagKind, blocks, placed, reads, tags_with};
+use snippets_core::expr::{Condition, Expr, Rule, RuleOp};
+use snippets_core::{
+    Block, Field, FieldKind, Inserts, Optional, Tag, TagKind, blocks, placed, reads, tags_with,
+};
 
 /// A chip can't hold line breaks or tabs, so inside one the editor's text has these
 /// (private use) characters instead.
@@ -314,7 +316,7 @@ pub fn is_block_tag(tag: &Tag) -> bool {
 }
 
 /// A one-line summary of `range`, with tags as their labels.
-pub fn excerpt(body: &str, all: &[Tag], fields: &[Field], range: Range<usize>) -> String {
+pub fn excerpt(body: &str, all: &[Tag], range: Range<usize>) -> String {
     let mut out = String::new();
     let mut at = range.start;
     for tag in all
@@ -323,7 +325,7 @@ pub fn excerpt(body: &str, all: &[Tag], fields: &[Field], range: Range<usize>) -
     {
         out.push_str(body.get(at..tag.range.start).unwrap_or(""));
         if !chips::is_silent(&tag.kind) {
-            out.push_str(&chips::label(&tag.kind, fields));
+            out.push_str(&chips::label(&tag.kind));
         }
         at = tag.range.end;
     }
@@ -331,22 +333,47 @@ pub fn excerpt(body: &str, all: &[Tag], fields: &[Field], range: Range<usize>) -
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Whether `range` holds only whole if-blocks, so it can be wrapped in another one.
-pub fn is_balanced(all: &[Tag], range: &Range<usize>) -> bool {
-    let mut depth = 0usize;
-    for tag in all
+/// Whether `text` holds no conditions or formulas: what a text that's inserted only
+/// sometimes can hold in the editor, so they're never inside each other.
+pub fn is_plain(text: &str) -> bool {
+    !tags_with(&[], text)
         .iter()
-        .filter(|t| t.range.start >= range.start && t.range.end <= range.end)
-    {
-        match tag.kind {
-            TagKind::If(_) => depth += 1,
-            TagKind::ElseIf(_) | TagKind::Else if depth == 0 => return false,
-            TagKind::EndIf if depth == 0 => return false,
-            TagKind::EndIf => depth -= 1,
-            _ => {}
+        .any(|t| is_block_tag(t) || matches!(t.kind, TagKind::Formula(_)))
+}
+
+/// Whether the editor has settings for an if-block: optional text that one answer among
+/// `fields` decides about, or a dropdown's texts. Any other is edited as source.
+pub fn is_simple(inserts: &Inserts, fields: &[Field]) -> bool {
+    match inserts {
+        Inserts::Texts(_, texts) => {
+            texts.choices.iter().all(|(_, text)| is_plain(text)) && is_plain(&texts.other)
+        }
+        Inserts::Optional(optional) => {
+            rule_of(optional, fields).is_some()
+                && is_plain(&optional.text)
+                && is_plain(&optional.otherwise)
         }
     }
-    depth == 0
+}
+
+/// The one answer that decides about optional text, if the editor can offer it.
+pub fn rule_of(optional: &Optional, fields: &[Field]) -> Option<Rule> {
+    let rules = Condition::from_source(&optional.condition)?.rules;
+    let [rule] = <[Rule; 1]>::try_from(rules).ok()?;
+    let field = fields.iter().find(|f| f.name == rule.field)?;
+    let known = match &field.kind {
+        FieldKind::Select { options, .. } | FieldKind::Multi { options, .. } => {
+            !rule.op.takes_value() || options.contains(&rule.value)
+        }
+        _ => true,
+    };
+    (known && RuleOp::for_field(&field.kind).contains(&rule.op)).then_some(rule)
+}
+
+/// The checkbox among `options` that decides about optional text by being ticked.
+pub fn checkbox_of<'a>(optional: &Optional, options: &'a [Field]) -> Option<&'a Field> {
+    let rule = rule_of(optional, options).filter(|r| r.op == RuleOp::IsOn)?;
+    options.iter().find(|f| f.name == rule.field)
 }
 
 /// `body` without the option `name`: conditions on it go but keep their text, and so do
@@ -551,20 +578,39 @@ mod tests {
     fn excerpts_read_as_text() {
         let body = "a\n{{n label=\"Name\"}} {{#if n}}b{{/if}}";
         let all = tags(body);
-        let fields = chips::fields(&[], &all);
-        assert_eq!(excerpt(body, &all, &fields, 0..body.len()), "a Name b");
+        assert_eq!(excerpt(body, &all, 0..body.len()), "a Name b");
     }
 
     #[test]
-    fn only_whole_blocks_can_be_wrapped() {
-        let body = "1{{#if x}}2{{#else}}3{{/if}}4";
-        let all = tags(body);
-        let at = |s: &str| body.find(s).unwrap();
-        assert!(is_balanced(&all, &(0..body.len())));
-        assert!(is_balanced(&all, &(at("2")..at("2") + 1)));
-        assert!(!is_balanced(&all, &(0..at("2"))));
-        assert!(!is_balanced(&all, &(at("2")..at("3"))));
-        assert!(!is_balanced(&all, &(at("3")..body.len())));
+    fn tells_simple_blocks_from_advanced_ones() {
+        let options = snippets_core::option_fields(&[
+            "{{ps:toggle}}".to_owned(),
+            "{{t:select options=\"A|B\"}}".to_owned(),
+        ]);
+        let simple = |body: &str| {
+            let fields = chips::fields(&options, &tags_with(&options, body));
+            is_simple(&placed(&options, body)[0].inserts, &fields)
+        };
+        assert!(simple("{{#if ps}}a {{name}} {{@date}}{{#else}}b{{/if}}"));
+        assert!(simple(
+            "{{#if t = \"A\"}}a{{#elif t = \"B\"}}{{x}}{{#else}}c{{/if}}"
+        ));
+        for body in [
+            "{{#if not ps}}a{{/if}}",
+            "{{#if t = \"A\"}}a{{/if}}",
+            "{{#if not isempty(phone)}}Call {{phone}}{{/if}}",
+        ] {
+            assert!(simple(body), "{body}");
+        }
+        for body in [
+            "{{#if t = \"gone\"}}a{{/if}}",
+            "{{#if len(phone) > 2}}{{phone}}{{/if}}",
+            "{{#if ps and t = \"A\"}}a{{/if}}",
+            "{{#if ps}}{{= upper(\"a\")}}{{/if}}",
+            "{{#if ps}}a{{#else}}{{#if t = \"A\"}}b{{/if}}{{/if}}",
+        ] {
+            assert!(!simple(body), "{body}");
+        }
     }
 
     #[test]

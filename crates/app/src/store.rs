@@ -634,6 +634,25 @@ mod tests {
     }
 
     #[test]
+    fn examples_need_no_source_editing() {
+        use crate::ui::body_edit::{is_plain, is_simple};
+        for example in examples() {
+            for version in example.versions() {
+                let (options, body) = (&version.options, &version.body);
+                let blocks = snippets_core::placed(options, body);
+                let all = snippets_core::tags_with(options, body);
+                let fields = crate::ui::chips::fields(options, &all);
+                assert!(
+                    blocks.iter().all(|p| is_simple(&p.inserts, &fields)),
+                    "{}",
+                    example.name
+                );
+                assert!(is_plain(body) || !blocks.is_empty(), "{}", example.name);
+            }
+        }
+    }
+
+    #[test]
     fn round_trip_keeps_a_backup() {
         let dir = temp_dir("round-trip");
         let path = dir.join("x.json");
