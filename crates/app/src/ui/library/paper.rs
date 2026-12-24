@@ -230,6 +230,61 @@ pub fn paint_page(
     }
 }
 
+/// What the header shows of where we are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Emblem {
+    /// The top level: a few loose pages.
+    Pages,
+    /// Search results: the same pages, with something found on the front one.
+    Found,
+    /// A folder with this many snippets in it.
+    Folder(usize),
+}
+
+pub const EMBLEM_W: f32 = 48.;
+pub const EMBLEM_H: f32 = 44.;
+
+/// Draws `emblem` like the folders and pages below it, only smaller. `bounds` is
+/// [`EMBLEM_W`] by [`EMBLEM_H`].
+pub fn paint_emblem(bounds: Bounds<Pixels>, emblem: Emblem, tones: &Tones, window: &mut Window) {
+    let part = |x: f32, y: f32, w: f32, h: f32| {
+        Bounds::new(bounds.origin + point(px(x), px(y)), size(px(w), px(h)))
+    };
+    let sheet = |x: f32, y: f32, w: f32, h: f32, degrees: f32| {
+        let middle = point(px(w * 0.5), px(h * 0.5));
+        Sheet::new(part(x, y, w, h), middle, degrees, 3., 6.)
+    };
+    match emblem {
+        Emblem::Pages | Emblem::Found => {
+            sheet(4., 8., 24., 32., -10.).paint(tones, window);
+            sheet(20., 8., 24., 32., 10.).paint(tones, window);
+            let front = sheet(12., 6., 24., 32., 0.);
+            front.paint(tones, window);
+            front.write(5., 13., 14., tones.ink, window);
+            front.write(5., 18., 14., tones.ink, window);
+            front.write(5., 23., 9., tones.ink, window);
+            if emblem == Emblem::Found {
+                front.write(5., 18., 9., tones.field, window);
+            }
+        }
+        Emblem::Folder(count) => {
+            let back = part(0., 10., EMBLEM_W, EMBLEM_H - 10.);
+            window.paint_quad(gpui::fill(back, tones.back).corner_radii(px(6.)));
+            // From the back to the front one; each lies its own way.
+            let shown = count.min(3);
+            for i in (0..shown).rev() {
+                let degrees = [-1.5, 4., -5.][i];
+                let behind = (shown - 1 - i) as f32;
+                sheet(6., 3. + 4. * behind, 36., 30., degrees).paint(tones, window);
+            }
+            let pocket = |raise: f32| part(0., 23. - raise, EMBLEM_W, EMBLEM_H - 23. + raise);
+            for (raise, tone) in [(1., tones.pocket_edge), (0., tones.pocket)] {
+                window.paint_quad(gpui::fill(pocket(raise), tone).corner_radii(px(6.)));
+            }
+        }
+    }
+}
+
 /// A turned sheet of paper with its top right corner folded.
 struct Sheet {
     bounds: Bounds<Pixels>,

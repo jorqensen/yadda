@@ -9,9 +9,10 @@ use std::ops::Range;
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::input::Input;
 use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex};
 
-use super::paper::{self, Tones};
+use super::paper::{self, Emblem, Tones};
 use super::{Library, chips};
 use crate::store::{FolderRecord, SnippetRecord};
 use crate::ui::icons::AppIcon;
@@ -147,8 +148,8 @@ impl Library {
             .into_any_element()
     }
 
-    /// Where we are (the top level, a folder, or search results), and the search and new
-    /// controls.
+    /// A glance at where we are (the top level, a folder, or search results), and the search
+    /// and new controls.
     fn header(
         &self,
         folder: Option<FolderRecord>,
@@ -157,27 +158,62 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let detail = if searching {
-            format!("{count} of {}", self.store.read(cx).snippets().len())
+        let tones = Tones::new(theme);
+        let store = self.store.read(cx);
+        let total = count_label(store.snippets().len());
+        let (emblem, detail) = if searching {
+            (Emblem::Found, format!("{count} of {total}"))
         } else if folder.is_some() {
-            count_label(count)
+            (Emblem::Folder(count), count_label(count))
         } else {
-            let hotkey = self.store.read(cx).settings().hotkey();
-            format!("Press {hotkey} anywhere to search and insert.")
+            let folders = match store.folders().len() {
+                0 => String::new(),
+                1 => "1 folder \u{b7} ".to_owned(),
+                n => format!("{n} folders \u{b7} "),
+            };
+            let hotkey = store.settings().hotkey();
+            let detail = format!("{folders}{total} \u{b7} {hotkey} to insert anywhere");
+            (Emblem::Pages, detail)
         };
         let in_folder = folder.is_some();
-        let menu = folder.as_ref().map(|f| {
-            let (library, id) = (cx.entity().downgrade(), f.id);
-            Button::new("folder-menu")
-                .ghost()
-                .icon(IconName::Ellipsis)
-                .tooltip("Folder options")
-                .dropdown_menu(move |menu, _, _| folder_menu(menu, id, &library))
-        });
+        let folder_id = folder.as_ref().map(|f| f.id);
         let title = match folder {
             _ if searching => "Results".to_owned(),
             Some(folder) => folder.name,
             None => "Snippets".to_owned(),
+        };
+        let title = div()
+            .min_w_0()
+            .text_2xl()
+            .font_weight(FontWeight::SEMIBOLD)
+            .truncate()
+            .child(SharedString::from(title));
+        // A folder is renamed by its title. The rest of its menu is a right-click away, like on
+        // its tile.
+        let title = match folder_id {
+            None => title.into_any_element(),
+            Some(id) => {
+                let library = cx.entity().downgrade();
+                let hover = theme.muted;
+                h_flex()
+                    .id("folder-title")
+                    .child(
+                        title
+                            .id("folder-name")
+                            // The highlight goes around the name, which stays in line.
+                            .ml(px(-8.))
+                            .px_2()
+                            .rounded(theme.radius)
+                            .cursor_pointer()
+                            .hover(|d| d.bg(hover))
+                            .tooltip(|window, cx| Tooltip::new("Rename folder").build(window, cx))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.folder_dialog(Some(id), false, window, cx)
+                            })),
+                    )
+                    .context_menu(move |menu, _, _| folder_menu(menu, id, &library))
+                    .into_any_element()
+            }
         };
         let search = Input::new(&self.filter)
             .cleanable(true)
@@ -189,7 +225,10 @@ impl Library {
                     .small()
                     .text_color(theme.muted_foreground),
             );
-        let new = Button::new("new").icon(AppIcon::Plus).ghost();
+        let new = Button::new("new")
+            .icon(AppIcon::Plus)
+            .label("New")
+            .rounded_lg();
         // Folders are only at the top level.
         let new = if in_folder {
             new.tooltip("New snippet here")
@@ -208,31 +247,30 @@ impl Library {
             .mx_auto()
             .px_8()
             .pt_7()
-            .pb_4()
-            .gap_1()
+            .pb_5()
+            .gap_2()
+            // On every page, so the title is always in the same place.
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(SharedString::from(title)),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .truncate()
-                            .text_color(theme.muted_foreground)
-                            .child(detail),
-                    ),
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| paper::paint_emblem(bounds, emblem, &tones, window),
+                )
+                .flex_none()
+                .mr_2()
+                .w(px(paper::EMBLEM_W))
+                .h(px(paper::EMBLEM_H)),
             )
-            .child(div().w(px(220.)).flex_none().mx_2().child(search))
+            .child(
+                v_flex().flex_1().min_w_0().gap_0p5().child(title).child(
+                    div()
+                        .text_sm()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(detail),
+                ),
+            )
+            .child(div().w(px(240.)).flex_none().ml_2().child(search))
             .child(new)
-            .children(menu)
     }
 
     /// A folder with its first snippets in it. They're stacked until the mouse is over it;
