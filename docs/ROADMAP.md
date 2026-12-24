@@ -259,6 +259,7 @@ what's inserted where it stands. The grammar, the form and `snippets.json` are u
   spotlight and form windows scale with the text size.
 - **Search.** Opens centered, at the text cursor or at the mouse; lists 6, 8 or 10 results, with or without
   their text. The hotkey is recorded by pressing it, and is given up meanwhile.
+- **Views.** The overview is a grid or a list with one folder or snippet per line, switched in the title bar.
 - Left out: icon packs, window transparency and custom theme files.
 
 ---

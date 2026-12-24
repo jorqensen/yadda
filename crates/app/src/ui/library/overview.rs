@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, App, Context, ElementId, FontWeight, HighlightStyle, MouseButton, SharedString,
-    StyledText, WeakEntity, Window, canvas, div, point, prelude::*, px,
+    StyledText, WeakEntity, Window, canvas, div, point, prelude::*, px, relative,
 };
 use std::ops::Range;
 
@@ -14,6 +14,7 @@ use gpui_component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex
 
 use super::paper::{self, Emblem, Tones};
 use super::{Library, chips};
+use crate::settings::LibraryView;
 use crate::store::{FolderRecord, SnippetRecord};
 use crate::ui::em;
 use crate::ui::icons::AppIcon;
@@ -28,6 +29,10 @@ const LABEL_H: f32 = 56.;
 const SLIPS: usize = 3;
 /// Low, since there can be hundreds: laid out like the part of a folder with its name.
 const TILE_H: f32 = 60.;
+/// A folder or snippet in the list view.
+const ROW_H: f32 = 44.;
+/// How much of a row its name takes, so what follows lines up.
+const ROW_NAME: f32 = 0.32;
 /// How much of its text a folder's first slip starts with; what doesn't fit is cut off.
 const EXCERPT_LINES: usize = 8;
 
@@ -75,6 +80,7 @@ impl Library {
         let folder = self.browsed_folder(cx).filter(|_| !searching);
         let snippets = self.listed(cx);
         let count = snippets.len();
+        let rows = self.store.read(cx).settings().library_view == LibraryView::List;
 
         let folders: Vec<AnyElement> = if searching || folder.is_some() {
             Vec::new()
@@ -82,7 +88,13 @@ impl Library {
             let folders = self.store.read(cx).folders().to_vec();
             folders
                 .into_iter()
-                .map(|f| self.folder_tile(f, &theme, window, cx))
+                .map(|f| {
+                    if rows {
+                        self.folder_row(f, &theme, window, cx)
+                    } else {
+                        self.folder_tile(f, &theme, window, cx)
+                    }
+                })
                 .collect()
         };
         let has_folders = !folders.is_empty();
@@ -101,11 +113,22 @@ impl Library {
         });
         let tiles: Vec<_> = snippets
             .into_iter()
-            .map(|s| self.snippet_tile(s, searching, &theme, window, cx))
+            .map(|s| self.snippet_tile(s, rows, searching, &theme, window, cx))
             .collect();
         // A list is quicker to scan for results.
-        let list = if searching { v_flex() } else { grid() };
-        let list = list.gap_y_3().children(tiles);
+        let list = if rows {
+            v_flex().gap_1()
+        } else if searching {
+            v_flex().gap_3()
+        } else {
+            grid().gap_y_3()
+        };
+        let list = list.children(tiles);
+        let folder_list = if rows {
+            v_flex().gap_1()
+        } else {
+            grid().gap_y_5()
+        };
 
         v_flex()
             .size_full()
@@ -132,7 +155,7 @@ impl Library {
                                     v_flex()
                                         .gap_3()
                                         .child(caption("Folders", &theme))
-                                        .child(grid().gap_y_5().children(folders)),
+                                        .child(folder_list.children(folders)),
                                 )
                             })
                             .when(count > 0, |d| {
@@ -352,26 +375,7 @@ impl Library {
                             .child(count_label(count)),
                     ),
             )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap_1p5()
-                    // Pressing a button doesn't also open the folder.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        round_button(("folder-new", id), AppIcon::Plus, 32., cx)
-                            .tooltip("New snippet here")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.create_in(Some(id), window, cx)
-                            })),
-                    )
-                    .child({
-                        let library = library.clone();
-                        round_button(("folder-options", id), IconName::Ellipsis, 32., cx)
-                            .tooltip("Folder options")
-                            .dropdown_menu(move |menu, _, _| folder_menu(menu, id, &library))
-                    }),
-            );
+            .child(folder_buttons(id, false, cx));
         div()
             .id(ElementId::NamedInteger("folder".into(), id))
             .relative()
@@ -406,11 +410,52 @@ impl Library {
             .into_any_element()
     }
 
-    /// A snippet: a small page beside its name and a line of its text. The page moves a little
-    /// when the mouse is over it. With `show_folder` it says which folder it's in.
+    /// A folder on one line.
+    fn folder_row(
+        &self,
+        folder: FolderRecord,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = folder.id;
+        let (position, on_hover) = paper::hover(
+            ("folder-row-hover", id).into(),
+            paper::PAGE_TIME,
+            window,
+            cx,
+        );
+        let library = cx.entity().downgrade();
+        let snippets = self.store.read(cx).snippets().iter();
+        let count = snippets.filter(|s| s.folder == Some(id)).count();
+        row(position, theme)
+            .id(ElementId::NamedInteger("folder".into(), id))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .justify_center()
+                    .w(px(paper::PAGE_W))
+                    .child(Icon::new(AppIcon::Folder).text_color(theme.muted_foreground)),
+            )
+            .child(row_text(
+                &folder.name,
+                SharedString::from(count_label(count)),
+                theme,
+            ))
+            .child(folder_buttons(id, true, cx))
+            .on_hover(on_hover)
+            .on_click(cx.listener(move |this, _, _, cx| this.browse(Some(id), cx)))
+            .context_menu(move |menu, _, _| folder_menu(menu, id, &library))
+            .into_any_element()
+    }
+
+    /// A snippet: a small page beside its name and a line of its text, which are on the same
+    /// line in a `compact` one. The page moves a little when the mouse is over it. With
+    /// `show_folder` it says which folder it's in.
     fn snippet_tile(
         &self,
         record: SnippetRecord,
+        compact: bool,
         show_folder: bool,
         theme: &Theme,
         window: &mut Window,
@@ -428,16 +473,26 @@ impl Library {
             .filter(|_| show_folder)
             .and_then(|f| self.store.read(cx).folder(f))
             .map(|f| SharedString::from(f.name.clone()));
-        h_flex()
+        let text = with_labels(line, labels);
+        let text = if compact {
+            row_text(&record.name, text, theme).into_any_element()
+        } else {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(name_line(&record.name))
+                .child(
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(text),
+                )
+                .into_any_element()
+        };
+        row(position, theme)
             .id(ElementId::NamedInteger("snippet".into(), id))
-            .min_w_0()
-            .h(px(TILE_H))
-            .flex_none()
-            .px_3()
-            .gap_3()
-            .rounded(px(10.))
-            .bg(tones.tile(position))
-            .cursor_pointer()
+            .when(!compact, |d| d.h(px(TILE_H)))
             .child(
                 canvas(
                     |_, _, _| {},
@@ -449,19 +504,7 @@ impl Library {
                 .w(px(paper::PAGE_W))
                 .h(px(paper::PAGE_H)),
             )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(name_line(&record.name))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(with_labels(line, labels)),
-                    ),
-            )
+            .child(text)
             .children(folder.map(|f| note(AppIcon::Folder, f, theme)))
             .children(languages_note(&record, theme))
             .child(snippet_options(id, &library, cx))
@@ -502,6 +545,68 @@ impl Slip {
             degrees: paper::mix(closed, opened, open),
         }
     }
+}
+
+/// What a folder or snippet lies on, lit by `position` (0 to 1).
+fn row(position: f32, theme: &Theme) -> gpui::Div {
+    h_flex()
+        .min_w_0()
+        .h(px(ROW_H))
+        .flex_none()
+        .px_3()
+        .gap_3()
+        .rounded(px(10.))
+        .bg(Tones::new(theme).tile(position))
+        .cursor_pointer()
+}
+
+/// A name with `detail` after it, on one line.
+fn row_text(name: &str, detail: impl IntoElement, theme: &Theme) -> gpui::Div {
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_4()
+        .child(
+            div()
+                .flex_none()
+                .w(relative(ROW_NAME))
+                .child(name_line(name)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(detail),
+        )
+}
+
+/// Folder `id`'s buttons: a new snippet in it, and its menu.
+fn folder_buttons(id: u64, compact: bool, cx: &mut Context<Library>) -> impl IntoElement + use<> {
+    let library = cx.entity().downgrade();
+    let button = |name: &'static str, icon: Icon| {
+        let size = if compact { 26. } else { 32. };
+        round_button((name, id), icon, size, cx).when(compact, |b| b.small())
+    };
+    h_flex()
+        .flex_none()
+        .gap_1p5()
+        // Pressing a button doesn't also open the folder.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            button("folder-new", AppIcon::Plus.into())
+                .tooltip("New snippet here")
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.create_in(Some(id), window, cx)),
+                ),
+        )
+        .child(
+            button("folder-options", IconName::Ellipsis.into())
+                .tooltip("Folder options")
+                .dropdown_menu(move |menu, _, _| folder_menu(menu, id, &library)),
+        )
 }
 
 /// The button with snippet `id`'s menu.

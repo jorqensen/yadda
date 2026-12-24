@@ -1,11 +1,14 @@
-//! The way back, the path to what's shown, and the settings. They're in the window's title bar,
-//! so they're in the same place on every page.
+//! The way back, the path to what's shown, how the overview shows it, and the settings. They're
+//! in the window's title bar, so they're in the same place on every page.
 
-use gpui::{Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
+use gpui::{Anchor, Context, Entity, FontWeight, IntoElement, SharedString, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, h_flex};
+use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Side, Sizable, h_flex};
 
 use super::{CloseSnippet, Library, Page};
+use crate::settings::LibraryView;
+use crate::store::Store;
 use crate::ui::icons::AppIcon;
 
 impl Library {
@@ -54,6 +57,10 @@ impl Library {
                 .on_click(cx.listener(move |this, _, window, cx| this.leave_to(folder, window, cx)))
         };
         let at_top = current.is_none();
+        // Only where it changes something: search results are always a list.
+        let browsing = self.page == Page::Snippets
+            && self.selected.is_none()
+            && self.filter.read(cx).value().trim().is_empty();
         h_flex()
             .flex_1()
             .min_w_0()
@@ -99,6 +106,20 @@ impl Library {
                     ),
             })
             .child(div().flex_1())
+            .when(browsing, |d| {
+                let store = self.store.clone();
+                d.child(
+                    div().occlude().flex_none().mr_1().child(
+                        Button::new("nav-layout")
+                            .ghost()
+                            .icon(IconName::LayoutDashboard)
+                            .tooltip("Layout")
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                                layout_menu(menu, &store, cx)
+                            }),
+                    ),
+                )
+            })
             .child(
                 div().occlude().flex_none().child(
                     Button::new("nav-settings")
@@ -112,4 +133,28 @@ impl Library {
                 ),
             )
     }
+}
+
+/// The ways to show the overview, with the current one checked.
+fn layout_menu(menu: PopupMenu, store: &Entity<Store>, cx: &Context<PopupMenu>) -> PopupMenu {
+    let current = store.read(cx).settings().library_view;
+    [
+        ("Grid", AppIcon::LayoutGrid, LibraryView::Grid),
+        ("List", AppIcon::List, LibraryView::List),
+    ]
+    .into_iter()
+    // On the right, so it doesn't replace the icon.
+    .fold(menu.check_side(Side::Right), |menu, (name, icon, view)| {
+        let store = store.clone();
+        menu.item(
+            PopupMenuItem::new(name)
+                .icon(icon)
+                .checked(view == current)
+                .on_click(move |_, _, cx| {
+                    store.update(cx, |store, cx| {
+                        store.update_settings(|s| s.library_view = view, cx)
+                    });
+                }),
+        )
+    })
 }

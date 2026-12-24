@@ -79,6 +79,8 @@ const ICONS: &[(&str, &[u8])] = icons![
     "inspector",
     "keyboard",
     "layout-dashboard",
+    "layout-grid",
+    "list",
     "list-checks",
     "loader-circle",
     "loader",

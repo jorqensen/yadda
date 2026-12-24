@@ -33,6 +33,7 @@ pub struct Settings {
     pub font: Option<String>,
     pub text_size: TextSize,
     pub animations: Animations,
+    pub library_view: LibraryView,
     pub search_position: SearchPosition,
     /// How many snippets the search lists.
     pub search_results: usize,
@@ -56,6 +57,7 @@ impl Default for Settings {
             font: None,
             text_size: TextSize::Default,
             animations: Animations::System,
+            library_view: LibraryView::Grid,
             search_position: SearchPosition::Center,
             search_results: 6,
             search_shows_text: true,
@@ -126,6 +128,15 @@ pub enum Animations {
     System,
     On,
     Off,
+}
+
+/// How the main window shows folders and snippets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LibraryView {
+    Grid,
+    /// One per line.
+    List,
 }
 
 /// Where the search opens.
@@ -209,6 +220,7 @@ mod tests {
         assert_eq!(s.dark_theme, DEFAULT);
         assert_eq!(s.search_results(), 6);
         assert!(s.search_shows_text);
+        assert_eq!(s.library_view, LibraryView::Grid);
     }
 
     #[test]
