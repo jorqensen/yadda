@@ -103,7 +103,7 @@ impl Library {
             .collect();
         // A list is quicker to scan for results.
         let list = if searching { v_flex() } else { grid() };
-        let list = list.gap_3().children(tiles);
+        let list = list.gap_y_3().children(tiles);
 
         v_flex()
             .size_full()
@@ -130,7 +130,7 @@ impl Library {
                                     v_flex()
                                         .gap_3()
                                         .child(caption("Folders", &theme))
-                                        .child(grid().gap_5().children(folders)),
+                                        .child(grid().gap_y_5().children(folders)),
                                 )
                             })
                             .when(count > 0, |d| {
@@ -576,8 +576,9 @@ fn round_button(id: impl Into<ElementId>, icon: impl Into<Icon>, size: f32, cx: 
         .icon(icon.into())
 }
 
+/// Folders and snippets share its columns, so they line up.
 fn grid() -> gpui::Div {
-    div().grid().grid_cols(COLUMNS)
+    div().grid().grid_cols(COLUMNS).gap_x_5()
 }
 
 fn name_line(name: &str) -> impl IntoElement + use<> {
