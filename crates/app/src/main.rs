@@ -84,6 +84,7 @@ fn main() -> ExitCode {
     let handler_cx = gpui_cx.clone();
     let shell = Shell::new(
         store.settings().hotkey(),
+        store.settings().hotkey_scope(),
         "Snippets",
         move |event| match event {
             ShellEvent::Hotkey => {

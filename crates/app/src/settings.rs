@@ -1,7 +1,7 @@
 //! User settings, stored as `settings.json` in the data dir.
 
 use serde::{Deserialize, Serialize};
-use snippets_win::{Hotkey, Options, Strategy};
+use snippets_win::{Hotkey, HotkeyScope, Options, Strategy};
 
 use crate::ui::palette::DEFAULT;
 
@@ -22,6 +22,10 @@ pub const AUTOSTART_NAME: &str = "snippets-rust";
 pub struct Settings {
     /// Text form, e.g. `Ctrl+Shift+F10`, so the file stays readable and hand-editable.
     pub hotkey: String,
+    pub hotkey_mode: HotkeyMode,
+    /// The apps for each `hotkey_mode`, by exe name, e.g. `chrome.exe`.
+    pub hotkey_only_in: Vec<String>,
+    pub hotkey_except_in: Vec<String>,
     /// Light or dark; which themes those are is set below.
     pub theme: ThemePref,
     /// Ids from `ui::palette`. An unknown one means the default.
@@ -53,6 +57,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             hotkey: DEFAULT_HOTKEY.to_string(),
+            hotkey_mode: HotkeyMode::Everywhere,
+            hotkey_only_in: Vec::new(),
+            hotkey_except_in: Vec::new(),
             theme: ThemePref::System,
             light_theme: DEFAULT.to_owned(),
             dark_theme: DEFAULT.to_owned(),
@@ -71,6 +78,17 @@ impl Default for Settings {
             preferred_language: None,
         }
     }
+}
+
+/// Where the hotkey works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HotkeyMode {
+    Everywhere,
+    /// Only while one of the listed apps is active.
+    Only,
+    /// Everywhere but in the listed apps.
+    Except,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +203,31 @@ impl Settings {
         })
     }
 
+    pub fn hotkey_scope(&self) -> HotkeyScope {
+        match self.hotkey_mode {
+            HotkeyMode::Everywhere => HotkeyScope::Everywhere,
+            HotkeyMode::Only => HotkeyScope::Only(self.hotkey_only_in.clone()),
+            HotkeyMode::Except => HotkeyScope::Except(self.hotkey_except_in.clone()),
+        }
+    }
+
+    /// The apps for the current mode.
+    pub fn hotkey_apps(&self) -> &[String] {
+        match self.hotkey_mode {
+            HotkeyMode::Everywhere => &[],
+            HotkeyMode::Only => &self.hotkey_only_in,
+            HotkeyMode::Except => &self.hotkey_except_in,
+        }
+    }
+
+    pub fn hotkey_apps_mut(&mut self) -> Option<&mut Vec<String>> {
+        match self.hotkey_mode {
+            HotkeyMode::Everywhere => None,
+            HotkeyMode::Only => Some(&mut self.hotkey_only_in),
+            HotkeyMode::Except => Some(&mut self.hotkey_except_in),
+        }
+    }
+
     /// The number of results, kept to what fits on a screen if the file was edited by hand.
     pub fn search_results(&self) -> usize {
         self.search_results.clamp(1, 12)
@@ -230,6 +273,7 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
         assert_eq!(s.theme, ThemePref::Dark);
         assert_eq!(s.hotkey, "Ctrl+Shift+F10");
+        assert_eq!(s.hotkey_scope(), HotkeyScope::Everywhere);
         assert_eq!(s.insert_method, InsertMethod::Paste);
         assert_eq!(s.dark_theme, DEFAULT);
         assert_eq!(s.search_results(), 6);
@@ -237,6 +281,21 @@ mod tests {
         assert_eq!(s.form_position, FormPosition::Center);
         assert!(!s.form_always_on_top);
         assert_eq!(s.library_view, LibraryView::Grid);
+    }
+
+    #[test]
+    fn hotkey_modes_have_their_own_apps() {
+        let mut s = Settings::default();
+        assert!(s.hotkey_apps_mut().is_none());
+        s.hotkey_mode = HotkeyMode::Only;
+        s.hotkey_apps_mut().unwrap().push("chrome.exe".into());
+        assert_eq!(
+            s.hotkey_scope(),
+            HotkeyScope::Only(vec!["chrome.exe".into()])
+        );
+        s.hotkey_mode = HotkeyMode::Except;
+        assert!(s.hotkey_apps().is_empty());
+        assert_eq!(s.hotkey_scope(), HotkeyScope::Except(Vec::new()));
     }
 
     #[test]

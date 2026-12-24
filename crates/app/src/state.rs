@@ -12,7 +12,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use snippets_win::{Hotkey, HotkeyError, Shell, ShellEvent};
 
 use crate::engine::Command;
-use crate::settings::{Animations, ThemePref};
+use crate::settings::{Animations, Settings, ThemePref};
 use crate::store::Store;
 use crate::ui::form::{self, Form};
 use crate::ui::library::Page;
@@ -242,6 +242,14 @@ pub fn set_hotkey(hotkey: Hotkey, cx: &mut App) -> Result<(), SetHotkeyError> {
         store.update_settings(|s| s.hotkey = hotkey.to_string(), cx)
     });
     Ok(())
+}
+
+/// Changes which apps the hotkey works in, and saves it.
+pub fn change_hotkey_apps(f: impl FnOnce(&mut Settings), cx: &mut App) {
+    let store = cx.global::<AppState>().store.clone();
+    store.update(cx, |store, cx| store.update_settings(f, cx));
+    let scope = store.read(cx).settings().hotkey_scope();
+    cx.global::<AppState>().shell.set_scope(scope);
 }
 
 pub fn hwnd(window: &gpui::Window) -> Option<isize> {

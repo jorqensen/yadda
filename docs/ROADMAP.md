@@ -259,8 +259,8 @@ Replaces M11's way of making text conditional. The grammar, the form and `snippe
 
 ## M13: Appearance and search settings
 
-- **Tabs.** Settings has General (search, inserting, the app itself) and Appearance, in a pill floating
-  at the top.
+- **Tabs.** Settings has General (hotkey, inserting, the app itself), Search & forms and Appearance, in a
+  pill floating at the top.
 - **Themes.** Well-known palettes (Catppuccin, Dracula, Everforest, Gruvbox, Nord, One, Rosé Pine, Solarized,
   Tokyo Night) next to our own, one picked for light and one for dark. Each is 16 colors in `ui/palette.rs`;
   gpui-component derives the rest. An accent color overrides the theme's, in the theme's own shade.
@@ -268,6 +268,9 @@ Replaces M11's way of making text conditional. The grammar, the form and `snippe
   spotlight and form windows scale with the text size.
 - **Search.** Opens centered, at the text cursor or at the mouse; lists 6, 8 or 10 results, with or without
   their text. The hotkey is recorded by pressing it, and is given up meanwhile.
+- **Hotkey per app.** Works everywhere (default), only in the listed apps, or everywhere except in them,
+  matched by exe name. Elsewhere it's unregistered, so the app gets the keys. A `SetWinEventHook` for
+  foreground changes follows the active app, installed only while the hotkey is limited.
 - **Forms.** Open centered where the search was (default) or at the text cursor, optionally always on top
   (off by default).
 - **Views.** The overview is a grid or a list with one folder or snippet per line, switched in the title bar.

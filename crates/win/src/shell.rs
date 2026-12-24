@@ -14,19 +14,26 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW, HICON, IDI_APPLICATION, LoadIconW,
-    MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
-    WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    GWLP_USERDATA, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, HICON, IDI_APPLICATION,
+    KillTimer, LoadIconW, MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_HOTKEY, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
-use crate::Hotkey;
+use crate::apps::{ForegroundWatch, WindowApp, app_of};
+use crate::{Hotkey, HotkeyScope};
 
 const HOTKEY_ID: i32 = 1;
 const TRAY_ID: u32 = 1;
 const WM_TRAY: u32 = WM_APP + 1;
+/// Another window became active.
+const WM_FOREGROUND: u32 = WM_APP + 2;
+/// Looks again at a Store app that was still starting.
+const RECHECK_TIMER: usize = 1;
+const RECHECK_MS: u32 = 200;
+const MAX_RECHECKS: u8 = 15;
 const MENU_OPEN: usize = 1;
 const MENU_SETTINGS: usize = 2;
 const MENU_PAUSE: usize = 3;
@@ -48,6 +55,14 @@ struct State {
     hotkey: Hotkey,
     hotkey_registered: bool,
     paused: bool,
+    /// Given up while a new hotkey is recorded.
+    suspended: bool,
+    scope: HotkeyScope,
+    /// Whether `scope` allows the active app.
+    in_scope: bool,
+    /// Only while `scope` limits the hotkey.
+    watch: Option<ForegroundWatch>,
+    rechecks: u8,
     tooltip: String,
     icon: HICON,
     taskbar_created: u32,
@@ -61,10 +76,11 @@ pub struct Shell {
 }
 
 impl Shell {
-    /// Creates the window and tray icon and registers the hotkey. A hotkey that's taken by
-    /// another app is logged, not fatal.
+    /// Creates the window and tray icon and registers the hotkey for the apps in `scope`.
+    /// A hotkey that's taken by another app is logged, not fatal.
     pub fn new(
         hotkey: Hotkey,
+        scope: HotkeyScope,
         tooltip: &str,
         handler: impl FnMut(ShellEvent) + 'static,
     ) -> Result<Self> {
@@ -101,6 +117,11 @@ impl Shell {
             hotkey,
             hotkey_registered: false,
             paused: false,
+            suspended: false,
+            scope: HotkeyScope::Everywhere,
+            in_scope: true,
+            watch: None,
+            rechecks: 0,
             tooltip: tooltip.to_owned(),
             icon,
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
@@ -109,52 +130,50 @@ impl Shell {
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize) };
         // SAFETY: `state` was just created and is only used on this thread.
         let s = unsafe { &mut *state };
-        if let Err(e) = s.register_hotkey() {
-            log::error!("couldn't register hotkey {hotkey} (taken by another app?): {e}");
-        }
+        s.set_scope(scope);
         s.tray(NIM_ADD);
         Ok(Self { state })
     }
 
     /// Replaces the hotkey. On failure (usually: another app owns that combination) the
-    /// previous hotkey stays registered. While paused, it's only remembered.
+    /// previous hotkey stays registered. While paused or in an app without the hotkey, it's
+    /// only remembered.
     pub fn set_hotkey(&self, hotkey: Hotkey) -> Result<()> {
         // SAFETY: created in `new`, used only on this thread, and no other reference is
         // alive here (this isn't called from inside the window procedure).
         let s = unsafe { &mut *self.state };
-        if s.paused || hotkey == s.hotkey && s.hotkey_registered {
-            s.hotkey = hotkey;
-            return Ok(());
-        }
+        s.suspended = false;
         let previous = s.hotkey;
         s.unregister_hotkey();
         s.hotkey = hotkey;
-        if let Err(e) = s.register_hotkey() {
+        if let Err(e) = s.try_sync_hotkey() {
             s.hotkey = previous;
-            if let Err(e) = s.register_hotkey() {
-                log::error!("couldn't restore hotkey {previous}: {e}");
-            }
+            s.sync_hotkey();
             return Err(e);
         }
         Ok(())
+    }
+
+    /// Changes which apps the hotkey works in.
+    pub fn set_scope(&self, scope: HotkeyScope) {
+        // SAFETY: as in `set_hotkey`.
+        unsafe { &mut *self.state }.set_scope(scope);
     }
 
     /// Gives the hotkey back to other apps, so its keys can be pressed to record a new one.
     /// Undone by [`Self::resume_hotkey`] or a successful [`Self::set_hotkey`].
     pub fn suspend_hotkey(&self) {
         // SAFETY: as in `set_hotkey`.
-        unsafe { &mut *self.state }.unregister_hotkey();
+        let s = unsafe { &mut *self.state };
+        s.suspended = true;
+        s.sync_hotkey();
     }
 
     pub fn resume_hotkey(&self) {
         // SAFETY: as in `set_hotkey`.
         let s = unsafe { &mut *self.state };
-        if !s.paused
-            && !s.hotkey_registered
-            && let Err(e) = s.register_hotkey()
-        {
-            log::error!("couldn't register hotkey {} again: {e}", s.hotkey);
-        }
+        s.suspended = false;
+        s.sync_hotkey();
     }
 
     /// Removes the tray icon. Call it once the app is certain to quit, in case it exits
@@ -181,11 +200,78 @@ impl Drop for Shell {
 }
 
 impl State {
-    fn register_hotkey(&mut self) -> Result<()> {
+    /// Registers the hotkey if it should work right now, or gives it back to other apps.
+    fn try_sync_hotkey(&mut self) -> Result<()> {
+        if self.paused || self.suspended || !self.in_scope {
+            self.unregister_hotkey();
+            return Ok(());
+        }
+        if self.hotkey_registered {
+            return Ok(());
+        }
         let h = self.hotkey;
         unsafe { RegisterHotKey(Some(self.hwnd), HOTKEY_ID, h.modifiers(), u32::from(h.vk)) }?;
         self.hotkey_registered = true;
         Ok(())
+    }
+
+    fn sync_hotkey(&mut self) {
+        if let Err(e) = self.try_sync_hotkey() {
+            log::error!(
+                "couldn't register hotkey {} (taken by another app?): {e}",
+                self.hotkey
+            );
+        }
+    }
+
+    fn set_scope(&mut self, scope: HotkeyScope) {
+        if scope == HotkeyScope::Everywhere {
+            self.watch = None;
+        } else if self.watch.is_none() {
+            match ForegroundWatch::new(self.hwnd, WM_FOREGROUND) {
+                Ok(watch) => self.watch = Some(watch),
+                Err(e) => {
+                    log::error!("can't follow the active app; the hotkey works everywhere: {e}");
+                    self.scope = HotkeyScope::Everywhere;
+                    self.foreground_changed();
+                    return;
+                }
+            }
+        }
+        self.scope = scope;
+        self.foreground_changed();
+    }
+
+    fn foreground_changed(&mut self) {
+        self.rechecks = 0;
+        self.check_foreground();
+    }
+
+    /// Matches the hotkey to the active app.
+    fn check_foreground(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.hwnd), RECHECK_TIMER) };
+        if self.scope == HotkeyScope::Everywhere {
+            self.in_scope = true;
+            self.sync_hotkey();
+            return;
+        }
+        let foreground = unsafe { GetForegroundWindow() };
+        // Nothing is active in the middle of a switch; that one is reported next.
+        let app = if foreground.is_invalid() {
+            WindowApp::Unknown
+        } else {
+            app_of(foreground)
+        };
+        self.in_scope = match &app {
+            WindowApp::Ours => true,
+            WindowApp::Exe(exe) => self.scope.allows(Some(exe)),
+            WindowApp::Starting | WindowApp::Unknown => self.scope.allows(None),
+        };
+        if app == WindowApp::Starting && self.rechecks < MAX_RECHECKS {
+            self.rechecks += 1;
+            unsafe { SetTimer(Some(self.hwnd), RECHECK_TIMER, RECHECK_MS, None) };
+        }
+        self.sync_hotkey();
     }
 
     fn unregister_hotkey(&mut self) {
@@ -225,13 +311,7 @@ impl State {
     fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
         // Unregister while paused so the key combination goes back to other apps.
-        if paused {
-            self.unregister_hotkey();
-        } else if !self.hotkey_registered
-            && let Err(e) = self.register_hotkey()
-        {
-            log::error!("couldn't register hotkey {} on resume: {e}", self.hotkey);
-        }
+        self.sync_hotkey();
         self.tray(NIM_MODIFY);
         self.emit(ShellEvent::Paused(paused));
     }
@@ -291,6 +371,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_HOTKEY if wparam.0 == HOTKEY_ID as usize => {
             unsafe { &mut *ptr }.emit(ShellEvent::Hotkey);
         }
+        WM_FOREGROUND => unsafe { &mut *ptr }.foreground_changed(),
+        WM_TIMER if wparam.0 == RECHECK_TIMER => unsafe { &mut *ptr }.check_foreground(),
         WM_TRAY if lparam.0 as u32 == WM_LBUTTONUP => {
             unsafe { &mut *ptr }.emit(ShellEvent::Open);
         }

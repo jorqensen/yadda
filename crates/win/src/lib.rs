@@ -1,5 +1,6 @@
 //! All Win32 code: text injection, focus, clipboard, caret, hotkey, tray and autostart.
 
+mod apps;
 mod autostart;
 mod caret;
 pub mod clipboard;
@@ -12,6 +13,7 @@ mod process;
 mod shell;
 mod time;
 
+pub use apps::{HotkeyScope, running_apps};
 pub use autostart::set_autostart;
 pub use caret::{CaretLookup, CaretPos, CaretSource, Rect, locate_caret};
 pub use focus::Target;

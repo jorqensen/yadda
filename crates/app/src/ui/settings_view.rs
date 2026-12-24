@@ -7,20 +7,21 @@ use gpui::{
     AnyElement, App, Context, Entity, IntoElement, KeystrokeEvent, SharedString, Subscription,
     Window, div, prelude::*, relative,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::searchable_list::SearchableVec;
 use gpui_component::select::{Select, SelectEvent, SelectState};
 use gpui_component::switch::Switch;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Icon, IndexPath, Sizable, ThemeMode, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, IconName, IndexPath, Sizable, ThemeMode, h_flex, v_flex};
 use snippets_win::{Hotkey, HotkeyError, Shell};
 
 use super::em;
 use super::icons::AppIcon;
 use super::palette::{self, Palette, color};
 use crate::settings::{
-    Accent, Animations, FormPosition, InsertMethod, SearchPosition, Settings, TextSize, ThemePref,
-    apply_autostart,
+    Accent, Animations, FormPosition, HotkeyMode, InsertMethod, SearchPosition, Settings, TextSize,
+    ThemePref, apply_autostart,
 };
 use crate::state::{self, AppState, SetHotkeyError};
 use crate::store::Store;
@@ -34,12 +35,15 @@ const THEME_COLUMNS: u16 = 4;
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     General,
+    /// How the search and form windows open and behave.
+    Windows,
     Appearance,
 }
 
 impl Tab {
-    const ALL: [(Self, AppIcon, &'static str); 2] = [
+    const ALL: [(Self, AppIcon, &'static str); 3] = [
         (Self::General, AppIcon::Settings, "General"),
+        (Self::Windows, AppIcon::Search, "Search & forms"),
         (Self::Appearance, AppIcon::Palette, "Appearance"),
     ];
 }
@@ -277,8 +281,7 @@ impl SettingsView {
         );
         let storage = row("Data folder", data_dir_text, false, open_dir, cx);
         vec![
-            self.search(settings, cx),
-            self.forms(settings, cx),
+            self.hotkey(settings, cx),
             section("Inserting", vec![inserting], cx).into_any_element(),
             section("App", vec![startup, storage], cx).into_any_element(),
         ]
@@ -457,18 +460,56 @@ impl SettingsView {
         }))
     }
 
-    fn search(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
+    fn hotkey(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
         let (hotkey_text, hotkey_error) = match &self.hotkey_status {
             Some((error, message)) => (message.clone(), *error),
             None if self.recording.is_some() => ("Esc cancels.".into(), false),
-            None => (
-                "Opens the search from anywhere. Click to change it.".into(),
-                false,
-            ),
+            None => ("Click the keys to change them.".into(), false),
         };
 
         let hotkey_button = self.hotkey_button(settings.hotkey(), cx);
 
+        let mode_picker = segmented(
+            "hotkey-mode",
+            &[
+                (HotkeyMode::Everywhere, None, "Everywhere"),
+                (HotkeyMode::Only, None, "Only in"),
+                (HotkeyMode::Except, None, "Except in"),
+            ],
+            settings.hotkey_mode,
+            move |mode, cx| state::change_hotkey_apps(|s| s.hotkey_mode = mode, cx),
+            cx,
+        );
+
+        let scope = row(
+            "Where it works",
+            "Everywhere, only in the apps you pick, or everywhere except in them. Other apps get the keys themselves.",
+            false,
+            mode_picker,
+            cx,
+        );
+        // The apps belong to the choice above them, so they share its row.
+        let scope = v_flex()
+            .child(scope)
+            .when(settings.hotkey_mode != HotkeyMode::Everywhere, |d| {
+                d.child(div().px_5().pb_4().child(hotkey_apps(settings, cx)))
+            })
+            .into_any_element();
+
+        let rows = vec![
+            row(
+                "Open the search",
+                hotkey_text,
+                hotkey_error,
+                hotkey_button,
+                cx,
+            ),
+            scope,
+        ];
+        section("Hotkey", rows, cx).into_any_element()
+    }
+
+    fn search(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.clone();
         let position_picker = segmented(
             "position",
@@ -499,7 +540,6 @@ impl SettingsView {
             });
 
         let rows = vec![
-            row("Hotkey", hotkey_text, hotkey_error, hotkey_button, cx),
             row(
                 "Position",
                 "Text cursor uses the mouse instead in apps that don't report theirs, like browsers.",
@@ -594,6 +634,91 @@ impl SettingsView {
 
 fn change(store: &Entity<Store>, f: impl FnOnce(&mut Settings), cx: &mut App) {
     store.update(cx, |store, cx| store.update_settings(f, cx));
+}
+
+/// The apps the hotkey is limited to, each with a button to remove it, and one to add more.
+fn hotkey_apps(settings: &Settings, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let apps = settings.hotkey_apps();
+    let hint = apps.is_empty().then(|| {
+        let (color, text) = if settings.hotkey_mode == HotkeyMode::Only {
+            (
+                theme.danger,
+                "Add an app, or the hotkey only works in Snippets itself.",
+            )
+        } else {
+            (
+                theme.muted_foreground,
+                "No apps yet, so it works everywhere.",
+            )
+        };
+        div().text_xs().text_color(color).child(text)
+    });
+    let listed = apps.to_vec();
+    let add = Button::new("add-hotkey-app")
+        .icon(AppIcon::Plus)
+        .label("Add app")
+        .outline()
+        .small()
+        .dropdown_menu(move |menu, _, _| {
+            let mut open = snippets_win::running_apps();
+            open.retain(|app| !listed.iter().any(|l| l.eq_ignore_ascii_case(app)));
+            if open.is_empty() {
+                return menu.label("No other apps are open");
+            }
+            open.into_iter().fold(
+                menu.max_h(gpui::px(320.))
+                    .scrollable(true)
+                    .label("Open now"),
+                |menu, app| {
+                    menu.item(PopupMenuItem::new(app.clone()).on_click(move |_, _, cx| {
+                        let app = app.clone();
+                        state::change_hotkey_apps(
+                            |s| {
+                                if let Some(apps) = s.hotkey_apps_mut() {
+                                    apps.push(app);
+                                }
+                            },
+                            cx,
+                        )
+                    }))
+                },
+            )
+        });
+    h_flex()
+        .flex_wrap()
+        .gap_1p5()
+        .children(apps.iter().enumerate().map(|(i, app)| {
+            let name = app.clone();
+            h_flex()
+                .h(em(26.))
+                .pl_2p5()
+                .pr_1()
+                .gap_1()
+                .rounded(theme.radius)
+                .bg(theme.muted)
+                .text_sm()
+                .child(app.clone())
+                .child(
+                    Button::new(("remove-hotkey-app", i))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .tooltip("Remove")
+                        .on_click(move |_, _, cx| {
+                            state::change_hotkey_apps(
+                                |s| {
+                                    if let Some(apps) = s.hotkey_apps_mut() {
+                                        apps.retain(|app| *app != name);
+                                    }
+                                },
+                                cx,
+                            )
+                        }),
+                )
+        }))
+        .child(add)
+        .children(hint)
 }
 
 /// For settings that change how the windows look.
@@ -775,6 +900,10 @@ impl Render for SettingsView {
         let settings = self.store.read(cx).settings().clone();
         let (scroll_id, content) = match self.tab {
             Tab::General => ("general", self.general(&settings, cx)),
+            Tab::Windows => (
+                "windows",
+                vec![self.search(&settings, cx), self.forms(&settings, cx)],
+            ),
             Tab::Appearance => ("appearance", self.appearance(&settings, cx)),
         };
         div()
