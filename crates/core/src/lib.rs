@@ -53,7 +53,7 @@ mod template;
 mod text;
 mod write;
 
-pub use choice::{Block, Placed, Texts, blocks, placed};
+pub use choice::{Block, Inserts, Optional, Placed, Texts, blocks, placed};
 pub use date::{Date, DateFormat, DateTime};
 pub use error::{ParseError, ParseErrorKind};
 pub use fuzzy::{Match, Snippet, search};

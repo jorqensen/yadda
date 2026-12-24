@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::ops::Range;
 
 use super::chips;
-use snippets_core::expr::{Condition, RuleOp};
+use snippets_core::expr::{Condition, Expr, RuleOp};
 use snippets_core::{Block, Field, Tag, TagKind, blocks, placed, reads, tags_with};
 
 /// A chip can't hold line breaks or tabs, so inside one the editor's text has these
@@ -21,8 +21,7 @@ pub fn unpack(text: &str) -> String {
     })
 }
 
-/// The editor's text for `body`: every checkbox or dropdown with its texts on one line, to
-/// show as one chip. Also gives where `at` in `body` is in it; inside a chip, that's its end.
+/// The editor's text for `body`: every if-block on one line, to show as one chip. Also gives where `at` in `body` is in it; inside a chip, that's its end.
 pub fn pack(options: &[Field], body: &str, at: usize) -> (String, usize) {
     let mut out = String::with_capacity(body.len());
     let mut copied = 0;
@@ -45,7 +44,7 @@ pub fn pack(options: &[Field], body: &str, at: usize) -> (String, usize) {
     (out, place)
 }
 
-/// Where the checkboxes and dropdowns with texts are that aren't inside another's.
+/// Where the if-blocks are that aren't inside another's.
 pub fn outermost(options: &[Field], text: &str) -> Vec<Range<usize>> {
     let mut out: Vec<Range<usize>> = Vec::new();
     for p in placed(options, text) {
@@ -122,6 +121,29 @@ pub fn definitions(text: &str) -> Vec<(Field, bool)> {
             _ => None,
         })
         .collect()
+}
+
+/// The fields that `texts` use without defining them, and that aren't in `options` either.
+pub fn undefined(options: &[Field], texts: &[String]) -> Vec<String> {
+    let mut known: Vec<String> = options.iter().map(|o| o.name.clone()).collect();
+    let mut used: Vec<String> = Vec::new();
+    for text in texts {
+        for (field, defined) in definitions(text) {
+            let names = if defined { &mut known } else { &mut used };
+            names.push(field.name);
+        }
+        for tag in tags_with(&[], text) {
+            if let TagKind::If(s) | TagKind::ElseIf(s) | TagKind::Formula(s) = &tag.kind
+                && let Ok(formula) = Expr::parse(s)
+            {
+                used.extend(formula.variables().iter().map(|(n, _)| (*n).to_owned()));
+            }
+        }
+    }
+    used.sort();
+    used.dedup();
+    used.retain(|n| !known.contains(n));
+    used
 }
 
 /// `text` for when `name` becomes an option: without a tag that defines it but inserts
@@ -217,13 +239,6 @@ fn contains(block: &Block, index: usize) -> bool {
     block.open == index || block.branches.contains(&index) || block.end == Some(index)
 }
 
-fn has_else(block: &Block, all: &[Tag]) -> bool {
-    block
-        .branches
-        .iter()
-        .any(|&i| matches!(all.get(i).map(|t| &t.kind), Some(TagKind::Else)))
-}
-
 /// The block that the tag at `index` is part of.
 pub fn block_of(all: &[Tag], index: usize) -> Option<Block> {
     blocks(all).into_iter().find(|b| contains(b, index))
@@ -260,23 +275,6 @@ pub fn remove_block(body: &str, all: &[Tag], block: &Block) -> Option<(Range<usi
     };
     let kept = body.get(open.end..first_end)?;
     Some((open.start..end.end, kept.to_owned()))
-}
-
-/// Where to add a branch to a block, and its tag: an "otherwise if" goes before the
-/// `{{#else}}` (or the end), an "otherwise" before the end. `None` if the block already has
-/// an `{{#else}}` and one is asked for, or has no end.
-pub fn add_branch(all: &[Tag], block: &Block, otherwise: bool) -> Option<(usize, String)> {
-    let end = all.get(block.end?)?.range.start;
-    if otherwise {
-        return (!has_else(block, all)).then(|| (end, TagKind::Else.to_tag()));
-    }
-    let before = block
-        .branches
-        .iter()
-        .find(|&&i| matches!(all.get(i).map(|t| &t.kind), Some(TagKind::Else)))
-        .and_then(|&i| all.get(i))
-        .map_or(end, |t| t.range.start);
-    Some((before, TagKind::ElseIf("yes".to_owned()).to_tag()))
 }
 
 /// The range of `selection` to make optional: without line breaks at its ends, so the
@@ -405,7 +403,7 @@ mod tests {
 
     #[test]
     fn packs_fields_with_texts_onto_one_line() {
-        let body = "a\n{{#if o}}b\n\t{{#if o}}\nc{{/if}}{{/if}}\nd {{#if len(x)}}\ne{{/if}}";
+        let body = "a\n{{#if t = \"A\"}}b\n\t{{#if o}}\nc{{/if}}{{#elif t = \"B\"}}x{{/if}}\nd \ne";
         let (packed, at) = pack(&options(), body, body.len() - 1);
         assert_eq!(unpack(&packed), body);
         assert_eq!(packed.matches('\n').count(), 3);
@@ -488,6 +486,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn finds_undefined_fields() {
+        let texts = [
+            "{{#if o and x}}{{b label=\"B\"}}{{c}}{{/if}}".to_owned(),
+            "{{#if b}}{{= len(x) & d}}{{/if}}".to_owned(),
+        ];
+        assert_eq!(undefined(&options(), &texts), ["c", "d", "x"]);
+        assert!(undefined(&[], &["plain {{@date}}".to_owned()]).is_empty());
+    }
+
     const NESTED: &str = "{{t:toggle}}{{#if t}}a{{#if t}}b{{#else}}c{{/if}}{{#elif not t}}d{{/if}}";
 
     #[test]
@@ -523,26 +531,6 @@ mod tests {
             apply(NESTED, remove_block(NESTED, &all, &inner).unwrap()),
             "{{t:toggle}}{{#if t}}ab{{#elif not t}}d{{/if}}"
         );
-    }
-
-    #[test]
-    fn adds_branches() {
-        let body = "{{t:toggle}}{{#if t}}a{{#else}}b{{/if}}";
-        let all = tags(body);
-        let block = block_of(&all, 1).unwrap();
-        assert_eq!(add_branch(&all, &block, true), None);
-        let (at, tag) = add_branch(&all, &block, false).unwrap();
-        let mut out = body.to_owned();
-        out.insert_str(at, &tag);
-        assert_eq!(out, "{{t:toggle}}{{#if t}}a{{#elif yes}}{{#else}}b{{/if}}");
-
-        let body = "{{t:toggle}}{{#if t}}a{{/if}}";
-        let all = tags(body);
-        let block = block_of(&all, 1).unwrap();
-        let (at, tag) = add_branch(&all, &block, true).unwrap();
-        let mut out = body.to_owned();
-        out.insert_str(at, &tag);
-        assert_eq!(out, "{{t:toggle}}{{#if t}}a{{#else}}{{/if}}");
     }
 
     #[test]

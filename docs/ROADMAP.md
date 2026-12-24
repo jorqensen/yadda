@@ -208,19 +208,21 @@ Text Blaze–style dynamic snippets, without making the user write code.
   a formula" covers the rest. Enter applies. Formulas get a live result, field pills and a function
   reference. If-blocks get "Otherwise if"/"Otherwise". Logic chips are magenta, formulas cyan.
 - **Options.** What's only asked (a checkbox, or a dropdown just for choosing a greeting) isn't in the text:
-  it's a global question about the snippet. `options` in `snippets.json` holds one field tag each, shared by
-  every language. To parse or insert, `core` puts the options the text uses in front of it
+  it's a global question about the text. `options` in `snippets.json` holds one field tag each. To parse or insert, `core` puts the options the text uses in front of it
   (`with_options`), so the grammar and the form are unchanged and unused ones aren't asked. Library version
   2; on load, version 1 files get their silent tags moved there (`lift_options`; the old file is kept as
-  `snippets.json.v1`). A tag stays in the text if it's inside a condition or the languages define it
-  differently.
+  `snippets.json.v1`). A tag stays in the text if it's inside a condition.
 - **Optional text.** In the editor, text inside a condition is tinted, starts with a chip naming what it
   depends on and ends with a thin mark. Deleting either chip removes both and keeps the text. A condition on
   lines of its own takes those lines with it when it inserts nothing.
 - **Languages.** A snippet can be written in several languages (`language` + `translations` in
   `snippets.json`; older files load unchanged). They're all equal: no default or main one. In the editor,
-  "Add translation" asks which language to translate to (and, the first time, which one the text is in),
-  suggesting those already used in the library; then there's one tab per language. When inserting, each
+  "Add language" asks which one to add (and, the first time, which one the text is in), suggesting those
+  already used in the library; then there's one tab per language. Each has its own text, fields, options and
+  conditions, as the layout may differ too; a new one starts as a copy of the one shown, or empty. Text
+  pasted from another language brings copies of the options it uses. Library version 3; on load, the options
+  that version 2 shared are copied to each language that uses them (the old file is kept as
+  `snippets.json.v2`). The name is shared, and searching looks at the text in every language. When inserting, each
   step asks one thing: search, then pick the language in the same list (only if there are several, the last
   one picked is preselected), then the form if there are fields. Esc goes back from the languages to the
   search. Languages without text aren't offered. The last pick is remembered for all snippets
@@ -229,21 +231,28 @@ Text Blaze–style dynamic snippets, without making the user write code.
 
 ---
 
-## M12: Fields that hold their text
+## M12: Optional text
 
-Replaces M11's split between form elements and conditions. A snippet is text with fields, and each field decides
-what's inserted where it stands. The grammar, the form and `snippets.json` are unchanged.
+Replaces M11's way of making text conditional. The grammar, the form and `snippets.json` are unchanged.
 
-- **Checkboxes and dropdowns (done).** A checkbox holds the text for ticked and not ticked; a dropdown inserts the
-  choice, or a text per choice. Each is one chip with an excerpt, and the question and its texts are edited
-  together in the side panel. Texts are written like the snippet, with chips of their own; those open on top. The
-  same question can be used in several places, with other texts in each. "Make optional" turns highlighted text
-  into a checkbox. Renaming a choice follows through in every text and language. The panel has one list, Fields.
-- **How it's stored.** In the source it's an if-block about that field alone (`core`'s `placed` reads them,
-  `Texts::to_block` writes them). Chips can't hold line breaks, so the editor swaps them for private-use
-  characters inside one (`body_edit::pack`/`unpack`); they never reach the library file.
-- **Rule fields (next).** Every other condition (several fields, or a formula) still shows as M11's tinted text
-  with a start and end chip. They become one chip too, decided by a rule instead of a question.
+- **Optional text.** The one way to include text only sometimes. Highlighting text shows a button at it,
+  "Only include when…" (or Add under Optional text in the panel), which asks what decides: a new checkbox, made on
+  the spot, or a field there is already. It becomes one chip: what decides, and an excerpt. A click opens the side
+  panel with the question or condition, the text, and what to insert otherwise; further cases are optional text
+  inside "otherwise". A checkbox is only there to decide about text, so it's made and listed under
+  Optional text and not under Fields.
+- **What a field can be asked.** Only what makes sense for its kind (`RuleOp::for_field`): a checkbox is ticked or
+  not, a dropdown is or isn't a choice, multiple choice contains one, and text is filled in or left empty (to leave
+  out "Call me at …" without a number). A date always has an answer, so it isn't offered. Other comparisons are
+  written as a formula; older ones still show.
+- **A text per choice.** A dropdown inserts the choice, or a text per choice, also as one chip. Texts are written like the snippet, with chips of their own; those open on top. The same
+  question can be used in several places, with other texts in each. Renaming a choice follows through in every text
+  of that language.
+- **How it's stored.** All of it is if-blocks (`core`'s `placed` reads them): one about a dropdown alone with at
+  least two branches is a text per choice, any other is optional text. An `{{#elif}}` is read as optional text
+  inside "otherwise", and written that way once edited. Chips can't hold
+  line breaks, so the editor swaps them for private-use characters inside one (`body_edit::pack`/`unpack`); they
+  never reach the library file.
 - **Interactive preview (next).** Tick and choose in the preview to see each result.
 
 ---

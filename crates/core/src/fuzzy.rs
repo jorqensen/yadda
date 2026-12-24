@@ -5,7 +5,8 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snippet {
     pub name: String,
-    pub body: String,
+    /// Its text in each language.
+    pub bodies: Vec<String>,
 }
 
 /// One search result.
@@ -52,12 +53,18 @@ pub fn search(query: &str, snippets: &[Snippet]) -> Vec<Match> {
                     highlights: byte_ranges(&s.name, &positions),
                 });
             }
-            let body: String = s.body.chars().take(BODY_LIMIT).collect();
-            best_match(&query, &body).map(|(score, _)| Match {
-                index,
-                score: score + BODY_OFFSET,
-                highlights: Vec::new(),
-            })
+            s.bodies
+                .iter()
+                .filter_map(|body| {
+                    let start: String = body.chars().take(BODY_LIMIT).collect();
+                    best_match(&query, &start).map(|(score, _)| score)
+                })
+                .max()
+                .map(|score| Match {
+                    index,
+                    score: score + BODY_OFFSET,
+                    highlights: Vec::new(),
+                })
         })
         .collect();
     // Stable sort: equal scores keep shorter names first, then the original order.
@@ -183,7 +190,7 @@ mod tests {
             .iter()
             .map(|n| Snippet {
                 name: (*n).to_owned(),
-                body: String::new(),
+                bodies: Vec::new(),
             })
             .collect()
     }
@@ -262,11 +269,11 @@ mod tests {
         let list = vec![
             Snippet {
                 name: "Greeting".into(),
-                body: "address unknown".into(),
+                bodies: vec!["Hi".into(), "address unknown".into()],
             },
             Snippet {
                 name: "Address".into(),
-                body: String::new(),
+                bodies: Vec::new(),
             },
         ];
         let results = search("addr", &list);

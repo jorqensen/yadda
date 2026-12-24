@@ -1,6 +1,5 @@
 //! Options: fields kept beside a snippet's text instead of inside it. They're only asked,
-//! for conditions and formulas, so they have no place in the text, and every translation
-//! shares them.
+//! for conditions and formulas, so they have no place in the text.
 //!
 //! An option is a field written as its tag (`{{ps:toggle label="Add a P.S."}}`). To parse
 //! or insert a snippet, the options its text uses go in front of it, one per line; lines
@@ -103,66 +102,40 @@ pub fn parse_with(options: &[Field], body: &str) -> Result<Template, ParseError>
 }
 
 /// Moves the fields that are only asked out of the text: returns them as option tags, and
-/// the texts without them. `bodies` is one snippet in each of its languages. A field stays
-/// where it is if the languages define it differently, or if it's inside a condition (it's
-/// only asked when that holds). `None` if there's nothing to move.
-pub fn lift_options(bodies: &[&str]) -> Option<(Vec<String>, Vec<String>)> {
-    if bodies.iter().any(|b| parse(b).is_err()) {
+/// the text without them. A field stays where it is if it's inside a condition (it's only
+/// asked when that holds). `None` if there's nothing to move.
+pub fn lift_options(body: &str) -> Option<(Vec<String>, String)> {
+    if parse(body).is_err() {
         return None;
     }
-    let mut options: Vec<Field> = Vec::new();
-    // Defined in a way that can't move.
-    let mut fixed: Vec<String> = Vec::new();
-    for body in bodies {
-        let mut depth = 0usize;
-        for tag in parse::tags(body) {
-            match tag.kind {
-                TagKind::If(_) => depth += 1,
-                TagKind::EndIf => depth = depth.saturating_sub(1),
-                TagKind::Field {
-                    field,
-                    first_use: true,
-                    ..
-                } => {
-                    let known = options.iter().find(|o| o.name == field.name);
-                    if depth > 0
-                        || (field.insert && !is_toggle(&field))
-                        || known.is_some_and(|o| o.kind != field.kind)
-                    {
-                        fixed.push(field.name);
-                    } else if known.is_none() {
-                        options.push(field);
-                    }
-                }
-                _ => {}
+    let mut options = Vec::new();
+    let mut ranges = Vec::new();
+    let mut depth = 0usize;
+    for tag in parse::tags(body) {
+        match tag.kind {
+            TagKind::If(_) => depth += 1,
+            TagKind::EndIf => depth = depth.saturating_sub(1),
+            TagKind::Field {
+                field,
+                first_use: true,
+                ..
+            } if depth == 0 && (!field.insert || is_toggle(&field)) => {
+                options.push(field.to_tag());
+                ranges.push(tag.range);
             }
+            _ => {}
         }
     }
-    options.retain(|o| !fixed.contains(&o.name));
     if options.is_empty() {
         return None;
     }
-    let bodies = bodies
-        .iter()
-        .map(|body| {
-            let mut out = (*body).to_owned();
-            // From the end, so the ranges before stay right.
-            for tag in parse::tags(body).into_iter().rev() {
-                if let TagKind::Field {
-                    field,
-                    first_use: true,
-                    ..
-                } = &tag.kind
-                    && options.iter().any(|o| o.name == field.name)
-                {
-                    let range = with_line(&out, tag.range);
-                    out.replace_range(range, "");
-                }
-            }
-            out
-        })
-        .collect();
-    Some((options.iter().map(Field::to_tag).collect(), bodies))
+    let mut out = body.to_owned();
+    // From the end, so the ranges before stay right.
+    for range in ranges.into_iter().rev() {
+        let range = with_line(&out, range);
+        out.replace_range(range, "");
+    }
+    Some((options, out))
 }
 
 /// `range`, grown to its whole line if nothing else is on it.

@@ -10,8 +10,8 @@ use gpui::{
 };
 use gpui_component::input::InlineTokenContext;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
-use snippets_core::expr::Condition;
-use snippets_core::{Field, FieldKind, Tag, TagKind, Texts, tags_with};
+use snippets_core::expr::{Condition, RuleOp};
+use snippets_core::{Field, FieldKind, Inserts, Optional, Tag, TagKind, Texts, tags_with};
 
 use super::body_edit;
 use super::icons::AppIcon;
@@ -68,8 +68,15 @@ impl ChipKind {
         Self::Formula,
         Self::Cursor,
     ];
-    /// Everything a snippet can have, as the editor offers it: in groups.
-    pub const ALL: [&[Self]; 3] = [&Self::FORM, &Self::VALUES, &[Self::If]];
+    /// The fields the editor offers. A checkbox isn't one: it only decides about optional
+    /// text, so it's made and listed with that.
+    pub const FIELDS: [Self; 5] = [
+        Self::Text,
+        Self::Multiline,
+        Self::Date,
+        Self::Select,
+        Self::Multi,
+    ];
     /// Kinds filled in automatically when inserting.
     pub const AUTOMATIC: [Self; 4] = [Self::Today, Self::Time, Self::Clipboard, Self::Cursor];
 
@@ -151,10 +158,10 @@ impl ChipKind {
             Self::Clipboard => "Clipboard",
             Self::Cursor => "Cursor position",
             Self::Formula => "Formula",
-            Self::If => "Condition",
+            Self::If => "Optional text",
             Self::ElseIf => "Otherwise if",
             Self::Else => "Otherwise",
-            Self::EndIf => "End of condition",
+            Self::EndIf => "End of optional text",
         }
     }
 
@@ -268,31 +275,59 @@ pub fn label(tag: &TagKind, fields: &[Field]) -> String {
     }
 }
 
-/// What a field with its own texts inserts, in a few words: the start of a checkbox's text,
-/// how many texts a dropdown has.
-pub fn describe_texts(texts: &Texts, fields: &[Field]) -> String {
-    let quote = |text: &str| {
-        let all = tags_with(fields, text);
-        let words = body_edit::excerpt(text, &all, fields, 0..text.len());
-        format!("\u{201c}{}\u{201d}", shorten(&words, 28))
-    };
-    match texts {
-        _ if texts.is_empty() => "no text yet".to_owned(),
-        Texts::Checkbox { on, off } if off.is_empty() => quote(on),
-        Texts::Checkbox { on, off } if on.is_empty() => format!("unless ticked {}", quote(off)),
-        Texts::Checkbox { on, off } => format!("{} or {}", quote(on), quote(off)),
-        Texts::Dropdown { choices, other } => {
-            let count = choices.iter().filter(|(_, text)| !text.is_empty()).count()
-                + usize::from(!other.is_empty());
-            format!("{count} text{}", if count == 1 { "" } else { "s" })
+/// How many texts a dropdown inserts.
+pub fn describe_texts(texts: &Texts) -> String {
+    let count = texts.choices.len() + usize::from(!texts.other.is_empty());
+    format!("{count} texts")
+}
+
+/// The checkbox that includes optional text when it's ticked, if that's all that decides.
+pub fn checkbox_of(optional: &Optional) -> Option<String> {
+    let mut rules = Condition::from_source(&optional.condition)?.rules;
+    let rule = rules.pop()?;
+    (rules.is_empty() && rule.op == RuleOp::IsOn).then_some(rule.field)
+}
+
+/// What decides about optional text: a checkbox by its question, or the condition in words.
+pub fn describe_optional(optional: &Optional, fields: &[Field]) -> (ChipKind, String) {
+    match checkbox_of(optional) {
+        Some(name) => (ChipKind::Toggle, field_label(&name, fields)),
+        None => {
+            let condition = describe_condition(&optional.condition, fields);
+            (ChipKind::If, condition)
         }
     }
 }
 
-/// The chip label of the field `name` with its texts.
-pub fn texts_label(name: &str, texts: &Texts, fields: &[Field]) -> String {
-    let label = shorten(&field_label(name, fields), 40);
-    format!("{label}{DETAIL}{}", describe_texts(texts, fields))
+/// The start of optional text, quoted.
+pub fn optional_excerpt(optional: &Optional, fields: &[Field]) -> String {
+    let quote = |text: &str| {
+        let text = body_edit::unpack(text);
+        let all = tags_with(fields, &text);
+        let words = body_edit::excerpt(&text, &all, fields, 0..text.len());
+        format!("\u{201c}{}\u{201d}", shorten(&words, 28))
+    };
+    match (optional.text.as_str(), optional.otherwise.as_str()) {
+        ("", "") => "no text yet".to_owned(),
+        (text, "") => quote(text),
+        ("", otherwise) => format!("otherwise {}", quote(otherwise)),
+        (text, otherwise) => format!("{} or {}", quote(text), quote(otherwise)),
+    }
+}
+
+/// The kind and label of the one chip that stands for a whole if-block.
+pub fn block_label(inserts: &Inserts, fields: &[Field]) -> (ChipKind, String) {
+    let (kind, name, detail) = match inserts {
+        Inserts::Texts(name, texts) => {
+            let label = field_label(name, fields);
+            (ChipKind::Select, label, describe_texts(texts))
+        }
+        Inserts::Optional(optional) => {
+            let (kind, name) = describe_optional(optional, fields);
+            (kind, name, optional_excerpt(optional, fields))
+        }
+    };
+    (kind, format!("{}{DETAIL}{detail}", shorten(&name, 40)))
 }
 
 /// Whether a tag inserts nothing where it stands: a checkbox, a block marker, or a field
@@ -508,26 +543,48 @@ mod tests {
     }
 
     #[test]
-    fn texts_in_words() {
+    fn blocks_in_words() {
         let fields = fields(
             &[],
-            &tags("{{n label=\"Name\"}}{{ps:toggle label=\"Add a P.S.\"}}"),
+            &tags(
+                "{{t:select label=\"Tone\" options=\"A|B|C\"}}{{ps:toggle label=\"Add a P.S.\"}}",
+            ),
         );
-        let say = |on: &str, off: &str| {
-            let (on, off) = (on.to_owned(), off.to_owned());
-            describe_texts(&Texts::Checkbox { on, off }, &fields)
-        };
-        assert_eq!(say("", ""), "no text yet");
-        assert_eq!(say("\nHi {{n}}", ""), "\u{201c}Hi Name\u{201d}");
-        assert_eq!(say("", "a"), "unless ticked \u{201c}a\u{201d}");
-        assert_eq!(say("a", "b"), "\u{201c}a\u{201d} or \u{201c}b\u{201d}");
-        let texts = Texts::Dropdown {
-            choices: vec![("A".into(), "x".into()), ("B".into(), String::new())],
-            other: String::new(),
+        let texts = Texts {
+            choices: vec![("A".into(), "x".into()), ("B".into(), "y".into())],
+            other: "z".into(),
         };
         assert_eq!(
-            texts_label("ps", &texts, &fields),
-            "Add a P.S.\u{2002}1 text"
+            block_label(&Inserts::Texts("t".into(), texts), &fields),
+            (ChipKind::Select, "Tone\u{2002}3 texts".to_owned())
+        );
+        let say = |condition: &str, text: &str, otherwise: &str| {
+            let optional = Optional {
+                condition: condition.to_owned(),
+                text: text.to_owned(),
+                otherwise: otherwise.to_owned(),
+            };
+            let (kind, label) = block_label(&Inserts::Optional(optional), &fields);
+            (kind, label.replace(DETAIL, "|"))
+        };
+        assert_eq!(
+            say("ps", "\nHi\u{10F00A}{{t}}", ""),
+            (
+                ChipKind::Toggle,
+                "Add a P.S.|\u{201c}Hi Tone\u{201d}".to_owned()
+            )
+        );
+        assert_eq!(
+            say("t = \"A\"", "a", "b"),
+            (
+                ChipKind::If,
+                "Tone is A|\u{201c}a\u{201d} or \u{201c}b\u{201d}".to_owned()
+            )
+        );
+        assert_eq!(say("ps", "", "").1, "Add a P.S.|no text yet");
+        assert_eq!(
+            say("ps", "", "b").1,
+            "Add a P.S.|otherwise \u{201c}b\u{201d}"
         );
     }
 

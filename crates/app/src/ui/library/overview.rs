@@ -67,7 +67,10 @@ impl Library {
                 if query.is_empty() {
                     s.folder == folder
                 } else {
-                    s.name.to_lowercase().contains(&query) || s.body.to_lowercase().contains(&query)
+                    std::iter::once(&s.name)
+                        .chain([&s.body])
+                        .chain(s.translations.iter().map(|t| &t.body))
+                        .any(|text| text.to_lowercase().contains(&query))
                 }
             })
             .cloned()

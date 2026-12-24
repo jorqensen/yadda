@@ -63,8 +63,6 @@ pub struct Spotlight {
     snippets: Vec<Snippet>,
     /// The languages each snippet can be inserted in, by the same index as `snippets`.
     versions: Vec<Vec<Version>>,
-    /// Each snippet's options, by the same index.
-    options: Vec<Vec<Field>>,
     /// The language to preselect: the last one picked.
     preferred: Option<String>,
     /// Set while the list shows a snippet's languages instead of the search results.
@@ -120,7 +118,6 @@ impl Spotlight {
             store,
             snippets: Vec::new(),
             versions: Vec::new(),
-            options: Vec::new(),
             preferred: None,
             picking: None,
             input,
@@ -143,14 +140,14 @@ impl Spotlight {
         self.preferred = settings.preferred_language.clone();
         self.max_results = settings.search_results();
         self.shows_text = settings.search_shows_text;
-        self.options = store.snippets().iter().map(|s| s.option_fields()).collect();
         self.versions = store.snippets().iter().map(|s| s.insertable()).collect();
         self.snippets = store
             .snippets()
             .iter()
-            .map(|s| Snippet {
+            .zip(&self.versions)
+            .map(|(s, versions)| Snippet {
                 name: s.name.clone(),
-                body: s.body.clone(),
+                bodies: versions.iter().map(|v| v.body.clone()).collect(),
             })
             .collect();
         self.refresh();
@@ -217,10 +214,6 @@ impl Spotlight {
         self.scroll.scroll_to_item(self.selected);
     }
 
-    fn options_of(&self, index: usize) -> &[Field] {
-        self.options.get(index).map_or(&[], Vec::as_slice)
-    }
-
     /// How many rows the list has.
     fn row_count(&self) -> usize {
         self.picking
@@ -277,10 +270,15 @@ impl Spotlight {
         else {
             return;
         };
-        let Some(Version { language, body }) = versions.get(version).cloned() else {
+        let Some(Version {
+            language,
+            body,
+            options,
+        }) = versions.get(version).cloned()
+        else {
             return;
         };
-        let body = with_options(self.options_of(index), &body);
+        let body = with_options(&options, &body);
         let name = snippet.name.clone();
         // Only a real choice counts; a snippet in one language doesn't change the preference.
         let language = language.filter(|_| versions.len() > 1);
@@ -348,9 +346,9 @@ impl Spotlight {
         let theme = cx.theme();
         let snippet = &self.snippets[m.index];
         let versions = self.versions.get(m.index).map_or(&[][..], Vec::as_slice);
-        let body = versions
+        let (options, body) = versions
             .get(self.preferred_version(m.index))
-            .map_or(snippet.body.as_str(), |v| v.body.as_str());
+            .map_or((&[][..], ""), |v| (v.options.as_slice(), v.body.as_str()));
         let highlight = HighlightStyle {
             color: Some(theme.list_highlight_foreground),
             font_weight: Some(FontWeight::SEMIBOLD),
@@ -364,26 +362,20 @@ impl Spotlight {
             AppIcon::FileText
         };
         let languages = (versions.len() > 1).then_some(versions.len());
-        self.row(
-            i,
-            icon,
-            name,
-            (self.options_of(m.index), body),
-            languages,
-            cx,
-        )
+        self.row(i, icon, name, (options, body), languages, cx)
     }
 
     /// A language of the picked snippet, with the start of its text.
-    fn language_row(
-        &self,
-        i: usize,
-        options: &[Field],
-        version: &Version,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn language_row(&self, i: usize, version: &Version, cx: &mut Context<Self>) -> AnyElement {
         let name = StyledText::new(SharedString::from(version.label().to_owned()));
-        self.row(i, AppIcon::Globe, name, (options, &version.body), None, cx)
+        self.row(
+            i,
+            AppIcon::Globe,
+            name,
+            (&version.options, &version.body),
+            None,
+            cx,
+        )
     }
 
     fn row(
@@ -499,7 +491,7 @@ impl Render for Spotlight {
                     .enumerate()
                     .filter_map(|(i, &v)| {
                         let version = self.versions.get(picking.index)?.get(v)?;
-                        Some(self.language_row(i, self.options_of(picking.index), version, cx))
+                        Some(self.language_row(i, version, cx))
                     })
                     .collect(),
                 "No matching languages",

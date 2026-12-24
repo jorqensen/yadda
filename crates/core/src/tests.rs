@@ -1209,25 +1209,13 @@ fn tags_and_errors_are_positioned_in_the_text() {
 #[test]
 fn lifting_options_keeps_what_is_inserted() {
     let body = "Hi {{name}}\n{{ps:toggle label=\"P.S.\"}}\n{{t insert=no}}{{#if ps}}\nx {{t}}\n{{in:toggle}}{{/if}}";
-    let (tags, bodies) = lift_options(&[body]).unwrap();
+    let (tags, lifted) = lift_options(body).unwrap();
     assert_eq!(tags.len(), 2);
     // `in` is only asked when the condition holds, so it stays.
     assert_eq!(
-        bodies[0],
+        lifted,
         "Hi {{name}}\n{{#if ps}}\nx {{t}}\n{{in:toggle}}{{/if}}"
     );
-    assert!(lift_options(&["{{name}}"]).is_none());
-    assert!(lift_options(&["{{a:toggle}} {{broken"]).is_none());
-}
-
-#[test]
-fn lifting_options_from_translations() {
-    let (tags, bodies) = lift_options(&[
-        "{{ps:toggle label=\"Add\"}}{{c:select options=\"A|B\" insert=no}}{{#if ps and c = \"A\"}}x{{/if}}",
-        "{{ps:toggle label=\"Tilføj\"}}{{c:select options=\"Å|B\" insert=no}}{{#if ps and c = \"Å\"}}y{{/if}}",
-    ])
-    .unwrap();
-    // The same checkbox, but dropdowns with different choices.
-    assert_eq!(tags, ["{{ps:toggle label=\"Add\"}}"]);
-    assert!(bodies[1].starts_with("{{c:select"));
+    assert!(lift_options("{{name}}").is_none());
+    assert!(lift_options("{{a:toggle}} {{broken").is_none());
 }

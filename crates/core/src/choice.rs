@@ -1,9 +1,8 @@
-//! Fields that hold the text they insert: a checkbox with a text for ticked and not ticked,
-//! or a dropdown with a text per choice. In the source each is one if-block about that field
-//! alone; any other block is a condition.
+//! If-blocks as the texts they insert: a dropdown with a text per choice, or optional text,
+//! included when a condition holds.
 //!
 //! The texts read here are what's inserted: line breaks the grammar drops around block tags
-//! aren't part of them, and [`Texts::to_block`] adds them back where they're needed.
+//! aren't part of them, and writing a block adds them back where they're needed.
 
 use std::ops::Range;
 
@@ -53,32 +52,43 @@ pub fn blocks(all: &[Tag]) -> Vec<Block> {
     done
 }
 
-/// The texts a field inserts, depending on its answer.
+/// The texts a dropdown inserts, depending on the choice.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Texts {
-    Checkbox {
-        on: String,
-        off: String,
-    },
-    Dropdown {
-        /// The text for each choice that has one.
-        choices: Vec<(String, String)>,
-        /// For the choices without one.
-        other: String,
-    },
+pub struct Texts {
+    /// The text for each choice that has one.
+    pub choices: Vec<(String, String)>,
+    /// For the choices without one.
+    pub other: String,
 }
 
-/// A field's texts where they stand in a snippet.
+/// Text that's inserted when a condition holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Optional {
+    /// The condition's formula.
+    pub condition: String,
+    pub text: String,
+    /// Inserted when it doesn't hold. Further cases (`{{#elif}}`) are optional text in here.
+    pub otherwise: String,
+}
+
+/// What an if-block inserts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Inserts {
+    /// The texts of this dropdown, for at least two of its choices.
+    Texts(String, Texts),
+    Optional(Optional),
+}
+
+/// An if-block where it stands in a snippet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placed {
     /// From the `{{#if}}` to the end of the `{{/if}}`.
     pub range: Range<usize>,
-    pub field: String,
-    pub texts: Texts,
+    pub inserts: Inserts,
 }
 
-/// Every place in `src` where a checkbox or dropdown inserts its texts, in order. One inside
-/// another's text comes after it. `options` are fields defined outside `src`.
+/// Every whole if-block in `src`, in order. One inside another's text comes after it.
+/// `options` are fields defined outside `src`.
 pub fn placed(options: &[Field], src: &str) -> Vec<Placed> {
     let all = tags_with(options, src);
     let mut fields: Vec<&Field> = options.iter().collect();
@@ -101,66 +111,72 @@ fn read(src: &str, all: &[Tag], fields: &[&Field], block: &Block) -> Option<Plac
     let (_, end) = (block.end?, marks.last()?);
     let closes_line = standalone(src, end.range.start, end.range.end)
         .is_some_and(|e| src[end.range.end..e].ends_with('\n'));
-    let mut rules: Vec<(Rule, String)> = Vec::new();
-    let mut otherwise = None;
+    let mut cases: Vec<(String, String)> = Vec::new();
+    let mut otherwise = String::new();
     for pair in marks.windows(2) {
         let text = inner(src, &pair[0].range, &pair[1].range, closes_line);
         match &pair[0].kind {
-            TagKind::If(source) | TagKind::ElseIf(source) => {
-                let mut condition = Condition::from_source(source)?;
-                let rule = condition.rules.pop()?;
-                if !condition.rules.is_empty() {
-                    return None;
-                }
-                rules.push((rule, text));
-            }
-            _ => otherwise = Some(text),
+            TagKind::If(source) | TagKind::ElseIf(source) => cases.push((source.clone(), text)),
+            _ => otherwise = text,
         }
     }
-    let name = rules.first()?.0.field.clone();
-    let field = fields.iter().find(|f| f.name == name)?;
-    let otherwise = otherwise.unwrap_or_default();
-    let texts = match &field.kind {
-        FieldKind::Toggle { .. } => {
-            let [(rule, text)] = <[_; 1]>::try_from(rules).ok()?;
-            match rule.op {
-                RuleOp::IsOn => Texts::Checkbox {
-                    on: text,
-                    off: otherwise,
-                },
-                RuleOp::IsOff => Texts::Checkbox {
-                    on: otherwise,
-                    off: text,
-                },
-                _ => return None,
+    let inserts = match dropdown(fields, &cases, &otherwise) {
+        Some((field, texts)) => Inserts::Texts(field, texts),
+        None => {
+            let mut cases = cases.into_iter();
+            let (condition, text) = cases.next()?;
+            let rest: Vec<(String, String)> = cases.collect();
+            if !rest.is_empty() {
+                otherwise = write_block(rest, &otherwise, "", "");
             }
+            Inserts::Optional(Optional {
+                condition,
+                text,
+                otherwise,
+            })
         }
-        FieldKind::Select { options, .. } => {
-            let mut choices: Vec<(String, String)> = Vec::new();
-            for (rule, text) in rules {
-                if rule.field != name
-                    || rule.op != RuleOp::Is
-                    || !options.contains(&rule.value)
-                    || choices.iter().any(|(value, _)| *value == rule.value)
-                    // It inserts nothing on purpose, unlike the other choices.
-                    || (text.is_empty() && !otherwise.is_empty())
-                {
-                    return None;
-                }
-                choices.push((rule.value, text));
-            }
-            Texts::Dropdown {
-                choices,
-                other: otherwise,
-            }
-        }
-        _ => return None,
     };
     Some(Placed {
         range: marks.first()?.range.start..end.range.end,
-        field: name,
-        texts,
+        inserts,
     })
+}
+
+/// The dropdown that alone decides between `cases`, and its texts.
+fn dropdown(
+    fields: &[&Field],
+    cases: &[(String, String)],
+    otherwise: &str,
+) -> Option<(String, Texts)> {
+    // Text for one choice is optional text.
+    if cases.len() < 2 {
+        return None;
+    }
+    let mut name = None;
+    let mut choices: Vec<(String, String)> = Vec::new();
+    for (source, text) in cases {
+        let rules = Condition::from_source(source)?.rules;
+        let [rule] = <[Rule; 1]>::try_from(rules).ok()?;
+        let field = fields.iter().find(|f| f.name == rule.field)?;
+        let FieldKind::Select { options, .. } = &field.kind else {
+            return None;
+        };
+        if name.get_or_insert(rule.field.clone()) != &rule.field
+            || rule.op != RuleOp::Is
+            || !options.contains(&rule.value)
+            || choices.iter().any(|(value, _)| *value == rule.value)
+            // It inserts nothing on purpose, unlike the other choices.
+            || (text.is_empty() && !otherwise.is_empty())
+        {
+            return None;
+        }
+        choices.push((rule.value, text.clone()));
+    }
+    let texts = Texts {
+        choices,
+        other: otherwise.to_owned(),
+    };
+    Some((name?, texts))
 }
 
 /// What's inserted between two block tags. If the block's end takes its line with it
@@ -186,87 +202,78 @@ fn inner(src: &str, open: &Range<usize>, close: &Range<usize>, closes_line: bool
 }
 
 impl Texts {
-    /// Nothing is inserted, whatever the answer.
-    pub fn is_empty(&self) -> bool {
-        match self {
-            Self::Checkbox { on, off } => on.is_empty() && off.is_empty(),
-            Self::Dropdown { choices, other } => {
-                other.is_empty() && choices.iter().all(|(_, text)| text.is_empty())
-            }
-        }
-    }
-
     /// The if-block for the field `name`, to put between `before` and `after`.
     pub fn to_block(&self, name: &str, before: &str, after: &str) -> String {
-        let when = |op, value: &str| {
-            Condition {
-                any: false,
-                rules: vec![Rule {
+        let cases = self
+            .choices
+            .iter()
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(value, text)| {
+                let rule = Rule {
                     field: name.to_owned(),
-                    op,
-                    value: value.to_owned(),
-                }],
-            }
-            .to_source()
-        };
-        let mut parts: Vec<(TagKind, &str)> = Vec::new();
-        let otherwise = match self {
-            Self::Checkbox { on, off } if on.is_empty() && !off.is_empty() => {
-                parts.push((TagKind::If(when(RuleOp::IsOff, "")), off));
-                ""
-            }
-            Self::Checkbox { on, off } => {
-                parts.push((TagKind::If(when(RuleOp::IsOn, "")), on));
-                off
-            }
-            Self::Dropdown { choices, other } => {
-                for (value, text) in choices.iter().filter(|(_, text)| !text.is_empty()) {
-                    let source = when(RuleOp::Is, value);
-                    let tag = if parts.is_empty() {
-                        TagKind::If(source)
-                    } else {
-                        TagKind::ElseIf(source)
-                    };
-                    parts.push((tag, text));
-                }
-                if parts.is_empty() {
-                    let value = choices.first().map_or("", |(value, _)| value);
-                    parts.push((TagKind::If(when(RuleOp::Is, value)), ""));
-                }
-                other
-            }
-        };
-        if !otherwise.is_empty() {
-            parts.push((TagKind::Else, otherwise));
-        }
-
-        let is_blank = |s: &str| s.chars().all(|c| c == ' ' || c == '\t');
-        let ends_line = |s: &str| s.rsplit_once('\n').is_some_and(|(_, l)| is_blank(l));
-        // An `{{/if}}` alone on its line takes the line break after it, so then every text
-        // brings its own.
-        let closes_line = parts.last().is_some_and(|(_, text)| ends_line(text))
-            && after
-                .split_once('\n')
-                .is_some_and(|(l, _)| is_blank(l.trim_end_matches('\r')));
-        // Whether only spaces come before the next tag on its line. If only spaces follow it
-        // too, the tag takes the line break with it, so it gets one extra to take.
-        let mut at_start = is_blank(before.rsplit('\n').next().unwrap_or(""));
-        let mut out = String::new();
-        for (tag, text) in parts {
-            let mut text = text.to_owned();
-            if closes_line && !text.is_empty() {
-                text.push('\n');
-            }
-            out.push_str(&tag.to_tag());
-            if at_start && starts_with_silent_line(&text) {
-                out.push('\n');
-            }
-            out.push_str(&text);
-            at_start = ends_line(&text);
-        }
-        out.push_str(&TagKind::EndIf.to_tag());
-        out
+                    op: RuleOp::Is,
+                    value: value.clone(),
+                };
+                let condition = Condition {
+                    any: false,
+                    rules: vec![rule],
+                };
+                (condition.to_source(), text.clone())
+            })
+            .collect();
+        write_block(cases, &self.other, before, after)
     }
+}
+
+impl Optional {
+    /// The if-block, to put between `before` and `after`.
+    pub fn to_block(&self, before: &str, after: &str) -> String {
+        let case = (self.condition.clone(), self.text.clone());
+        write_block(vec![case], &self.otherwise, before, after)
+    }
+}
+
+/// An if-block with a condition and text for each of `cases`, to put between `before` and
+/// `after`.
+fn write_block(cases: Vec<(String, String)>, otherwise: &str, before: &str, after: &str) -> String {
+    let mut parts: Vec<(TagKind, String)> = Vec::new();
+    for (source, text) in cases {
+        let tag = if parts.is_empty() {
+            TagKind::If(source)
+        } else {
+            TagKind::ElseIf(source)
+        };
+        parts.push((tag, text));
+    }
+    if !otherwise.is_empty() {
+        parts.push((TagKind::Else, otherwise.to_owned()));
+    }
+
+    let is_blank = |s: &str| s.chars().all(|c| c == ' ' || c == '\t');
+    let ends_line = |s: &str| s.rsplit_once('\n').is_some_and(|(_, l)| is_blank(l));
+    // An `{{/if}}` alone on its line takes the line break after it, so then every text
+    // brings its own.
+    let closes_line = parts.last().is_some_and(|(_, text)| ends_line(text))
+        && after
+            .split_once('\n')
+            .is_some_and(|(l, _)| is_blank(l.trim_end_matches('\r')));
+    // Whether only spaces come before the next tag on its line. If only spaces follow it
+    // too, the tag takes the line break with it, so it gets one extra to take.
+    let mut at_start = is_blank(before.rsplit('\n').next().unwrap_or(""));
+    let mut out = String::new();
+    for (tag, mut text) in parts {
+        if closes_line && !text.is_empty() {
+            text.push('\n');
+        }
+        out.push_str(&tag.to_tag());
+        if at_start && starts_with_silent_line(&text) {
+            out.push('\n');
+        }
+        out.push_str(&text);
+        at_start = ends_line(&text);
+    }
+    out.push_str(&TagKind::EndIf.to_tag());
+    out
 }
 
 /// Whether the first of several lines is empty, or only holds a block tag that needs the
@@ -298,23 +305,39 @@ mod tests {
         ])
     }
 
-    fn texts(src: &str) -> Vec<Texts> {
+    fn inserts(src: &str) -> Vec<Inserts> {
         placed(&options(), src)
             .into_iter()
-            .map(|p| p.texts)
+            .map(|p| p.inserts)
             .collect()
     }
 
-    fn checkbox(on: &str, off: &str) -> Texts {
-        Texts::Checkbox {
-            on: on.to_owned(),
-            off: off.to_owned(),
-        }
+    fn optional(condition: &str, text: &str, otherwise: &str) -> Inserts {
+        Inserts::Optional(Optional {
+            condition: condition.to_owned(),
+            text: text.to_owned(),
+            otherwise: otherwise.to_owned(),
+        })
     }
 
-    fn render(src: &str, ps: bool, b: bool, tone: usize) -> String {
+    fn tone(a: &str, b: &str, other: &str) -> Inserts {
+        let texts = Texts {
+            choices: vec![("A".into(), a.into()), ("B".into(), b.into())],
+            other: other.into(),
+        };
+        Inserts::Texts("tone".into(), texts)
+    }
+
+    fn write(inserts: &Inserts, before: &str, after: &str) -> String {
+        let block = match inserts {
+            Inserts::Texts(name, texts) => texts.to_block(name, before, after),
+            Inserts::Optional(optional) => optional.to_block(before, after),
+        };
+        format!("{before}{block}{after}")
+    }
+
+    fn render(src: &str, b: bool, tone: usize) -> String {
         let values = Values::from([
-            ("ps".to_owned(), Value::Toggle(ps)),
             ("b".to_owned(), Value::Toggle(b)),
             ("tone".to_owned(), Value::Choice(tone)),
         ]);
@@ -332,68 +355,91 @@ mod tests {
     fn rewritten(src: &str) -> String {
         let p = placed(&options(), src).remove(0);
         let (before, after) = (&src[..p.range.start], &src[p.range.end..]);
-        let block = p.texts.to_block(&p.field, before, after);
-        format!("{before}{block}{after}")
+        write(&p.inserts, before, after)
     }
 
     #[test]
-    fn reads_checkboxes_and_dropdowns() {
-        assert_eq!(texts("{{#if ps}}x{{/if}}"), [checkbox("x", "")]);
-        assert_eq!(texts("{{#if ps}}x{{#else}}y{{/if}}"), [checkbox("x", "y")]);
-        assert_eq!(texts("{{#if not ps}}x{{/if}}"), [checkbox("", "x")]);
+    fn reads_dropdowns() {
         assert_eq!(
-            texts("{{#if tone = \"B\"}}x{{#elif tone = \"A\"}}y{{#else}}z{{/if}}"),
-            [Texts::Dropdown {
-                choices: vec![("B".into(), "x".into()), ("A".into(), "y".into())],
-                other: "z".into(),
-            }]
+            inserts("{{#if tone = \"A\"}}x{{#elif tone = \"B\"}}y{{#else}}z{{/if}}"),
+            [tone("x", "y", "z")]
         );
     }
 
     #[test]
-    fn other_blocks_are_conditions() {
-        for src in [
-            "{{#if ps and b}}x{{/if}}",
-            "{{#if ps}}x{{#elif b}}y{{/if}}",
-            "{{#if tone <> \"A\"}}x{{/if}}",
-            "{{#if tone = \"Z\"}}x{{/if}}",
-            "{{#if tone = \"A\"}}x{{#elif tone = \"A\"}}y{{/if}}",
-            "{{#if tone = \"A\"}}{{#else}}y{{/if}}",
-            "{{#if unknown}}x{{/if}}",
-            "{{name}}{{#if name}}x{{/if}}",
-            "{{#if ps}}x",
+    fn other_blocks_are_optional_text() {
+        for (src, expected) in [
+            ("{{#if ps}}x{{/if}}", optional("ps", "x", "")),
+            (
+                "{{#if not ps}}x{{#else}}y{{/if}}",
+                optional("not ps", "x", "y"),
+            ),
+            (
+                "{{#if tone = \"A\"}}x{{/if}}",
+                optional("tone = \"A\"", "x", ""),
+            ),
+            ("{{#if unknown}}x{{/if}}", optional("unknown", "x", "")),
+            (
+                "{{#if ps}}x{{#elif b}}y{{#else}}z{{/if}}",
+                optional("ps", "x", "{{#if b}}y{{#else}}z{{/if}}"),
+            ),
         ] {
-            assert!(texts(src).is_empty(), "{src}");
+            assert_eq!(inserts(src), [expected], "{src}");
         }
+        for src in [
+            "{{#if tone <> \"A\"}}x{{#elif tone = \"B\"}}y{{/if}}",
+            "{{#if tone = \"A\"}}x{{#elif tone = \"Z\"}}y{{/if}}",
+            "{{#if tone = \"A\"}}x{{#elif tone = \"A\"}}y{{/if}}",
+            "{{#if tone = \"A\"}}x{{#elif ps}}y{{/if}}",
+            "{{#if tone = \"A\"}}{{#elif tone = \"B\"}}x{{#else}}y{{/if}}",
+        ] {
+            assert!(matches!(inserts(src)[..], [Inserts::Optional(_)]), "{src}");
+        }
+        assert!(inserts("{{#if ps}}x").is_empty());
     }
 
     #[test]
     fn nested_ones_come_after_their_parent() {
-        let found = placed(&options(), "{{#if ps}}a{{#if b}}c{{/if}}{{/if}}");
-        let names: Vec<_> = found.iter().map(|p| p.field.as_str()).collect();
-        assert_eq!(names, ["ps", "b"]);
+        let inner = "{{#if tone = \"A\"}}c{{#elif tone = \"B\"}}d{{/if}}";
+        let found = placed(
+            &options(),
+            &format!("{{{{#if tone = \"A\"}}}}a{inner}{{{{#elif tone = \"B\"}}}}b{{{{/if}}}}"),
+        );
+        assert_eq!(found.len(), 2);
+        assert!(found[0].range.start < found[1].range.start);
+        assert!(found[1].range.end < found[0].range.end);
     }
 
     #[test]
     fn rewriting_inserts_the_same() {
+        let tone = "{{#if tone = \"A\"}}";
+        let elif = "{{#elif tone = \"B\"}}";
         for src in [
-            "Hi {{#if ps}}there{{/if}}, you",
-            "a\n{{#if ps}}\nx\n{{/if}}\nz",
-            "a\n{{#if ps}}\n\nx\n{{/if}}\nz",
-            "a\n{{#if ps}}\n\nx\n{{/if}}",
-            "a\n{{#if ps}}\nx\n\n{{/if}}\nz",
-            "a\n{{#if ps}}\nx\n{{#else}}\ny\n{{/if}}\nz",
-            "a\n{{#if ps}}\n\nx\n{{#else}}\n\ny\n{{/if}}\nz",
-            "a\n{{#if ps}}\n{{#if b}}\nx\n{{/if}}\n{{/if}}\nz",
-            "a {{#if ps}}\nx\n{{/if}} z",
-            "{{#if tone = \"A\"}}\nx\n{{#elif tone = \"B\"}}\ny\n{{#else}}\nw\n{{/if}}\nz",
+            format!("Hi {tone}there{elif}you{{{{/if}}}}, you"),
+            format!("a\n{tone}\nx\n{elif}\ny\n{{{{/if}}}}\nz"),
+            format!("a\n{tone}\n\nx\n{elif}\n\ny\n{{{{/if}}}}\nz"),
+            format!("a\n{tone}\n\nx\n{elif}\ny\n{{{{/if}}}}"),
+            format!("a\n{tone}\nx\n\n{elif}\ny\n\n{{{{/if}}}}\nz"),
+            format!("a\n{tone}\n{{{{#if b}}}}\nx\n{{{{/if}}}}\n{elif}\ny\n{{{{/if}}}}\nz"),
+            format!("a {tone}\nx\n{elif}\ny\n{{{{/if}}}} z"),
+            format!("{tone}\nx\n{elif}\ny\n{{{{#else}}}}\nw\n{{{{/if}}}}\nz"),
+            "Hi {{#if b}}there{{/if}}, you".to_owned(),
+            "a\n{{#if b}}\nx\n{{/if}}\nz".to_owned(),
+            "a\n{{#if b}}\n\nx\n{{/if}}\nz".to_owned(),
+            "a\n{{#if b}}\n\nx\n{{/if}}".to_owned(),
+            "a\n{{#if b}}\nx\n\n{{/if}}\nz".to_owned(),
+            "a\n{{#if b}}\nx\n{{#else}}\ny\n{{/if}}\nz".to_owned(),
+            "a\n{{#if b}}\nx\n{{#elif tone = \"A\"}}\ny\n{{/if}}\nz".to_owned(),
+            "a\n{{#if b}}\nx\n{{#elif tone = \"A\"}}\ny\n{{#else}}\nw\n{{/if}}\nz".to_owned(),
+            "a {{#if b}}x{{#elif tone = \"A\"}}y{{#else}}w{{/if}} z".to_owned(),
+            "a\n{{#if b}}\n{{#if tone = \"A\"}}\nx\n{{/if}}\n{{/if}}\nz".to_owned(),
         ] {
-            let new = rewritten(src);
-            for tone in 0..3 {
+            let new = rewritten(&src);
+            for tone in 0..2 {
                 for b in [true, false] {
                     assert_eq!(
-                        render(&new, true, b, tone),
-                        render(src, true, b, tone),
+                        render(&new, b, tone),
+                        render(&src, b, tone),
                         "{src:?} became {new:?}"
                     );
                 }
@@ -405,7 +451,7 @@ mod tests {
 
     #[test]
     fn texts_survive_being_written() {
-        let samples = ["", "x", "\nx", "x\n", "\n\nx\ny\n\n", "\n", "  \nx"];
+        let samples = ["x", "\nx", "x\n", "\n\nx\ny\n\n", "\n", "  \nx"];
         for (before, after) in [
             ("", ""),
             ("a\n", "\nb"),
@@ -413,31 +459,26 @@ mod tests {
             ("a ", "\nb"),
             ("", "b"),
         ] {
-            for on in samples {
-                for off in samples {
-                    let written = checkbox(on, off);
-                    let block = written.to_block("ps", before, after);
-                    let src = format!("{before}{block}{after}");
-                    assert_eq!(texts(&src), [written], "{src:?}");
-                    if !on.is_empty() {
-                        let expected = format!("{before}{on}{after}");
-                        assert_eq!(render(&src, true, false, 0), expected, "{src:?}");
+            for a in samples {
+                for b in samples {
+                    for other in ["", "z", "\nz\n"] {
+                        let written = tone(a, b, other);
+                        let src = write(&written, before, after);
+                        assert_eq!(inserts(&src), [written], "{src:?}");
+                        let expected = format!("{before}{a}{after}");
+                        assert_eq!(render(&src, false, 0), expected, "{src:?}");
+
+                        let written = optional("b", a, other);
+                        let src = write(&written, before, after);
+                        assert_eq!(inserts(&src), [written], "{src:?}");
+                        assert_eq!(render(&src, true, 0), expected, "{src:?}");
+                        let written = optional("b", "", b);
+                        let src = write(&written, before, after);
+                        assert_eq!(inserts(&src), [written], "{src:?}");
                     }
                 }
             }
         }
-    }
-
-    #[test]
-    fn an_empty_one_keeps_its_place() {
-        let empty = checkbox("", "");
-        assert!(empty.is_empty());
-        assert_eq!(empty.to_block("ps", "", ""), "{{#if ps}}{{/if}}");
-        let empty = Texts::Dropdown {
-            choices: vec![("A".into(), String::new())],
-            other: String::new(),
-        };
-        assert_eq!(texts(&empty.to_block("tone", "", "")), [empty]);
     }
 
     #[test]

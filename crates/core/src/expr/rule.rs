@@ -4,6 +4,7 @@
 
 use super::func;
 use super::syntax::{BinOp, Expr, Node, UnOp};
+use crate::template::FieldKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleOp {
@@ -20,15 +21,24 @@ pub enum RuleOp {
 }
 
 impl RuleOp {
-    pub const VALUE_OPS: [RuleOp; 6] = [
-        Self::Is,
-        Self::IsNot,
-        Self::Contains,
-        Self::NotContains,
-        Self::IsEmpty,
-        Self::IsFilled,
-    ];
-    pub const TOGGLE_OPS: [RuleOp; 2] = [Self::IsOn, Self::IsOff];
+    /// What can be asked about a field: only what makes sense for its kind. A date always has
+    /// an answer, so there's nothing to ask about it.
+    pub fn for_field(kind: &FieldKind) -> &'static [Self] {
+        match kind {
+            FieldKind::Toggle { .. } => &[Self::IsOn, Self::IsOff],
+            FieldKind::Select { .. } => &[Self::Is, Self::IsNot],
+            FieldKind::Multi { .. } => &[
+                Self::Contains,
+                Self::NotContains,
+                Self::IsFilled,
+                Self::IsEmpty,
+            ],
+            FieldKind::Text { .. } | FieldKind::Multiline { .. } => {
+                &[Self::IsFilled, Self::IsEmpty]
+            }
+            FieldKind::Date { .. } => &[],
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -36,7 +46,7 @@ impl RuleOp {
             Self::IsNot => "is not",
             Self::Contains => "contains",
             Self::NotContains => "doesn't contain",
-            Self::IsEmpty => "is empty",
+            Self::IsEmpty => "is left empty",
             Self::IsFilled => "is filled in",
             Self::IsOn => "is ticked",
             Self::IsOff => "is not ticked",

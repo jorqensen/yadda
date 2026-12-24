@@ -13,14 +13,15 @@ use gpui::{Context, Task};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use snippets_core::{Field, lift_options, option_fields};
+use snippets_core::{Field, lift_options, option_fields, uses_option};
 
 use crate::settings::Settings;
 
 const LIBRARY_FILE: &str = "snippets.json";
 const SETTINGS_FILE: &str = "settings.json";
 /// 2: options are kept beside the text. In version 1 they were tags inside it.
-const LIBRARY_VERSION: u32 = 2;
+/// 3: each language has its own options. In version 2 they shared the snippet's.
+const LIBRARY_VERSION: u32 = 3;
 /// Typing in the editor changes the library on every keystroke; batch the writes.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
@@ -38,8 +39,8 @@ pub struct SnippetRecord {
     /// The same snippet in other languages.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub translations: Vec<Translation>,
-    /// What the form asks without inserting it, e.g. a checkbox that turns a P.S. on: one
-    /// field tag each. Every language shares them.
+    /// What the form asks for `body` without inserting it, e.g. a checkbox that turns a
+    /// P.S. on: one field tag each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
 }
@@ -48,15 +49,19 @@ pub struct SnippetRecord {
 pub struct Translation {
     pub language: String,
     pub body: String,
+    /// The same as [`SnippetRecord::options`], for this language's text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
 }
 
-/// A snippet's text in one language. All of a snippet's languages are equal; the first is
-/// only stored differently (as `body`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A snippet in one language: its text, and the options that uses. All of a snippet's
+/// languages are equal and independent; the first is only stored differently (as `body`).
+#[derive(Debug, Clone, PartialEq)]
 pub struct Version {
     /// `None` until the snippet gets a translation: only then does its language matter.
     pub language: Option<String>,
     pub body: String,
+    pub options: Vec<Field>,
 }
 
 impl Version {
@@ -82,33 +87,51 @@ impl SnippetRecord {
         option_fields(&self.options)
     }
 
-    /// Moves options written as tags in the text (library version 1) to `options`.
+    /// Moves options written as tags in the text (library version 1) beside it.
     fn lift_options(&mut self) -> bool {
-        let bodies: Vec<&str> = std::iter::once(&self.body)
-            .chain(self.translations.iter().map(|t| &t.body))
-            .map(String::as_str)
-            .collect();
-        let Some((options, bodies)) = lift_options(&bodies) else {
-            return false;
-        };
-        self.options.extend(options);
-        let texts = std::iter::once(&mut self.body)
-            .chain(self.translations.iter_mut().map(|t| &mut t.body));
-        for (text, lifted) in texts.zip(bodies) {
-            *text = lifted;
+        let mut changed = false;
+        let texts = std::iter::once((&mut self.body, &mut self.options)).chain(
+            self.translations
+                .iter_mut()
+                .map(|t| (&mut t.body, &mut t.options)),
+        );
+        for (body, options) in texts {
+            if let Some((lifted, text)) = lift_options(body) {
+                options.extend(lifted);
+                *body = text;
+                changed = true;
+            }
         }
-        true
+        changed
     }
 
-    /// The text in every language.
+    /// Gives each translation its own copy of the options it uses, which were shared in
+    /// library version 2.
+    fn split_options(&mut self) -> bool {
+        let shared = self.option_fields();
+        let mut changed = false;
+        for translation in &mut self.translations {
+            translation.options = shared
+                .iter()
+                .filter(|o| uses_option(&shared, &translation.body, &o.name))
+                .map(Field::to_tag)
+                .collect();
+            changed |= !translation.options.is_empty();
+        }
+        changed
+    }
+
+    /// The snippet in every language.
     pub fn versions(&self) -> Vec<Version> {
         std::iter::once(Version {
             language: self.language.clone(),
             body: self.body.clone(),
+            options: self.option_fields(),
         })
         .chain(self.translations.iter().map(|t| Version {
             language: Some(t.language.clone()),
             body: t.body.clone(),
+            options: option_fields(&t.options),
         }))
         .collect()
     }
@@ -185,18 +208,20 @@ impl Store {
                     );
                 }
                 let mut changed = false;
-                if lib.version < 2 {
-                    for snippet in &mut lib.snippets {
-                        changed |= snippet.lift_options();
-                    }
+                for snippet in &mut lib.snippets {
+                    changed |= match lib.version {
+                        ..2 => snippet.lift_options(),
+                        2 => snippet.split_options(),
+                        _ => false,
+                    };
                 }
                 if changed {
                     // Kept for good, unlike the `.bak` that the next save replaces.
-                    let old = with_suffix(&library_path, ".v1");
+                    let old = with_suffix(&library_path, &format!(".v{}", lib.version));
                     if let Err(e) = fs::copy(&library_path, &old) {
                         log::warn!("couldn't keep a copy of the old library: {e}");
                     }
-                    log::info!("moved options out of the snippets' text");
+                    log::info!("converted the library from version {}", lib.version);
                 }
                 (lib.snippets, lib.folders, changed)
             }
@@ -283,22 +308,19 @@ impl Store {
         id
     }
 
-    /// Replaces a snippet's options, and its text in every language.
-    pub fn set_content(
-        &mut self,
-        id: u64,
-        options: Vec<String>,
-        versions: Vec<Version>,
-        cx: &mut Context<Self>,
-    ) {
+    /// Replaces a snippet's text and options in every language.
+    pub fn set_content(&mut self, id: u64, versions: Vec<Version>, cx: &mut Context<Self>) {
+        let tags = |options: &[Field]| options.iter().map(Field::to_tag).collect::<Vec<_>>();
         let mut versions = versions.into_iter();
         let Some(first) = versions.next() else {
             return;
         };
+        let options = tags(&first.options);
         let translations: Vec<Translation> = versions
             .map(|v| Translation {
                 language: v.language.unwrap_or_default(),
                 body: v.body,
+                options: tags(&v.options),
             })
             .collect();
         if let Some(s) = self.snippets.iter_mut().find(|s| s.id == id)
@@ -444,6 +466,7 @@ fn seed() -> (Vec<SnippetRecord>, FolderRecord) {
                     .map(|&(language, body)| Translation {
                         language: language.to_owned(),
                         body: body.to_owned(),
+                        options: Vec::new(),
                     })
                     .collect(),
                 options: Vec::new(),
@@ -605,6 +628,26 @@ mod tests {
         assert_eq!(kept, old);
         let again = Store::load(&dir);
         assert_eq!(again.snippets, store.snippets);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shared_options_are_split_by_language() {
+        let dir = temp_dir("split");
+        let old = r#"{"version":2,"snippets":[
+            {"id":1,"name":"a","body":"{{#if ps}}x{{/if}}","language":"English",
+             "options":["{{ps:toggle}}","{{b:toggle}}"],
+             "translations":[{"language":"Dansk","body":"{{#if b}}y{{/if}}"},
+                             {"language":"Deutsch","body":"z"}]}]}"#;
+        fs::write(dir.join(LIBRARY_FILE), old).unwrap();
+        let store = Store::load(&dir);
+        let snippet = &store.snippets[0];
+        assert_eq!(snippet.options, ["{{ps:toggle}}", "{{b:toggle}}"]);
+        assert_eq!(snippet.translations[0].options, ["{{b:toggle}}"]);
+        assert!(snippet.translations[1].options.is_empty());
+        let kept = fs::read_to_string(dir.join("snippets.json.v2")).unwrap();
+        assert_eq!(kept, old);
+        assert_eq!(Store::load(&dir).snippets, store.snippets);
         fs::remove_dir_all(dir).unwrap();
     }
 
