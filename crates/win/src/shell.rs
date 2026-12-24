@@ -139,6 +139,24 @@ impl Shell {
         Ok(())
     }
 
+    /// Gives the hotkey back to other apps, so its keys can be pressed to record a new one.
+    /// Undone by [`Self::resume_hotkey`] or a successful [`Self::set_hotkey`].
+    pub fn suspend_hotkey(&self) {
+        // SAFETY: as in `set_hotkey`.
+        unsafe { &mut *self.state }.unregister_hotkey();
+    }
+
+    pub fn resume_hotkey(&self) {
+        // SAFETY: as in `set_hotkey`.
+        let s = unsafe { &mut *self.state };
+        if !s.paused
+            && !s.hotkey_registered
+            && let Err(e) = s.register_hotkey()
+        {
+            log::error!("couldn't register hotkey {} again: {e}", s.hotkey);
+        }
+    }
+
     /// Removes the tray icon. Call it once the app is certain to quit, in case it exits
     /// without dropping the `Shell`.
     pub fn remove_icon(&self) {
@@ -209,7 +227,9 @@ impl State {
         // Unregister while paused so the key combination goes back to other apps.
         if paused {
             self.unregister_hotkey();
-        } else if let Err(e) = self.register_hotkey() {
+        } else if !self.hotkey_registered
+            && let Err(e) = self.register_hotkey()
+        {
             log::error!("couldn't register hotkey {} on resume: {e}", self.hotkey);
         }
         self.tray(NIM_MODIFY);

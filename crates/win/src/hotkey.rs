@@ -4,7 +4,8 @@ use std::fmt;
 use std::str::FromStr;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+    GetKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+    VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 
 /// A global hotkey: modifiers plus a virtual-key code.
@@ -31,6 +32,35 @@ impl Hotkey {
             }
         }
         m
+    }
+
+    /// The combination being held down, for recording a hotkey while a key press is handled.
+    /// `None` if the key isn't one that hotkeys support.
+    pub fn pressed() -> Option<Self> {
+        // The state as of the message being handled, on this thread.
+        let down = |vk: u16| unsafe { GetKeyState(i32::from(vk)) } < 0;
+        let vk = (0x30..=0x39)
+            .chain(0x41..=0x5A)
+            .chain(VK_F1..VK_F1 + 24)
+            .chain(NAMED.iter().map(|&(_, vk)| vk))
+            .find(|&vk| down(vk))?;
+        Some(Self {
+            ctrl: down(VK_CONTROL.0),
+            shift: down(VK_SHIFT.0),
+            alt: down(VK_MENU.0),
+            win: down(VK_LWIN.0) || down(VK_RWIN.0),
+            vk,
+        })
+    }
+
+    /// Whether it can be registered without swallowing normal typing.
+    pub fn check(self) -> Result<Self, HotkeyError> {
+        let function_key = (VK_F1..VK_F1 + 24).contains(&self.vk);
+        if self.ctrl || self.alt || self.win || function_key {
+            Ok(self)
+        } else {
+            Err(HotkeyError::NeedsModifier)
+        }
     }
 }
 
@@ -144,11 +174,7 @@ impl FromStr for Hotkey {
         if hk.vk == 0 {
             return Err(HotkeyError::NoKey);
         }
-        let function_key = (VK_F1..VK_F1 + 24).contains(&hk.vk);
-        if !(hk.ctrl || hk.alt || hk.win || function_key) {
-            return Err(HotkeyError::NeedsModifier);
-        }
-        Ok(hk)
+        hk.check()
     }
 }
 
