@@ -248,6 +248,21 @@ what's inserted where it stands. The grammar, the form and `snippets.json` are u
 
 ---
 
+## M13: Appearance and search settings
+
+- **Tabs.** Settings has General (search, inserting, the app itself) and Appearance, in a pill floating
+  at the top.
+- **Themes.** Well-known palettes (Catppuccin, Dracula, Everforest, Gruvbox, Nord, One, Rosé Pine, Solarized,
+  Tokyo Night) next to our own, one picked for light and one for dark. Each is 16 colors in `ui/palette.rs`;
+  gpui-component derives the rest. An accent color overrides the theme's, in the theme's own shade.
+- **Font, text size, animations.** Any installed font. What holds text is sized in rems (`ui::em`), so the
+  spotlight and form windows scale with the text size.
+- **Search.** Opens centered, at the text cursor or at the mouse; lists 6, 8 or 10 results, with or without
+  their text. The hotkey is recorded by pressing it, and is given up meanwhile.
+- Left out: icon packs, window transparency and custom theme files.
+
+---
+
 ## M10: Next roadmap section
 
 Plan: the installer (Inno Setup or WiX) and portable build, code signing, the final default hotkey, import/

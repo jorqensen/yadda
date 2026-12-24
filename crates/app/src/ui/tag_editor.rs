@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, EventEmitter, FontWeight, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -21,6 +21,7 @@ use snippets_core::{
 
 use super::body_edit;
 use super::chips::{self, ChipKind};
+use super::em;
 use super::icons::AppIcon;
 
 const DATE_FORMATS: &[&str] = &[
@@ -1139,7 +1140,7 @@ impl TagEditor {
             .child(h_flex().flex_wrap().gap_1().children(
                 Category::ALL.into_iter().enumerate().map(|(i, c)| {
                     pill(("cat", i), c.label(), None, self.category == c, true, cx)
-                        .h(px(24.))
+                        .h(em(24.))
                         .px_2()
                         .text_xs()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1282,7 +1283,7 @@ impl TagEditor {
                                 true,
                                 cx,
                             )
-                            .h(px(24.))
+                            .h(em(24.))
                             .px_2()
                             .text_xs()
                             .on_click(move |_, window, cx| {
@@ -1330,7 +1331,7 @@ impl TagEditor {
                         .gap_1()
                         .child(
                             pill("all", "All rules", None, !self.any, true, cx)
-                                .h(px(24.))
+                                .h(em(24.))
                                 .px_2()
                                 .text_xs()
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1340,7 +1341,7 @@ impl TagEditor {
                         )
                         .child(
                             pill("any", "Any rule", None, self.any, true, cx)
-                                .h(px(24.))
+                                .h(em(24.))
                                 .px_2()
                                 .text_xs()
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1459,7 +1460,7 @@ impl TagEditor {
                 .child(label().child(name_input))
                 .child(
                     section("Pre-filled text", "Already typed in, ready to change.", cx)
-                        .child(Textarea::new(&self.long_default).h(px(72.))),
+                        .child(Textarea::new(&self.long_default).h(em(72.))),
                 )
                 .child(self.inserts_choice(cx))
                 .into_any_element(),
@@ -1653,7 +1654,7 @@ pub fn pill(
     let theme = cx.theme();
     h_flex()
         .id(id)
-        .h(px(28.))
+        .h(em(28.))
         .px_2p5()
         .gap_1p5()
         .rounded_md()
@@ -1689,7 +1690,7 @@ fn small_pill(
     let theme = cx.theme();
     h_flex()
         .id(id)
-        .h(px(22.))
+        .h(em(22.))
         .px_1p5()
         .rounded_sm()
         .bg(theme.muted)

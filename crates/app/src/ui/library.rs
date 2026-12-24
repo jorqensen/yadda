@@ -29,6 +29,7 @@ use snippets_core::{
 
 use super::body_edit;
 use super::chips::{self, ChipKind};
+use super::em;
 use super::icons::AppIcon;
 use super::settings_view::SettingsView;
 use super::tag_editor::{self, Built, TagEditor};
@@ -1261,7 +1262,7 @@ impl Library {
     fn panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let shell = v_flex()
-            .w(px(PANEL_W))
+            .w(em(PANEL_W))
             .flex_none()
             .h_full()
             .border_l_1()
@@ -1572,7 +1573,7 @@ impl Library {
                     rows.push(
                         h_flex()
                             .id(("place", range.start))
-                            .min_h(px(26.))
+                            .min_h(em(26.))
                             .ml(px(24.))
                             .px_2()
                             .rounded_md()
@@ -1919,7 +1920,7 @@ impl Library {
             let active = i == self.active;
             h_flex()
                 .id(("language", i))
-                .h(px(28.))
+                .h(em(28.))
                 .pl_2p5()
                 .pr(px(if active { 4. } else { 10. }))
                 .gap_1()
@@ -2555,7 +2556,7 @@ impl Library {
                     .min_w_0()
                     .gap_2()
                     .child(folder_button)
-                    .child(div().w(px(1.)).h(px(16.)).flex_none().bg(theme.border))
+                    .child(div().w(px(1.)).h(em(16.)).flex_none().bg(theme.border))
                     .children(language_tabs)
                     .children(translation_button),
             )
@@ -2611,7 +2612,7 @@ impl Library {
                         .child(
                             div()
                                 .id("preview")
-                                .max_h(px(132.))
+                                .max_h(em(132.))
                                 .overflow_y_scroll()
                                 .text_sm()
                                 .line_height(rems(1.5))
@@ -2700,7 +2701,7 @@ fn list_row(
     let hover = theme.accent;
     h_flex()
         .id(id)
-        .min_h(px(30.))
+        .min_h(em(30.))
         .px_2()
         .gap_2()
         .rounded_md()
@@ -2718,7 +2719,7 @@ fn panel_header(
 ) -> impl IntoElement + use<> {
     let theme = cx.theme().clone();
     h_flex()
-        .h(px(48.))
+        .h(em(48.))
         .flex_none()
         .px_3()
         .gap_2()

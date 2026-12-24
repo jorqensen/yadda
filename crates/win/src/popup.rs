@@ -18,17 +18,24 @@ fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut c_void)
 }
 
-/// Shows the window centered on the work area of the monitor that holds `near` (or the
-/// mouse), sized `width`×`height` in logical pixels for that monitor's scale, and gives it
-/// focus.
+/// Shows the window next to `anchor` (physical screen pixels), or without one centered on
+/// the work area of the monitor that holds `near` (or the mouse). It's sized
+/// `width`×`height` in logical pixels for that monitor's scale, topmost, and gets focus.
 ///
 /// Call it while handling the hotkey, so Windows allows us to take the foreground.
-pub fn show_popup(window: isize, near: Option<Target>, width: f32, height: f32) {
+pub fn show_popup(
+    window: isize,
+    near: Option<Target>,
+    anchor: Option<Rect>,
+    width: f32,
+    height: f32,
+) {
     let window = hwnd(window);
     let monitor = unsafe {
-        match near {
-            Some(target) => MonitorFromWindow(target.hwnd(), MONITOR_DEFAULTTONEAREST),
-            None => {
+        match (anchor, near) {
+            (Some(anchor), _) => MonitorFromPoint(corner(anchor), MONITOR_DEFAULTTONEAREST),
+            (None, Some(target)) => MonitorFromWindow(target.hwnd(), MONITOR_DEFAULTTONEAREST),
+            (None, None) => {
                 let mut p = POINT::default();
                 let _ = GetCursorPos(&mut p);
                 MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)
@@ -66,8 +73,13 @@ pub fn show_popup(window: isize, near: Option<Target>, width: f32, height: f32) 
         };
         let w = (width * scale).round() as i32;
         let h = (height * scale).round() as i32;
-        let x = work.left + (work.right - work.left - w) / 2;
-        let y = work.top + (work.bottom - work.top - h) / 2;
+        let (x, y) = match anchor {
+            Some(anchor) => place(anchor, w, h, (CARET_GAP * scale).round() as i32, work),
+            None => (
+                work.left + (work.right - work.left - w) / 2,
+                work.top + (work.bottom - work.top - h) / 2,
+            ),
+        };
         if let Err(e) = SetWindowPos(window, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW) {
             log::warn!("SetWindowPos failed: {e}");
         }
@@ -106,11 +118,7 @@ const CARET_GAP: f32 = 6.0;
 /// another window, that window comes to the front as usual.
 pub fn show_near(window: isize, anchor: Rect, width: f32, height: f32) {
     let window = hwnd(window);
-    let center = POINT {
-        x: anchor.left,
-        y: anchor.bottom,
-    };
-    let monitor = unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST) };
+    let monitor = unsafe { MonitorFromPoint(corner(anchor), MONITOR_DEFAULTTONEAREST) };
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -148,6 +156,14 @@ pub fn show_near(window: isize, anchor: Rect, width: f32, height: f32) {
         if !SetForegroundWindow(window).as_bool() {
             log::warn!("couldn't bring the window to the foreground");
         }
+    }
+}
+
+/// The corner of `anchor` that says which monitor it's on.
+fn corner(anchor: Rect) -> POINT {
+    POINT {
+        x: anchor.left,
+        y: anchor.bottom,
     }
 }
 

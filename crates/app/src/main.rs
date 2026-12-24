@@ -28,7 +28,7 @@ use crate::state::AppState;
 use crate::store::Store;
 use crate::ui::Popup;
 use crate::ui::form::{self, Form};
-use crate::ui::spotlight::Spotlight;
+use crate::ui::spotlight::{self, Spotlight};
 
 fn main() -> ExitCode {
     let data_dir = paths::data_dir();
@@ -76,9 +76,9 @@ fn main() -> ExitCode {
     // The shell's hidden window lives on this thread; GPUI's message loop dispatches to it.
     // The hotkey is handled right here with Win32 calls, so it never waits for GPUI. Other
     // tray events are queued onto GPUI's loop, since the handler can run while GPUI is busy.
-    let spotlight = Rc::new(Popup::default());
+    let search = Rc::new(Popup::default());
     let form = Rc::new(Popup::default());
-    let hotkey_popup = spotlight.clone();
+    let hotkey_popup = search.clone();
     let hotkey_form = form.clone();
     let gpui_cx: Rc<RefCell<Option<AsyncApp>>> = Rc::default();
     let handler_cx = gpui_cx.clone();
@@ -130,8 +130,8 @@ fn main() -> ExitCode {
             ui::library::bind_keys(cx);
             let store = cx.new(|_| store);
             AppState::init(store.clone(), engine_tx, app_shell, cx);
-            state::apply_theme(cx);
-            open_spotlight(cx, spotlight, store);
+            state::apply_appearance(cx);
+            open_spotlight(cx, search, store);
             open_form(cx, form);
             *gpui_cx.borrow_mut() = Some(cx.to_async());
         });
@@ -145,12 +145,10 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Logical size of the spotlight.
-const SPOTLIGHT_SIZE: (f32, f32) = (560., 284.);
-
 /// Creates the spotlight window, hidden. It's shown on the hotkey.
 fn open_spotlight(cx: &mut App, popup: Rc<Popup>, store: Entity<Store>) {
-    let (width, height) = SPOTLIGHT_SIZE;
+    let spotlight_size = spotlight::window_size(store.read(cx).settings());
+    let (width, height) = spotlight_size;
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -165,7 +163,7 @@ fn open_spotlight(cx: &mut App, popup: Rc<Popup>, store: Entity<Store>) {
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
-        popup.attach(window, SPOTLIGHT_SIZE);
+        popup.attach(window, spotlight_size);
         cx.new(|cx| Spotlight::new(popup, store, window, cx))
     })
     .detach_and_log_err(cx);

@@ -83,6 +83,11 @@ impl CaretLookup {
         self.caret.or(self.mouse)
     }
 
+    /// The mouse position.
+    pub fn mouse(&self) -> Option<CaretPos> {
+        self.mouse
+    }
+
     /// Whether [`Self::resolve`] would ask UI Automation, which may take a while.
     pub fn needs_automation(&self) -> bool {
         self.caret.is_none() && self.focus.is_some()

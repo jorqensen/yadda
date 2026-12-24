@@ -18,7 +18,7 @@ use snippets_core::{
 };
 use snippets_win::{CaretLookup, Target};
 
-use super::Popup;
+use super::{Popup, em};
 use crate::engine::Command;
 use crate::state::AppState;
 
@@ -183,7 +183,7 @@ impl Form {
         };
         let shown = visible(&open, cx);
         open.height = height(&open, &shown, cx);
-        let size = (WIDTH, open.height);
+        let size = (WIDTH * scale(cx), open.height);
         self.open = Some(open);
         self._field_subscriptions = subscriptions;
         self.target_gone = false;
@@ -462,7 +462,7 @@ impl Form {
         }
         let theme = cx.theme();
         let label = div()
-            .h(px(LABEL_H))
+            .h(em(LABEL_H))
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.muted_foreground)
@@ -473,7 +473,7 @@ impl Form {
                 .child(Input::new(state).small())
                 .into_any_element(),
             Control::Multiline(state) => div()
-                .child(Textarea::new(state).h(px(MULTILINE_H)))
+                .child(Textarea::new(state).h(em(MULTILINE_H)))
                 .into_any_element(),
             Control::Date(state) => {
                 let value = state.read(cx).value();
@@ -559,7 +559,7 @@ impl Form {
             .id(("toggle", index))
             .key_context("FormChoice")
             .track_focus(focus)
-            .h(px(TOGGLE_H))
+            .h(em(TOGGLE_H))
             .px_1()
             .gap_2()
             .rounded_md()
@@ -572,7 +572,7 @@ impl Form {
             .cursor_pointer()
             .child(
                 div()
-                    .size(px(16.))
+                    .size(em(16.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -622,7 +622,7 @@ impl Form {
             .key_context("FormChoice")
             .track_focus(focus)
             .flex_wrap()
-            .gap(px(CHIP_GAP))
+            .gap(em(CHIP_GAP))
             .p_0p5()
             .rounded_md()
             .border_1()
@@ -635,7 +635,7 @@ impl Form {
                 let chosen = is_chosen(i);
                 h_flex()
                     .id(("choice", index * 1000 + i))
-                    .h(px(CHIP_H))
+                    .h(em(CHIP_H))
                     .px_2p5()
                     .gap_1()
                     .rounded_md()
@@ -829,6 +829,11 @@ fn visible(open: &Open, cx: &App) -> Vec<bool> {
     }
 }
 
+/// How much larger than the sizes above everything is, with the text size setting.
+fn scale(cx: &App) -> f32 {
+    cx.theme().font_size / px(16.)
+}
+
 /// Logical window height for these fields: everything fits without scrolling, up to
 /// [`MAX_HEIGHT`].
 fn height(open: &Open, shown: &[bool], cx: &App) -> f32 {
@@ -857,7 +862,7 @@ fn height(open: &Open, shown: &[bool], cx: &App) -> f32 {
     let errors = preview.errors.len().min(MAX_ERRORS) as f32 * PREVIEW_LINE_H;
     let preview_h = LABEL_H + 4. + lines * PREVIEW_LINE_H + 16. + errors;
     let total = HEADER_H + 2. * BODY_PAD + controls + FIELD_GAP + preview_h + FOOTER_H;
-    total.min(MAX_HEIGHT).ceil()
+    (total.min(MAX_HEIGHT) * scale(cx)).ceil()
 }
 
 /// Rows the chips wrap into, estimating text width from the character count.
@@ -893,7 +898,7 @@ impl Render for Form {
             if let Some(open) = &mut self.open {
                 open.height = wanted;
             }
-            window.resize(gpui::size(px(WIDTH), px(wanted)));
+            window.resize(gpui::size(px(WIDTH * scale(cx)), px(wanted)));
         }
         let fields: Vec<AnyElement> = shown
             .iter()
@@ -938,7 +943,7 @@ impl Render for Form {
             .child(
                 // Our own title bar: drag to move the form out of the way.
                 h_flex()
-                    .h(px(HEADER_H))
+                    .h(em(HEADER_H))
                     .flex_none()
                     .pl_3p5()
                     .pr_1p5()
@@ -978,7 +983,7 @@ impl Render for Form {
                     .child(
                         div()
                             .id("close")
-                            .size(px(28.))
+                            .size(em(28.))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -998,15 +1003,15 @@ impl Render for Form {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p(px(BODY_PAD))
-                    .gap(px(FIELD_GAP))
+                    .p(em(BODY_PAD))
+                    .gap(em(FIELD_GAP))
                     .children(fields)
                     .child(
                         v_flex()
                             .gap_1()
                             .child(
                                 div()
-                                    .h(px(LABEL_H))
+                                    .h(em(LABEL_H))
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.muted_foreground)
@@ -1015,7 +1020,7 @@ impl Render for Form {
                             .child(
                                 div()
                                     .id("preview")
-                                    .max_h(px(PREVIEW_LINES as f32 * PREVIEW_LINE_H + 16.))
+                                    .max_h(em(PREVIEW_LINES as f32 * PREVIEW_LINE_H + 16.))
                                     .overflow_y_scroll()
                                     .px_2p5()
                                     .py_2()
@@ -1028,7 +1033,7 @@ impl Render for Form {
                             )
                             .children(errors.into_iter().take(MAX_ERRORS).map(|e| {
                                 h_flex()
-                                    .h(px(PREVIEW_LINE_H))
+                                    .h(em(PREVIEW_LINE_H))
                                     .gap_1p5()
                                     .text_xs()
                                     .text_color(theme.danger)
@@ -1039,7 +1044,7 @@ impl Render for Form {
             )
             .child(
                 h_flex()
-                    .h(px(FOOTER_H))
+                    .h(em(FOOTER_H))
                     .flex_none()
                     .pl_3p5()
                     .pr_2()

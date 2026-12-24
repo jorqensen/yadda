@@ -15,9 +15,16 @@ pub mod text_input;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use gpui::Window;
+use gpui::{Rems, Window, rems};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use snippets_win::{CaretLookup, CaretPos, Target};
+
+use crate::settings::{SearchPosition, Settings};
+
+/// `px` logical pixels at the default text size; larger or smaller with the setting.
+pub fn em(px: f32) -> Rems {
+    rems(px / 16.)
+}
 
 /// One of our pre-created popup windows, shown and hidden with Win32 calls. Shared between
 /// the shell's hotkey handler and the GPUI view; everything runs on the UI thread.
@@ -31,6 +38,7 @@ pub struct Popup {
     visible: Cell<bool>,
     /// Logical size, applied for the target monitor's scale on every show.
     size: Cell<(f32, f32)>,
+    position: Cell<Option<SearchPosition>>,
 }
 
 impl Popup {
@@ -43,6 +51,12 @@ impl Popup {
         {
             self.hwnd.set(h.hwnd.get());
         }
+    }
+
+    /// Sizes and places the search as the settings say, from the next show on.
+    pub fn set_search_layout(&self, settings: &Settings) {
+        self.size.set(spotlight::window_size(settings));
+        self.position.set(Some(settings.search_position));
     }
 
     pub fn is_visible(&self) -> bool {
@@ -78,8 +92,14 @@ impl Popup {
         self.caret.set(snippets_win::locate_caret(target));
         self.shown_at.set(Some(Instant::now()));
         self.visible.set(true);
+        let caret = self.caret.get();
+        let anchor = match self.position.get() {
+            Some(SearchPosition::Caret) => caret.quick(),
+            Some(SearchPosition::Mouse) => caret.mouse(),
+            Some(SearchPosition::Center) | None => None,
+        };
         let (width, height) = self.size.get();
-        snippets_win::show_popup(hwnd, target, width, height);
+        snippets_win::show_popup(hwnd, target, anchor.map(|a| a.rect), width, height);
     }
 
     /// Shows the popup next to `caret`, sized `size` in logical pixels, inserting into

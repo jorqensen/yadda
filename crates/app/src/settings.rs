@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use snippets_win::{Hotkey, Options, Strategy};
 
+use crate::ui::palette::DEFAULT;
+
 /// Deliberately obscure while in development; the real default is decided before release.
 pub const DEFAULT_HOTKEY: Hotkey = Hotkey {
     ctrl: true,
@@ -20,7 +22,22 @@ pub const AUTOSTART_NAME: &str = "snippets-rust";
 pub struct Settings {
     /// Text form, e.g. `Ctrl+Shift+F10`, so the file stays readable and hand-editable.
     pub hotkey: String,
+    /// Light or dark; which themes those are is set below.
     pub theme: ThemePref,
+    /// Ids from `ui::palette`. An unknown one means the default.
+    pub light_theme: String,
+    pub dark_theme: String,
+    pub accent: Accent,
+    /// A font family; `None` is the Windows one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    pub text_size: TextSize,
+    pub animations: Animations,
+    pub search_position: SearchPosition,
+    /// How many snippets the search lists.
+    pub search_results: usize,
+    /// Whether the search shows the start of each snippet's text.
+    pub search_shows_text: bool,
     pub insert_method: InsertMethod,
     pub start_with_windows: bool,
     /// The language last picked when inserting; preselected the next time.
@@ -33,6 +50,15 @@ impl Default for Settings {
         Self {
             hotkey: DEFAULT_HOTKEY.to_string(),
             theme: ThemePref::System,
+            light_theme: DEFAULT.to_owned(),
+            dark_theme: DEFAULT.to_owned(),
+            accent: Accent::Theme,
+            font: None,
+            text_size: TextSize::Default,
+            animations: Animations::System,
+            search_position: SearchPosition::Center,
+            search_results: 6,
+            search_shows_text: true,
             insert_method: InsertMethod::Paste,
             start_with_windows: false,
             preferred_language: None,
@@ -46,6 +72,69 @@ pub enum ThemePref {
     System,
     Light,
     Dark,
+}
+
+/// The highlight color. Each theme has its own shade of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Accent {
+    /// The theme's own.
+    Theme,
+    Blue,
+    Cyan,
+    Green,
+    Yellow,
+    Red,
+    Purple,
+}
+
+impl Accent {
+    pub const ALL: [Self; 7] = [
+        Self::Theme,
+        Self::Blue,
+        Self::Cyan,
+        Self::Green,
+        Self::Yellow,
+        Self::Red,
+        Self::Purple,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextSize {
+    Small,
+    Default,
+    Large,
+}
+
+impl TextSize {
+    /// The base font size in logical pixels. Everything sized in rems follows it.
+    pub fn px(self) -> f32 {
+        match self {
+            Self::Small => 14.,
+            Self::Default => 16.,
+            Self::Large => 18.,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Animations {
+    /// Windows' "Animation effects" setting.
+    System,
+    On,
+    Off,
+}
+
+/// Where the search opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchPosition {
+    Center,
+    Caret,
+    Mouse,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +158,11 @@ impl Settings {
             );
             DEFAULT_HOTKEY
         })
+    }
+
+    /// The number of results, kept to what fits on a screen if the file was edited by hand.
+    pub fn search_results(&self) -> usize {
+        self.search_results.clamp(1, 12)
     }
 
     pub fn insert_options(&self) -> Options {
@@ -112,6 +206,9 @@ mod tests {
         assert_eq!(s.theme, ThemePref::Dark);
         assert_eq!(s.hotkey, "Ctrl+Shift+F10");
         assert_eq!(s.insert_method, InsertMethod::Paste);
+        assert_eq!(s.dark_theme, DEFAULT);
+        assert_eq!(s.search_results(), 6);
+        assert!(s.search_shows_text);
     }
 
     #[test]

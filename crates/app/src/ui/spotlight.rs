@@ -1,27 +1,39 @@
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, FontWeight, HighlightStyle, KeyBinding,
-    ScrollHandle, SharedString, StyledText, Subscription, Window, actions, div, prelude::*, px,
+    ScrollHandle, SharedString, StyledText, Subscription, Window, actions, div, prelude::*,
 };
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use snippets_core::{Field, Match, Snippet, Values, parse, search, with_options};
 use std::rc::Rc;
 
-use super::Popup;
 use super::chips;
 use super::form;
 use super::icons::AppIcon;
 use super::text_input::TextInput;
+use super::{Popup, em};
 use crate::engine::Command;
-use crate::settings::ThemePref;
+use crate::settings::{Settings, ThemePref};
 use crate::state::{self, AppState};
 use crate::store::{Store, Version};
 
 actions!(spotlight, [Dismiss, Confirm, SelectPrev, SelectNext]);
 
 const CONTEXT: &str = "Spotlight";
-const MAX_RESULTS: usize = 6;
+/// Heights at the default text size.
+const SEARCH_H: f32 = 44.;
+const ROW_H: f32 = 32.;
+const FOOTER_H: f32 = 30.;
 const SEARCH_HINT: &str = "Search snippets…";
 const LANGUAGE_HINT: &str = "Which language?";
+
+/// Logical size of the window: as tall as the number of results it lists.
+pub fn window_size(settings: &Settings) -> (f32, f32) {
+    let scale = settings.text_size.px() / 16.;
+    let rows = settings.search_results() as f32;
+    // The list's padding, a pixel between the rows, the window's border and some room.
+    let list = rows * ROW_H + (rows - 1.) + 8. + 5.;
+    (560. * scale, ((SEARCH_H + list + FOOTER_H) * scale).ceil())
+}
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -61,6 +73,9 @@ pub struct Spotlight {
     query: String,
     results: Vec<Match>,
     selected: usize,
+    max_results: usize,
+    /// Whether rows show the start of the snippet's text.
+    shows_text: bool,
     /// Keeps the selected row in view when there are more languages than fit.
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -86,6 +101,7 @@ impl Spotlight {
             cx.observe_window_activation(window, Self::on_activation),
             cx.observe(&store, |this, _, cx| {
                 this.load_snippets(cx);
+                this.popup.set_search_layout(this.store.read(cx).settings());
                 // The picked snippet may be gone or have moved.
                 if this.picking.is_some() {
                     this.show_search(String::new(), cx);
@@ -95,7 +111,7 @@ impl Spotlight {
             // The spotlight window lives as long as the app, so it follows the system theme.
             cx.observe_window_appearance(window, |this, _, cx| {
                 if this.store.read(cx).settings().theme == ThemePref::System {
-                    state::apply_theme(cx);
+                    state::apply_appearance(cx);
                 }
             }),
         ];
@@ -111,16 +127,22 @@ impl Spotlight {
             query: String::new(),
             results: Vec::new(),
             selected: 0,
+            max_results: 0,
+            shows_text: true,
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
         this.load_snippets(cx);
+        this.popup.set_search_layout(this.store.read(cx).settings());
         this
     }
 
     fn load_snippets(&mut self, cx: &App) {
         let store = self.store.read(cx);
-        self.preferred = store.settings().preferred_language.clone();
+        let settings = store.settings();
+        self.preferred = settings.preferred_language.clone();
+        self.max_results = settings.search_results();
+        self.shows_text = settings.search_shows_text;
         self.options = store.snippets().iter().map(|s| s.option_fields()).collect();
         self.versions = store.snippets().iter().map(|s| s.insertable()).collect();
         self.snippets = store
@@ -174,7 +196,7 @@ impl Spotlight {
         self.selected = 0;
         let Some(index) = self.picking.as_ref().map(|p| p.index) else {
             self.results = search(&self.query, &self.snippets);
-            self.results.truncate(MAX_RESULTS);
+            self.results.truncate(self.max_results);
             return;
         };
         let typed = self.query.trim().to_lowercase();
@@ -329,7 +351,7 @@ impl Spotlight {
             .get(self.preferred_version(m.index))
             .map_or(snippet.body.as_str(), |v| v.body.as_str());
         let highlight = HighlightStyle {
-            color: Some(theme.blue),
+            color: Some(theme.list_highlight_foreground),
             font_weight: Some(FontWeight::SEMIBOLD),
             ..Default::default()
         };
@@ -392,7 +414,7 @@ impl Spotlight {
         };
         h_flex()
             .id(("row", i))
-            .h(px(32.))
+            .h(em(ROW_H))
             .px_2()
             .gap_2()
             .rounded_lg()
@@ -402,16 +424,29 @@ impl Spotlight {
             .when(selected, |d| d.bg(theme.accent))
             .when(!selected, |d| d.hover(|d| d.bg(theme.accent.opacity(0.5))))
             .child(Icon::new(icon).small().text_color(muted))
-            .child(div().flex_none().max_w(px(240.)).truncate().child(name))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .truncate()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(first_line),
+                    .map(|d| {
+                        if self.shows_text {
+                            d.flex_none().max_w(em(240.))
+                        } else {
+                            d.flex_1().min_w_0()
+                        }
+                    })
+                    .child(name),
             )
+            .when(self.shows_text, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(first_line),
+                )
+            })
             // Written in several languages: picking it asks which one.
             .when_some(languages, |d, count| {
                 d.child(
@@ -446,7 +481,9 @@ fn hint(key: &'static str, label: &'static str, cx: &App) -> impl IntoElement {
 }
 
 impl Render for Spotlight {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The other windows have a `Root`, which does this.
+        window.set_rem_size(cx.theme().font_size);
         self.popup.log_first_render();
         // The snippet whose languages are listed, if any.
         let picked = self.picking.as_ref().and_then(|p| {
@@ -494,7 +531,7 @@ impl Render for Spotlight {
             .text_color(theme.popover_foreground)
             .child(
                 h_flex()
-                    .h(px(44.))
+                    .h(em(SEARCH_H))
                     .px_3p5()
                     .gap_2p5()
                     .flex_none()
@@ -502,14 +539,14 @@ impl Render for Spotlight {
                     .border_color(theme.border.opacity(0.6))
                     .child(
                         Icon::new(AppIcon::Search)
-                            .size(px(16.))
+                            .size(em(16.))
                             .text_color(theme.muted_foreground),
                     )
                     .when_some(picked, |d, name| {
                         d.child(
                             div()
                                 .flex_none()
-                                .max_w(px(260.))
+                                .max_w(em(260.))
                                 .truncate()
                                 .px_2()
                                 .py_0p5()
@@ -523,8 +560,8 @@ impl Render for Spotlight {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(16.))
-                            .line_height(px(20.))
+                            .text_size(em(16.))
+                            .line_height(em(20.))
                             .child(self.input.clone()),
                     ),
             )
@@ -553,7 +590,7 @@ impl Render for Spotlight {
             )
             .child(
                 h_flex()
-                    .h(px(30.))
+                    .h(em(FOOTER_H))
                     .px_3p5()
                     .flex_none()
                     .gap_3()

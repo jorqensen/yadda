@@ -15,6 +15,7 @@ use gpui_component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex
 use super::paper::{self, Emblem, Tones};
 use super::{Library, chips};
 use crate::store::{FolderRecord, SnippetRecord};
+use crate::ui::em;
 use crate::ui::icons::AppIcon;
 
 /// The list stays readable on a wide window.
@@ -616,7 +617,7 @@ fn excerpt_text(record: &SnippetRecord, theme: &Theme) -> impl IntoElement + use
     let (text, labels) = chips::excerpt(&record.option_fields(), &record.body, EXCERPT_LINES);
     div()
         .text_xs()
-        .line_height(px(18.))
+        .line_height(em(18.))
         .text_color(theme.foreground.opacity(0.7))
         .child(with_labels(text, labels))
 }
