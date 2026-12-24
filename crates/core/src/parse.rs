@@ -4,6 +4,7 @@ use std::ops::Range;
 use crate::date::DateFormat;
 use crate::error::{ParseError, ParseErrorKind as Kind};
 use crate::expr::Expr;
+use crate::style::{Shift, Style, TextCase};
 use crate::template::{Field, FieldKind, Segment, Tag, TagKind, Template};
 
 const DEFAULT_SEPARATOR: &str = ", ";
@@ -41,12 +42,22 @@ pub fn tags(src: &str) -> Vec<Tag> {
     parser.tags.unwrap_or_default()
 }
 
+/// Whether the field tag `tag` defines its field, and isn't just a use of it: `{{name}}` or
+/// `{{name case=upper}}`.
+pub fn defines_field(tag: &str) -> bool {
+    scan_tag(tag, 0).is_ok_and(|t| t.defines())
+}
+
 /// `src` with every field defined where it's first used, and only there. A first use that
 /// isn't a definition, or differs from the field in `fields`, becomes its definition; later
-/// ones become bare. Fields in `options` are defined outside the text.
+/// ones become plain uses. How the answer is written at each spot is kept, as far as it suits
+/// the field's type. Fields in `options` are defined outside the text.
 pub fn settle(src: &str, options: &[Field], fields: &[Field]) -> String {
     let mut out = String::with_capacity(src.len());
-    let mut seen: Vec<String> = Vec::new();
+    let mut seen: HashMap<String, Option<FieldKind>> = options
+        .iter()
+        .map(|o| (o.name.clone(), Some(o.kind.clone())))
+        .collect();
     let (mut copied, mut pos) = (0, 0);
     while let Some(rel) = src[pos..].find("{{") {
         let open = pos + rel;
@@ -60,19 +71,37 @@ pub fn settle(src: &str, options: &[Field], fields: &[Field]) -> String {
         let Head::Field { name, ty } = &tag.head else {
             continue;
         };
-        let defines = ty.is_some() || tag.attrs.iter().any(|a| a.key != "format");
-        let first = !options.iter().any(|o| o.name == *name) && !seen.contains(name);
-        let replacement = if first {
-            seen.push(name.clone());
-            fields.iter().find(|f| f.name == *name).and_then(|field| {
+        let defines = tag.defines();
+        let replacement = if let Some(kind) = seen.get(name) {
+            let suits = |a: &RawAttr| {
+                kind.as_ref()
+                    .is_none_or(|k| Style::attributes(k).contains(&a.key.as_str()))
+            };
+            let spot = |a: &&RawAttr| Style::ATTRIBUTES.contains(&a.key.as_str());
+            // A definition's format is the field's, not this spot's.
+            let kept = |a: &&RawAttr| suits(a) && !(defines && a.key == "format");
+            (defines || !tag.attrs.iter().all(suits)).then(|| {
+                let attrs = tag.attrs.iter().filter(spot).filter(kept);
+                attrs.fold(format!("{{{{{name}"), |out, a| {
+                    out + " " + &a.key + "=" + &src[a.value_span.clone()]
+                }) + "}}"
+            })
+        } else {
+            let known = fields.iter().find(|f| f.name == *name);
+            let now = new_field(&tag, name, ty.as_ref(), true).ok();
+            let kind = known.or(now.as_ref()).map(|f| f.kind.clone());
+            seen.insert(name.clone(), kind);
+            known.and_then(|field| {
                 let mut field = field.clone();
                 // A bare use inserts the answer, and still does as the definition.
                 field.insert |= !defines;
-                let now = new_field(&tag, name, ty.as_ref()).ok();
-                (now.as_ref() != Some(&field)).then(|| field.to_tag())
+                let bare_date = !defines && matches!(field.kind, FieldKind::Date { .. });
+                (now.as_ref() != Some(&field) || bare_date).then(|| {
+                    let allowed = Style::attributes(&field.kind);
+                    let style = Attrs { tag: &tag }.style(allowed).unwrap_or_default();
+                    field.to_tag_with(&style)
+                })
             })
-        } else {
-            defines.then(|| format!("{{{{{name}}}}}"))
         };
         if let Some(text) = replacement {
             out.push_str(&src[copied..open]);
@@ -307,8 +336,11 @@ impl<'a> Parser<'a> {
             Head::Builtin { name, span } => {
                 let kind = match name.as_str() {
                     "date" => {
-                        let attrs = Attrs::check(&tag, &["format"])?;
-                        TagKind::Date(attrs.format()?.unwrap_or_else(DateFormat::default_date))
+                        let attrs = Attrs::check(&tag, &["format", "add"])?;
+                        TagKind::Date {
+                            format: attrs.format()?.unwrap_or_else(DateFormat::default_date),
+                            add: attrs.shift()?,
+                        }
                     }
                     "time" => {
                         let attrs = Attrs::check(&tag, &["format"])?;
@@ -334,7 +366,14 @@ impl<'a> Parser<'a> {
                     }
                 };
                 let segment = match &kind {
-                    TagKind::Date(f) | TagKind::Time(f) => Segment::Date(f.clone()),
+                    TagKind::Date { format, add } => Segment::Date {
+                        format: format.clone(),
+                        add: *add,
+                    },
+                    TagKind::Time(format) => Segment::Date {
+                        format: format.clone(),
+                        add: None,
+                    },
                     TagKind::Clipboard => Segment::Clipboard,
                     _ => Segment::Cursor,
                 };
@@ -348,26 +387,30 @@ impl<'a> Parser<'a> {
                 let segment = match self.by_name.get(name) {
                     Some(&index) => self.repeat_field(&tag, name, ty.is_some(), index)?,
                     None => {
-                        let field = new_field(&tag, name, ty.as_ref())?;
+                        let field = new_field(&tag, name, ty.as_ref(), self.tags.is_some())?;
+                        // The definition's format is the field's.
+                        let mut style =
+                            Attrs { tag: &tag }.style(Style::attributes(&field.kind))?;
+                        style.format = None;
                         let index = self.fields.len();
                         let silent = !field.insert;
                         self.fields.push(field);
                         self.by_name.insert(name.clone(), index);
                         Segment::Field {
                             index,
-                            format: None,
+                            style,
                             silent,
                         }
                     }
                 };
                 if self.tags.is_some()
-                    && let Segment::Field { index, format, .. } = &segment
+                    && let Segment::Field { index, style, .. } = &segment
                     && let Some(field) = self.fields.get(*index)
                 {
                     let kind = TagKind::Field {
                         field: field.clone(),
                         first_use,
-                        format: format.clone(),
+                        style: style.clone(),
                     };
                     self.record(&tag, kind);
                 }
@@ -386,7 +429,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A later use of a field may only add `format` (for date fields).
+    /// A later use of a field may only say how it's written there.
     fn repeat_field(
         &self,
         tag: &RawTag,
@@ -394,35 +437,45 @@ impl<'a> Parser<'a> {
         has_type: bool,
         index: usize,
     ) -> Result<Segment, ParseError> {
-        let is_date = matches!(
-            self.fields.get(index).map(|f| &f.kind),
-            Some(FieldKind::Date { .. })
-        );
-        let conflict = has_type || tag.attrs.iter().any(|a| !(is_date && a.key == "format"));
+        let allowed = self
+            .fields
+            .get(index)
+            .map_or(&[][..], |f| Style::attributes(&f.kind));
+        let conflict = has_type || tag.attrs.iter().any(|a| !allowed.contains(&a.key.as_str()));
         if conflict {
             return Err(ParseError::new(
                 Kind::ConflictingDefinition(name.to_owned()),
                 tag.span.clone(),
             ));
         }
-        let attrs = Attrs::check(tag, &["format"])?;
+        let attrs = Attrs::check(tag, allowed)?;
         Ok(Segment::Field {
             index,
-            format: attrs.format()?,
+            style: attrs.style(allowed)?,
             silent: false,
         })
     }
 }
 
+/// The field `tag` defines. `lenient` also reads a use of a date that's defined elsewhere, e.g.
+/// `{{due add="7 days"}}` by itself.
 fn new_field(
     tag: &RawTag,
     name: &str,
     ty: Option<&(String, Range<usize>)>,
+    lenient: bool,
 ) -> Result<Field, ParseError> {
-    let ty_name = ty.map_or("text", |(t, _)| t.as_str());
+    let is_date_use = lenient
+        && !tag.defines()
+        && tag
+            .attrs
+            .iter()
+            .any(|a| a.key == "format" || a.key == "add");
+    let untyped = if is_date_use { "date" } else { "text" };
+    let ty_name = ty.map_or(untyped, |(t, _)| t.as_str());
     let (kind, attrs) = match ty_name {
         "text" | "multiline" => {
-            let attrs = Attrs::check(tag, &["label", "default", "insert"])?;
+            let attrs = Attrs::check(tag, &["label", "default", "insert", "case"])?;
             let default = attrs.string("default");
             let kind = if ty_name == "text" {
                 FieldKind::Text { default }
@@ -432,7 +485,7 @@ fn new_field(
             (kind, attrs)
         }
         "date" => {
-            let attrs = Attrs::check(tag, &["label", "format", "insert"])?;
+            let attrs = Attrs::check(tag, &["label", "format", "insert", "add"])?;
             let format = attrs.format()?.unwrap_or_else(DateFormat::default_date);
             (FieldKind::Date { format }, attrs)
         }
@@ -442,7 +495,7 @@ fn new_field(
             (FieldKind::Toggle { default }, attrs)
         }
         "select" => {
-            let attrs = Attrs::check(tag, &["label", "options", "default", "insert"])?;
+            let attrs = Attrs::check(tag, &["label", "options", "default", "insert", "case"])?;
             let options = attrs.options()?;
             let default = match attrs.get("default") {
                 Some(a) => Some(option_index(&options, a.value.trim(), a)?),
@@ -451,7 +504,10 @@ fn new_field(
             (FieldKind::Select { options, default }, attrs)
         }
         "multi" => {
-            let attrs = Attrs::check(tag, &["label", "options", "default", "separator", "insert"])?;
+            let attrs = Attrs::check(
+                tag,
+                &["label", "options", "default", "separator", "insert", "case"],
+            )?;
             let options = attrs.options()?;
             let mut default = Vec::new();
             if let Some(a) = attrs.get("default") {
@@ -584,6 +640,41 @@ impl<'t> Attrs<'t> {
             .map_err(|spec| ParseError::new(Kind::InvalidDateFormat(spec), attr.value_span.clone()))
     }
 
+    fn shift(&self) -> Result<Option<Shift>, ParseError> {
+        let Some(attr) = self.get("add") else {
+            return Ok(None);
+        };
+        let expected = "a number of days, workdays, weeks, months or years, like \"7 days\"";
+        Shift::parse(&attr.value)
+            .map(Some)
+            .ok_or_else(|| ParseError::new(Kind::Expected(expected), attr.value_span.clone()))
+    }
+
+    fn case(&self) -> Result<Option<TextCase>, ParseError> {
+        let Some(attr) = self.get("case") else {
+            return Ok(None);
+        };
+        let expected = "upper, lower, title or sentence";
+        TextCase::from_key(&attr.value)
+            .map(Some)
+            .ok_or_else(|| ParseError::new(Kind::Expected(expected), attr.value_span.clone()))
+    }
+
+    /// How the answer is written at this tag, from the `allowed` attributes.
+    fn style(&self, allowed: &[&str]) -> Result<Style, ParseError> {
+        let mut style = Style::default();
+        if allowed.contains(&"format") {
+            style.format = self.format()?;
+        }
+        if allowed.contains(&"case") {
+            style.case = self.case()?;
+        }
+        if allowed.contains(&"add") {
+            style.add = self.shift()?;
+        }
+        Ok(style)
+    }
+
     fn options(&self) -> Result<Vec<String>, ParseError> {
         let Some(attr) = self.get("options") else {
             return Err(ParseError::new(
@@ -614,6 +705,17 @@ struct RawTag {
     span: Range<usize>,
     head: Head,
     attrs: Vec<RawAttr>,
+}
+
+impl RawTag {
+    /// Says more about a field than how it's written at this spot.
+    fn defines(&self) -> bool {
+        matches!(&self.head, Head::Field { ty: Some(_), .. })
+            || self
+                .attrs
+                .iter()
+                .any(|a| !Style::ATTRIBUTES.contains(&a.key.as_str()))
+    }
 }
 
 enum Head {

@@ -4,6 +4,7 @@ use std::str::FromStr;
 use crate::date::{Date, DateFormat, DateTime};
 use crate::error::ParseError;
 use crate::expr::{Env, Expr, Val};
+use crate::style::{Shift, Style};
 
 /// A parsed snippet body.
 #[derive(Debug, Clone, PartialEq)]
@@ -15,14 +16,17 @@ pub struct Template {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Segment {
     Text(String),
-    /// A reference to `fields[index]`. `format` overrides a date field's format here only.
+    /// A reference to `fields[index]`, with how it's written here.
     Field {
         index: usize,
-        format: Option<DateFormat>,
+        style: Style,
         /// Inserts nothing (a definition with `insert=no`).
         silent: bool,
     },
-    Date(DateFormat),
+    Date {
+        format: DateFormat,
+        add: Option<Shift>,
+    },
     Clipboard,
     Cursor,
     /// `{{= …}}`
@@ -94,15 +98,18 @@ pub struct Tag {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TagKind {
-    /// A field. `first_use` is false for a later `{{name}}` that reuses it; `format`
-    /// overrides a date field's format at that spot.
+    /// A field, and how it's written at this spot. `first_use` is false for a later
+    /// `{{name}}` that reuses it; only those have a `format` in their style.
     Field {
         field: Field,
         first_use: bool,
-        format: Option<DateFormat>,
+        style: Style,
     },
-    /// `{{@date}}`
-    Date(DateFormat),
+    /// `{{@date}}`, moved by `add`.
+    Date {
+        format: DateFormat,
+        add: Option<Shift>,
+    },
     /// `{{@time}}`
     Time(DateFormat),
     Clipboard,
@@ -249,7 +256,7 @@ impl<'a> Walk<'a> {
                 Segment::Text(s) => self.text.push_str(s),
                 Segment::Field {
                     index,
-                    format,
+                    style,
                     silent,
                 } => {
                     if let Some(field) = self.fields.get(*index) {
@@ -260,10 +267,16 @@ impl<'a> Walk<'a> {
                             continue;
                         }
                         let value = self.values.get(&field.name);
-                        render_field(&mut self.text, field, value, format.as_ref(), self.ctx);
+                        render_field(&mut self.text, field, value, style, self.ctx);
                     }
                 }
-                Segment::Date(format) => format.write(&mut self.text, self.ctx.now),
+                Segment::Date { format, add } => {
+                    let now = match add {
+                        Some(add) => self.ctx.now.on(add.apply(self.ctx.now.date())),
+                        None => self.ctx.now,
+                    };
+                    format.write(&mut self.text, now);
+                }
                 Segment::Clipboard => self
                     .text
                     .push_str(self.ctx.clipboard.as_deref().unwrap_or("")),
@@ -401,9 +414,10 @@ fn render_field(
     out: &mut String,
     field: &Field,
     value: Option<&Value>,
-    format_override: Option<&DateFormat>,
+    style: &Style,
     ctx: &Context,
 ) {
+    let start = out.len();
     match (&field.kind, value) {
         (FieldKind::Toggle { .. }, _) => {}
         (_, Some(Value::Text(s))) => out.push_str(s),
@@ -415,7 +429,10 @@ fn render_field(
                 Some(Value::Date(d)) => *d,
                 _ => ctx.now.date(),
             };
-            format_override
+            let date = style.add.map_or(date, |add| add.apply(date));
+            style
+                .format
+                .as_ref()
                 .unwrap_or(format)
                 .write(out, DateTime::midnight(date));
         }
@@ -447,6 +464,11 @@ fn render_field(
                 .collect();
             out.push_str(&chosen.join(separator));
         }
+    }
+    if let Some(case) = style.case {
+        let text = case.apply(&out[start..]);
+        out.truncate(start);
+        out.push_str(&text);
     }
 }
 

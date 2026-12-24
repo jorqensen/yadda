@@ -711,7 +711,7 @@ impl Library {
                 Some(TagKind::Field {
                     field,
                     first_use: true,
-                    format: None,
+                    style: Default::default(),
                 }),
                 texts,
             ),

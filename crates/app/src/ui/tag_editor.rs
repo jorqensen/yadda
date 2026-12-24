@@ -401,7 +401,7 @@ impl TagEditor {
         self.kind = ChipKind::of(tag);
         match tag {
             TagKind::Field { field, .. } => self.load_field(field, window, cx),
-            TagKind::Date(format) => self.date_format = format.to_source(),
+            TagKind::Date { format, .. } => self.date_format = format.to_source(),
             TagKind::Time(format) => self.time_format = format.to_source(),
             TagKind::Clipboard | TagKind::Cursor => {}
             // Edited as optional text or as source.
@@ -557,7 +557,11 @@ impl TagEditor {
         let field_kind = match self.kind {
             ChipKind::Today => {
                 return Ok(Built::Tag(
-                    TagKind::Date(format(&self.date_format)?).to_tag(),
+                    TagKind::Date {
+                        format: format(&self.date_format)?,
+                        add: None,
+                    }
+                    .to_tag(),
                 ));
             }
             ChipKind::Time => {

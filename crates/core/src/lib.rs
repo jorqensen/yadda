@@ -12,6 +12,7 @@
 //! {{urgent:toggle label="Urgent?"}}             yes/no checkbox, optional default=yes;
 //!                                               inserts nothing itself
 //! {{@date format="%d/%m/%Y"}}                   current date (default %Y-%m-%d)
+//! {{@date add="7 days"}}                        a week from now
 //! {{@time}}                                     current time (default %H:%M)
 //! {{@clipboard}}                                clipboard text
 //! {{@cursor}}                                   caret position after inserting (at most one)
@@ -39,6 +40,10 @@
 //!   a formula or `{{@clipboard}}` alone on its line.
 //! - A tag that inserts nothing (`#if`, `#elif`, `#else`, `/if`, a toggle) alone on its
 //!   line removes that line, line break included.
+//! - A field's tag can say how the answer is written there, without affecting other places:
+//!   `case` (`upper`, `lower`, `title` or `sentence`) for text and choices, `add` for dates
+//!   (`"7 days"`, `"-2 weeks"`; also `workdays`, `months` and `years`), and `format` for a
+//!   later use of a date: `{{name}} … {{name case=upper}}`. Formulas read the plain answer.
 //! - Unknown types, built-ins, attributes, fields and functions are errors.
 //! - Date formats are strftime-style: `%Y %y %m %d %e %H %I %M %S %p %A %a %B %b %j %%`.
 
@@ -49,6 +54,7 @@ pub mod expr;
 mod fuzzy;
 mod options;
 mod parse;
+mod style;
 mod template;
 mod text;
 mod write;
@@ -60,7 +66,8 @@ pub use fuzzy::{Match, Snippet, search};
 pub use options::{
     lift_options, option_fields, parse_with, reads, tags_with, uses_option, with_options,
 };
-pub use parse::{parse, settle, tags};
+pub use parse::{defines_field, parse, settle, tags};
+pub use style::{Shift, ShiftUnit, Style, TextCase};
 pub use template::{Context, Field, FieldKind, Rendered, Tag, TagKind, Template, Value, Values};
 pub use text::caret_steps;
 pub use write::field_name;

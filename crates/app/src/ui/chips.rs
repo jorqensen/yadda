@@ -78,7 +78,7 @@ impl ChipKind {
     pub fn of(tag: &TagKind) -> Self {
         match tag {
             TagKind::Field { field, .. } => Self::of_field(&field.kind),
-            TagKind::Date(_) => Self::Today,
+            TagKind::Date { .. } => Self::Today,
             TagKind::Time(_) => Self::Time,
             TagKind::Clipboard => Self::Clipboard,
             TagKind::Cursor => Self::Cursor,

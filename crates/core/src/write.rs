@@ -2,6 +2,7 @@
 //! [`crate::parse`] reads back exactly what's written here.
 
 use crate::date::DateFormat;
+use crate::style::Style;
 use crate::template::{Field, FieldKind, TagKind};
 
 const DEFAULT_SEPARATOR: &str = ", ";
@@ -13,6 +14,11 @@ impl Field {
     /// An option ending in a backslash can't be written unambiguously; its backslash is
     /// dropped.
     pub fn to_tag(&self) -> String {
+        self.to_tag_with(&Style::default())
+    }
+
+    /// [`Self::to_tag`], with how the answer is written there. The format is the field's own.
+    pub fn to_tag_with(&self, style: &Style) -> String {
         let mut attrs = Vec::new();
         if let Some(label) = &self.label {
             attrs.push(("label", label.clone()));
@@ -68,38 +74,59 @@ impl Field {
             out.push_str(ty);
         }
         for (key, value) in attrs {
-            out.push(' ');
-            out.push_str(key);
-            out.push('=');
-            out.push_str(&quote(&value));
+            push_attr(&mut out, key, &value);
         }
+        push_style(&mut out, style, false);
         out.push_str("}}");
         out
     }
 }
 
+fn push_attr(out: &mut String, key: &str, value: &str) {
+    out.push(' ');
+    out.push_str(key);
+    out.push('=');
+    out.push_str(&quote(value));
+}
+
+fn push_style(out: &mut String, style: &Style, with_format: bool) {
+    if let Some(format) = style.format.as_ref().filter(|_| with_format) {
+        push_attr(out, "format", &format.to_source());
+    }
+    if let Some(case) = style.case {
+        push_attr(out, "case", case.key());
+    }
+    if let Some(add) = style.add {
+        push_attr(out, "add", &add.to_source());
+    }
+}
+
 impl TagKind {
-    /// The tag's source text. A field's later use is written as a bare reference.
+    /// The tag's source text. A field's later use is written as a reference.
     pub fn to_tag(&self) -> String {
-        let builtin = |name: &str, format: &DateFormat, default: DateFormat| {
-            if *format == default {
-                format!("{{{{@{name}}}}}")
-            } else {
-                format!("{{{{@{name} format={}}}}}", quote(&format.to_source()))
-            }
+        let builtin = |name: &str, format: &DateFormat, default: DateFormat, add| {
+            let style = Style {
+                format: (*format != default).then(|| format.clone()),
+                case: None,
+                add,
+            };
+            let mut out = format!("{{{{@{name}");
+            push_style(&mut out, &style, true);
+            out + "}}"
         };
         match self {
             Self::Field {
                 field,
                 first_use: true,
-                ..
-            } => field.to_tag(),
-            Self::Field { field, format, .. } => match format {
-                Some(f) => format!("{{{{{} format={}}}}}", field.name, quote(&f.to_source())),
-                None => format!("{{{{{}}}}}", field.name),
-            },
-            Self::Date(f) => builtin("date", f, DateFormat::default_date()),
-            Self::Time(f) => builtin("time", f, DateFormat::default_time()),
+                style,
+            } => field.to_tag_with(style),
+            Self::Field { field, style, .. } => {
+                let mut out = format!("{{{{{}", field.name);
+                push_style(&mut out, style, true);
+                out + "}}"
+            }
+            Self::Date { format, add } => builtin("date", format, DateFormat::default_date(), *add),
+            Self::Time(f) => builtin("time", f, DateFormat::default_time(), None),
             Self::Clipboard => "{{@clipboard}}".to_owned(),
             Self::Cursor => "{{@cursor}}".to_owned(),
             Self::Formula(source) => format!("{{{{= {source}}}}}"),

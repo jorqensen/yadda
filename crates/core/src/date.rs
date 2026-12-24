@@ -146,6 +146,11 @@ impl DateTime {
         }
     }
 
+    /// The same time on another day.
+    pub(crate) fn on(self, date: Date) -> Self {
+        Self { date, ..self }
+    }
+
     pub fn date(self) -> Date {
         self.date
     }

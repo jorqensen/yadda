@@ -591,7 +591,7 @@ fn tags_have_ranges_and_kinds() {
     assert!(
         matches!(&found[0].kind, TagKind::Field { field, first_use: true, .. } if field.label() == "Name")
     );
-    assert!(matches!(found[1].kind, TagKind::Date(_)));
+    assert!(matches!(found[1].kind, TagKind::Date { .. }));
     // The reuse knows the field's label.
     assert!(
         matches!(&found[2].kind, TagKind::Field { field, first_use: false, .. } if field.label() == "Name")
@@ -1218,4 +1218,116 @@ fn lifting_options_keeps_what_is_inserted() {
     );
     assert!(lift_options("{{name}}").is_none());
     assert!(lift_options("{{a:toggle}} {{broken").is_none());
+}
+
+#[test]
+fn writes_answers_in_another_case() {
+    let src = "{{n label=\"Name\" case=upper}} {{n}} {{n case=lower}} {{n case=title}} {{n case=sentence}}";
+    assert_eq!(
+        render(src, &[("n", Value::Text("aNNA o'neil-lee".into()))]),
+        "ANNA O'NEIL-LEE aNNA o'neil-lee anna o'neil-lee Anna O'neil-Lee ANNA o'neil-lee"
+    );
+    let choices = "{{t:multi options=\"red|blue\" default=\"red|blue\" case=upper}}";
+    assert_eq!(render(choices, &[]), "RED, BLUE");
+    // Conditions read the answer as it was given.
+    assert_eq!(
+        render(
+            "{{t default=\"a\" case=upper}}{{#if t = \"a\"}}!{{/if}}",
+            &[]
+        ),
+        "A!"
+    );
+}
+
+#[test]
+fn moves_dates() {
+    let moved = |from: (i32, u8, u8), add: &str| {
+        let date = Date::new(from.0, from.1, from.2).unwrap();
+        let src = format!("{{{{d:date add=\"{add}\"}}}}");
+        render(&src, &[("d", Value::Date(date))])
+    };
+    assert_eq!(moved((2026, 12, 24), "7 days"), "2026-12-31");
+    assert_eq!(moved((2026, 12, 24), "-1 day"), "2026-12-23");
+    assert_eq!(moved((2026, 1, 31), "1 month"), "2026-02-28");
+    assert_eq!(moved((2024, 2, 29), "+1 year"), "2025-02-28");
+    assert_eq!(moved((2026, 12, 24), "2 weeks"), "2027-01-07");
+    // Thursday, Friday and Saturday.
+    assert_eq!(moved((2026, 12, 24), "2 workdays"), "2026-12-28");
+    assert_eq!(moved((2026, 12, 25), "1 workday"), "2026-12-28");
+    assert_eq!(moved((2026, 12, 26), "1 workdays"), "2026-12-28");
+    assert_eq!(moved((2026, 12, 28), "-1 workdays"), "2026-12-25");
+    let src = "{{d:date}} {{d add=\"1 day\" format=%d}} {{d}}";
+    let day = Date::new(2026, 12, 24).unwrap();
+    assert_eq!(
+        render(src, &[("d", Value::Date(day))]),
+        "2026-12-24 25 2026-12-24"
+    );
+}
+
+#[test]
+fn style_errors() {
+    for src in [
+        "{{x case=big}}",
+        "{{x add=\"7 days\"}}",
+        "{{d:date case=upper}}",
+        "{{d:date add=\"soon\"}}",
+        "{{@date add=\"0 days\"}}",
+        "{{@date add=\"10000 days\"}}",
+        "{{@time add=\"7 days\"}}",
+        "{{d:date}} {{d case=upper}}",
+        "{{t:toggle}}{{t case=upper}}",
+    ] {
+        assert!(parse(src).is_err(), "{src}");
+    }
+}
+
+#[test]
+fn styled_tags_round_trip() {
+    let src = "{{n label=\"Name\" case=\"upper\"}} {{n case=\"title\"}} {{d:date add=\"7 days\"}} \
+               {{d format=\"%d\" add=\"-2 weeks\"}} {{@date format=\"%d\" add=\"3 workdays\"}}";
+    let written: Vec<String> = tags(src).iter().map(|t| t.kind.to_tag()).collect();
+    assert_eq!(written.join(" "), src);
+}
+
+#[test]
+fn settling_keeps_how_answers_are_written() {
+    let field = |src: &str| match tags(src).remove(0).kind {
+        TagKind::Field { field, .. } => field,
+        _ => unreachable!(),
+    };
+    let name = field("{{n label=\"Name\"}}");
+    // The definition was removed; the next use takes over.
+    assert_eq!(
+        settle("{{n case=upper}} {{n}}", &[], std::slice::from_ref(&name)),
+        "{{n label=\"Name\" case=\"upper\"}} {{n}}"
+    );
+    assert_eq!(
+        settle("{{n}} {{n label=\"Name\" case=upper}}", &[], &[name]),
+        "{{n label=\"Name\"}} {{n case=upper}}"
+    );
+    // It became a date, where a case means nothing.
+    assert_eq!(
+        settle(
+            "{{n case=upper}} {{n case=upper}}",
+            &[],
+            &[field("{{n:date}}")]
+        ),
+        "{{n:date}} {{n}}"
+    );
+    let option = field("{{n:date}}");
+    assert_eq!(
+        settle("{{n case=upper}} {{n add=\"1 days\"}}", &[option], &[]),
+        "{{n}} {{n add=\"1 days\"}}"
+    );
+}
+
+#[test]
+fn tells_uses_from_definitions() {
+    assert!(!defines_field("{{n}}"));
+    assert!(!defines_field("{{ n case=upper }}"));
+    assert!(!defines_field("{{d add=\"7 days\" format=%d}}"));
+    assert!(defines_field("{{n label=\"Name\" case=upper}}"));
+    assert!(defines_field("{{d:date}}"));
+    // A date that's defined elsewhere is still a tag by itself.
+    assert_eq!(tags("{{d add=\"7 days\"}}").len(), 1);
 }

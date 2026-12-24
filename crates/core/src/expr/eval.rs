@@ -280,7 +280,7 @@ fn call(index: usize, args: &[Node], env: &Env) -> Result<Val> {
         "isempty" => Val::Bool(!a.get(0)?.truthy()),
         "upper" => Val::Text(a.text(0)?.to_uppercase()),
         "lower" => Val::Text(a.text(0)?.to_lowercase()),
-        "proper" => Val::Text(proper(&a.text(0)?)),
+        "proper" => Val::Text(crate::style::title(&a.text(0)?)),
         "trim" => Val::text(a.text(0)?.trim()),
         "len" => Val::Num(match a.get(0)? {
             Val::List(items) => items.len(),
@@ -416,20 +416,6 @@ fn call(index: usize, args: &[Node], env: &Env) -> Result<Val> {
         }
         other => return Err(format!("unknown function '{other}'")),
     })
-}
-
-fn proper(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut start = true;
-    for c in s.chars() {
-        if start {
-            out.extend(c.to_uppercase());
-        } else {
-            out.extend(c.to_lowercase());
-        }
-        start = !c.is_alphanumeric() && c != '\'';
-    }
-    out
 }
 
 /// Flags: `i` ignores case, `s` lets `.` match line breaks, `m` makes `^`/`$` match at lines.
