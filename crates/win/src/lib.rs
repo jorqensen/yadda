@@ -18,7 +18,7 @@ pub use focus::Target;
 pub use hotkey::{Hotkey, HotkeyError};
 pub use inject::{InjectError, Options, Strategy, insert};
 pub use input::INJECTED_TAG;
-pub use popup::{bring_to_front, hide_popup, show_near, show_popup};
+pub use popup::{Spot, bring_to_front, hide_popup, show_form, show_popup, window_rect};
 pub use process::{InstanceGuard, single_instance};
 pub use shell::{Shell, ShellEvent, quit};
 pub use time::local_now;

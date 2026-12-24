@@ -305,6 +305,7 @@ impl Spotlight {
                 template,
                 target,
                 caret: self.popup.caret(),
+                spotlight: self.popup.rect(),
             };
             // Show the form before hiding the spotlight, so focus never passes through
             // another window.

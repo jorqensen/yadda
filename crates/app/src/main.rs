@@ -169,8 +169,8 @@ fn open_spotlight(cx: &mut App, popup: Rc<Popup>, store: Entity<Store>) {
     .detach_and_log_err(cx);
 }
 
-/// Creates the placeholder form window, hidden. It's a normal window (taskbar, Alt+Tab, not
-/// topmost) so it can wait in the background while the user copies values from elsewhere.
+/// Creates the placeholder form window, hidden. It's a normal window (taskbar, Alt+Tab,
+/// topmost only if the settings say) so it can wait in the background while the user copies values from elsewhere.
 fn open_form(cx: &mut App, popup: Rc<Popup>) {
     let size = (form::WIDTH, 360.);
     let bounds = Bounds::centered(None, gpui::size(px(size.0), px(size.1)), cx);

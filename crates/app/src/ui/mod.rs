@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Rems, Window, rems};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use snippets_win::{CaretLookup, CaretPos, Target};
+use snippets_win::{CaretLookup, Rect, Spot, Target};
 
 use crate::settings::{SearchPosition, Settings};
 
@@ -72,6 +72,11 @@ impl Popup {
         self.caret.get()
     }
 
+    /// Where the popup is on the screen, or was before it was hidden.
+    pub fn rect(&self) -> Option<Rect> {
+        snippets_win::window_rect(self.ready()?)
+    }
+
     fn ready(&self) -> Option<isize> {
         let hwnd = self.hwnd.get();
         if hwnd == 0 {
@@ -102,9 +107,8 @@ impl Popup {
         snippets_win::show_popup(hwnd, target, anchor.map(|a| a.rect), width, height);
     }
 
-    /// Shows the popup next to `caret`, sized `size` in logical pixels, inserting into
-    /// `target`. Without a caret (not even the mouse position) it goes top-left.
-    pub fn show_near(&self, target: Target, caret: Option<CaretPos>, size: (f32, f32)) {
+    /// Shows the popup at `spot`, sized `size` in logical pixels, inserting into `target`.
+    pub fn show_form(&self, target: Target, spot: Spot, size: (f32, f32), topmost: bool) {
         let Some(hwnd) = self.ready() else {
             return;
         };
@@ -112,8 +116,7 @@ impl Popup {
         self.size.set(size);
         self.visible.set(true);
         let (width, height) = size;
-        let anchor = caret.map(|c| c.rect).unwrap_or_default();
-        snippets_win::show_near(hwnd, anchor, width, height);
+        snippets_win::show_form(hwnd, spot, width, height, topmost);
     }
 
     /// Brings a visible popup back to the front, e.g. after the user clicked elsewhere.

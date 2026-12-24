@@ -150,8 +150,8 @@ One unexplained 49 MB reading on an earlier run; re-measure in M5.
 - The hotkey reads `GetGUIThreadInfo` and the focused child window before the spotlight takes focus. UI
   Automation is asked only when a snippet needs a form, off the UI thread: querying it switches on Chrome's
   accessibility tree, which slows Chrome. The form appears once it answers (400 ms timeout).
-- The form is a pre-created normal window: taskbar and Alt+Tab, not topmost, draggable by its header. It goes
-  below the caret, or above it if there's no room, inside the work area.
+- The form is a pre-created normal window: taskbar and Alt+Tab, draggable by its header. Where it
+  opens and whether it's topmost are settings (M13). At the caret it goes below it, or above it if there's no room, inside the work area.
 - Losing focus never closes it, so values can be copied from other apps. The hotkey brings an open form back
   instead of opening the spotlight. Alt+F4, the close button and Escape cancel.
 - Controls: text and date inputs, a multiline textarea, chips for select (arrows choose) and multi (arrows
@@ -259,6 +259,8 @@ what's inserted where it stands. The grammar, the form and `snippets.json` are u
   spotlight and form windows scale with the text size.
 - **Search.** Opens centered, at the text cursor or at the mouse; lists 6, 8 or 10 results, with or without
   their text. The hotkey is recorded by pressing it, and is given up meanwhile.
+- **Forms.** Open centered where the search was (default) or at the text cursor, optionally always on top
+  (off by default).
 - **Views.** The overview is a grid or a list with one folder or snippet per line, switched in the title bar.
 - Left out: icon packs, window transparency and custom theme files.
 

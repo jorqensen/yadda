@@ -19,7 +19,7 @@ use super::em;
 use super::icons::AppIcon;
 use super::palette::{self, Palette, color};
 use crate::settings::{
-    Accent, Animations, InsertMethod, SearchPosition, Settings, TextSize, ThemePref,
+    Accent, Animations, FormPosition, InsertMethod, SearchPosition, Settings, TextSize, ThemePref,
     apply_autostart,
 };
 use crate::state::{self, AppState, SetHotkeyError};
@@ -278,6 +278,7 @@ impl SettingsView {
         let storage = row("Data folder", data_dir_text, false, open_dir, cx);
         vec![
             self.search(settings, cx),
+            self.forms(settings, cx),
             section("Inserting", vec![inserting], cx).into_any_element(),
             section("App", vec![startup, storage], cx).into_any_element(),
         ]
@@ -522,6 +523,45 @@ impl SettingsView {
             ),
         ];
         section("Search", rows, cx).into_any_element()
+    }
+
+    fn forms(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.clone();
+        let position_picker = segmented(
+            "form-position",
+            &[
+                (FormPosition::Center, None, "Center"),
+                (FormPosition::Caret, None, "Text cursor"),
+            ],
+            settings.form_position,
+            move |position, cx| change(&store, |s| s.form_position = position, cx),
+            cx,
+        );
+
+        let store = self.store.clone();
+        let always_on_top = Switch::new("form-always-on-top")
+            .checked(settings.form_always_on_top)
+            .on_click(move |&checked, _, cx| {
+                change(&store, |s| s.form_always_on_top = checked, cx);
+            });
+
+        let rows = vec![
+            row(
+                "Position",
+                "Center keeps the form where the search was. Text cursor opens it next to where you type.",
+                false,
+                position_picker,
+                cx,
+            ),
+            row(
+                "Always on top",
+                "Keep the form above other windows while you fill it out.",
+                false,
+                always_on_top,
+                cx,
+            ),
+        ];
+        section("Forms", rows, cx).into_any_element()
     }
 
     /// Shows the hotkey; a click records a new one.

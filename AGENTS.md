@@ -11,14 +11,14 @@ The main goal of this rewrite is a **tiny, stable, always-on footprint** with an
 
 1. **Stability.** Never interfere with the user's typing. If the optional keyboard hook is enabled, it never misses keys, never lags typing, and never gets removed by Windows.
 2. **Footprint.** One process, target **< 25 MB idle** (private working set in Task Manager). No WebView, no Electron, no runtime to install.
-3. **Speed.** The spotlight appears within one or two frames of the hotkey press. Forms open next to the caret.
+3. **Speed.** The spotlight appears within one or two frames of the hotkey press. Forms open where the spotlight was, or next to the caret.
 4. **Flexibility.** Dynamic placeholder forms now; scripting and integrations later.
 5. **Distribution.** A single `.exe`, shipped as both an installer and a portable version.
 
 ## Required scope
 
 - Spotlight search window (global hotkey, fuzzy search, insert on Enter). This is **the** way snippets get inserted.
-- Dynamic forms for placeholders (`Hi {{name}}`), with window management: position near the caret, return focus, then insert
+- Dynamic forms for placeholders (`Hi {{name}}`), with window management: position over the spotlight or near the caret, return focus, then insert
 - Installer + portable version
 
 ## Optional scope: typed triggers (opt-in)

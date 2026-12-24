@@ -39,6 +39,9 @@ pub struct Settings {
     pub search_results: usize,
     /// Whether the search shows the start of each snippet's text.
     pub search_shows_text: bool,
+    pub form_position: FormPosition,
+    /// Whether the form stays above other windows while the user works in them.
+    pub form_always_on_top: bool,
     pub insert_method: InsertMethod,
     pub start_with_windows: bool,
     /// The language last picked when inserting; preselected the next time.
@@ -61,6 +64,8 @@ impl Default for Settings {
             search_position: SearchPosition::Center,
             search_results: 6,
             search_shows_text: true,
+            form_position: FormPosition::Center,
+            form_always_on_top: false,
             insert_method: InsertMethod::Paste,
             start_with_windows: false,
             preferred_language: None,
@@ -148,6 +153,15 @@ pub enum SearchPosition {
     Mouse,
 }
 
+/// Where the form opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FormPosition {
+    /// Centered on where the search was.
+    Center,
+    Caret,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InsertMethod {
@@ -220,6 +234,8 @@ mod tests {
         assert_eq!(s.dark_theme, DEFAULT);
         assert_eq!(s.search_results(), 6);
         assert!(s.search_shows_text);
+        assert_eq!(s.form_position, FormPosition::Center);
+        assert!(!s.form_always_on_top);
         assert_eq!(s.library_view, LibraryView::Grid);
     }
 

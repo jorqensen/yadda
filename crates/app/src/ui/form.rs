@@ -1,4 +1,5 @@
-//! The placeholder form: one control per field, shown next to the caret.
+//! The placeholder form: one control per field, shown where the search was or next to
+//! the caret.
 //!
 //! The window is created hidden at startup and reused. Unlike the spotlight it stays open
 //! when it loses focus, so the user can copy values from other apps; the hotkey, a click,
@@ -16,10 +17,11 @@ use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use snippets_core::{
     Context as RenderContext, Date, Field, FieldKind, Rendered, Template, Value, Values,
 };
-use snippets_win::{CaretLookup, Target};
+use snippets_win::{CaretLookup, CaretPos, Rect, Spot, Target};
 
 use super::{Popup, em};
 use crate::engine::Command;
+use crate::settings::FormPosition;
 use crate::state::AppState;
 
 actions!(
@@ -94,6 +96,8 @@ pub struct Request {
     pub template: Template,
     pub target: Target,
     pub caret: CaretLookup,
+    /// Where the spotlight is on the screen.
+    pub spotlight: Option<Rect>,
 }
 
 enum Control {
@@ -169,7 +173,7 @@ impl Form {
         }
     }
 
-    /// Fills the form for `request` and shows it next to the caret.
+    /// Fills the form for `request` and shows it where the settings say.
     pub fn open(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         let (fields, subscriptions) = build_fields(&request.template, window, cx);
         let mut open = Open {
@@ -191,9 +195,21 @@ impl Form {
         self.step_focus_from(None, 1, window, cx);
         cx.notify();
         self.generation += 1;
+        let settings = cx.global::<AppState>().store.read(cx).settings();
+        let topmost = settings.form_always_on_top;
+        if settings.form_position == FormPosition::Center
+            && let Some(rect) = request.spotlight
+        {
+            self.popup
+                .show_form(request.target, Spot::Over(rect), size, topmost);
+            return;
+        }
+        // Without a caret (not even the mouse position) it goes top-left.
+        let near = |caret: Option<CaretPos>| Spot::Near(caret.map(|c| c.rect).unwrap_or_default());
         let lookup = request.caret;
         if !lookup.needs_automation() {
-            self.popup.show_near(request.target, lookup.quick(), size);
+            self.popup
+                .show_form(request.target, near(lookup.quick()), size, topmost);
             return;
         }
         // UI Automation can be slow; show the form once it answers.
@@ -203,7 +219,8 @@ impl Form {
             let caret = caret.await;
             this.update(cx, |form, _| {
                 if form.generation == generation && form.open.is_some() {
-                    form.popup.show_near(request.target, caret, size);
+                    form.popup
+                        .show_form(request.target, near(caret), size, topmost);
                 }
             })
         })

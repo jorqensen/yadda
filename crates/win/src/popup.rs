@@ -8,8 +8,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, HWND_TOP, HWND_TOPMOST, IsIconic, SW_HIDE, SW_RESTORE, SWP_NOACTIVATE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    GetCursorPos, GetWindowRect, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic, SW_HIDE,
+    SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 
 use crate::{Rect, Target};
@@ -110,15 +111,41 @@ pub fn bring_to_front(window: isize) {
 /// Gap between the caret and the window, in logical pixels.
 const CARET_GAP: f32 = 6.0;
 
-/// Shows the window next to `anchor` (physical screen pixels, usually the caret), sized
-/// `width`×`height` in logical pixels for that monitor's scale, and gives it focus.
+/// Where [`show_form`] puts the window, in physical screen pixels.
+#[derive(Debug, Clone, Copy)]
+pub enum Spot {
+    /// Below this (usually the caret), or above it if there's no room below.
+    Near(Rect),
+    /// Centered on this.
+    Over(Rect),
+}
+
+/// Where the window is, in physical screen pixels. Also works while it's hidden.
+pub fn window_rect(window: isize) -> Option<Rect> {
+    let mut r = RECT::default();
+    if let Err(e) = unsafe { GetWindowRect(hwnd(window), &mut r) } {
+        log::warn!("GetWindowRect failed: {e}");
+        return None;
+    }
+    Some(Rect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    })
+}
+
+/// Shows the window at `spot`, inside that monitor's work area, sized `width`×`height` in
+/// logical pixels for that monitor's scale, and gives it focus.
 ///
-/// It goes below the anchor, or above it if there's no room below, and stays inside the
-/// monitor's work area. Unlike [`show_popup`] it isn't topmost: once the user clicks
-/// another window, that window comes to the front as usual.
-pub fn show_near(window: isize, anchor: Rect, width: f32, height: f32) {
+/// Unless `topmost`, another window comes to the front as usual once the user clicks it.
+pub fn show_form(window: isize, spot: Spot, width: f32, height: f32, topmost: bool) {
     let window = hwnd(window);
-    let monitor = unsafe { MonitorFromPoint(corner(anchor), MONITOR_DEFAULTTONEAREST) };
+    let point = match spot {
+        Spot::Near(anchor) => corner(anchor),
+        Spot::Over(rect) => center(rect),
+    };
+    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -146,11 +173,28 @@ pub fn show_near(window: isize, anchor: Rect, width: f32, height: f32) {
         let w = (width * scale).round() as i32;
         let h = (height * scale).round() as i32;
         let gap = (CARET_GAP * scale).round() as i32;
-        let (x, y) = match work {
-            Some(work) => place(anchor, w, h, gap, work),
-            None => (anchor.left, anchor.bottom + gap),
+        let (x, y) = match (spot, work) {
+            (Spot::Near(anchor), Some(work)) => place(anchor, w, h, gap, work),
+            (Spot::Near(anchor), None) => (anchor.left, anchor.bottom + gap),
+            (Spot::Over(_), Some(work)) => place_over(point, w, h, work),
+            (Spot::Over(_), None) => (point.x - w / 2, point.y - h / 2),
         };
-        if let Err(e) = SetWindowPos(window, Some(HWND_TOP), x, y, w, h, SWP_SHOWWINDOW) {
+        let order = if topmost {
+            HWND_TOPMOST
+        } else {
+            // HWND_TOP alone leaves a window topmost if it was shown that way before.
+            let _ = SetWindowPos(
+                window,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            HWND_TOP
+        };
+        if let Err(e) = SetWindowPos(window, Some(order), x, y, w, h, SWP_SHOWWINDOW) {
             log::warn!("SetWindowPos failed: {e}");
         }
         if !SetForegroundWindow(window).as_bool() {
@@ -165,6 +209,20 @@ fn corner(anchor: Rect) -> POINT {
         x: anchor.left,
         y: anchor.bottom,
     }
+}
+
+fn center(rect: Rect) -> POINT {
+    POINT {
+        x: rect.left + (rect.right - rect.left) / 2,
+        y: rect.top + (rect.bottom - rect.top) / 2,
+    }
+}
+
+/// Top-left corner for a `w`×`h` window centered on `center`, inside `work`.
+fn place_over(center: POINT, w: i32, h: i32, work: RECT) -> (i32, i32) {
+    let x = (center.x - w / 2).min(work.right - w).max(work.left);
+    let y = (center.y - h / 2).min(work.bottom - h).max(work.top);
+    (x, y)
 }
 
 /// Top-left corner for a `w`×`h` window next to `anchor`, inside `work`.
@@ -210,6 +268,17 @@ mod tests {
     #[test]
     fn above_when_no_room_below() {
         assert_eq!(place(at(100, 900), 400, 300, 6, WORK), (100, 594));
+    }
+
+    #[test]
+    fn centered_over_a_window() {
+        let at = |x, y| place_over(POINT { x, y }, 400, 300, WORK);
+        assert_eq!(at(960, 520), (760, 370));
+        assert_eq!(at(50, 50), (0, 0));
+        assert_eq!(at(1900, 1000), (1520, 740));
+        // Taller than the work area: the top stays reachable.
+        let tall = place_over(POINT { x: 960, y: 520 }, 400, 2000, WORK);
+        assert_eq!(tall, (760, 0));
     }
 
     #[test]
