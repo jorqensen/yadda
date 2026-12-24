@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, FontWeight, SharedString,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, FontWeight, Hsla, SharedString,
     Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -15,7 +15,8 @@ use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use snippets_core::expr::{Condition, Rule, RuleOp};
 use snippets_core::{
-    DateFormat, DateTime, Field, FieldKind, Optional, TagKind, Texts, field_name, parse, tags_with,
+    Date, DateFormat, DateTime, Field, FieldKind, Optional, Shift, ShiftUnit, Style, TagKind,
+    TextCase, Texts, field_name, parse, tags_with,
 };
 
 use super::body_edit;
@@ -41,6 +42,8 @@ const SEPARATORS: &[(&str, &str)] = &[
     ("; ", "A; B"),
     ("\n", "One per line"),
 ];
+/// Shows what each case does to a text; it comes out different in all of them.
+const CASE_EXAMPLE: &str = "order for Anna";
 const DEFAULT_SEPARATOR: &str = ", ";
 
 /// What the editor produced.
@@ -50,6 +53,8 @@ pub enum Built {
     /// A field, with its texts if it inserts those instead of the answer.
     Field {
         field: Field,
+        /// How it's written there. A date's format is in the field.
+        style: Style,
         texts: Option<Texts>,
         /// Choices that were renamed (`Some`) or removed (`None`), by their old name.
         changes: Vec<(String, Option<String>)>,
@@ -121,6 +126,12 @@ enum Inserts {
     Nothing,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    Before,
+    After,
+}
+
 pub struct TagEditor {
     kind: ChipKind,
     is_new: bool,
@@ -139,6 +150,11 @@ pub struct TagEditor {
     date_format: String,
     time_format: String,
     separator: String,
+    case: Option<TextCase>,
+    /// Which way a date is moved, if it is: before it, or after it.
+    moved: Option<Direction>,
+    amount: Entity<InputState>,
+    unit: ShiftUnit,
     inserts: Inserts,
     /// What a dropdown inserts for choices without a text, if it has that.
     other: Option<Entity<TextareaState>>,
@@ -177,7 +193,8 @@ impl TagEditor {
         };
         let label = cx.new(|cx| InputState::new(window, cx).placeholder(example));
         let default = cx.new(|cx| InputState::new(window, cx).placeholder("Optional"));
-        let subscriptions = [&label, &default]
+        let amount = cx.new(|cx| InputState::new(window, cx).default_value("7"));
+        let subscriptions = [&label, &default, &amount]
             .map(|input| Self::watch(input, cx))
             .into();
         let mut this = Self {
@@ -197,6 +214,10 @@ impl TagEditor {
             date_format: DATE_FORMATS[0].to_owned(),
             time_format: TIME_FORMATS[0].to_owned(),
             separator: DEFAULT_SEPARATOR.to_owned(),
+            case: None,
+            moved: None,
+            amount,
+            unit: ShiftUnit::Days,
             inserts: Inserts::Answer,
             other: None,
             removed: Vec::new(),
@@ -400,8 +421,18 @@ impl TagEditor {
     fn load(&mut self, tag: &TagKind, window: &mut Window, cx: &mut Context<Self>) {
         self.kind = ChipKind::of(tag);
         match tag {
-            TagKind::Field { field, .. } => self.load_field(field, window, cx),
-            TagKind::Date { format, .. } => self.date_format = format.to_source(),
+            TagKind::Field { field, style, .. } => {
+                self.load_field(field, window, cx);
+                if let Some(format) = &style.format {
+                    self.date_format = format.to_source();
+                }
+                self.case = style.case;
+                self.load_shift(style.add, window, cx);
+            }
+            TagKind::Date { format, add } => {
+                self.date_format = format.to_source();
+                self.load_shift(*add, window, cx);
+            }
             TagKind::Time(format) => self.time_format = format.to_source(),
             TagKind::Clipboard | TagKind::Cursor => {}
             // Edited as optional text or as source.
@@ -411,6 +442,37 @@ impl TagEditor {
             | TagKind::Else
             | TagKind::EndIf => {}
         }
+    }
+
+    fn load_shift(&mut self, add: Option<Shift>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(add) = add {
+            self.moved = Some(if add.before {
+                Direction::Before
+            } else {
+                Direction::After
+            });
+            self.unit = add.unit;
+            let amount = add.amount().to_string();
+            self.amount
+                .update(cx, |s, cx| s.set_value(amount, window, cx));
+        }
+    }
+
+    /// How far the date is moved, as edited.
+    fn shift(&self, cx: &App) -> Result<Option<Shift>, String> {
+        let Some(direction) = self.moved else {
+            return Ok(None);
+        };
+        let amount = self.amount.read(cx).value().trim().parse().ok();
+        amount
+            .and_then(|n| Shift::new(n, self.unit, direction == Direction::Before))
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "Write how many {}, from 1 to 9999.",
+                    chips::unit_name(self.unit)
+                )
+            })
     }
 
     /// Focuses the first input of the current kind.
@@ -559,7 +621,7 @@ impl TagEditor {
                 return Ok(Built::Tag(
                     TagKind::Date {
                         format: format(&self.date_format)?,
-                        add: None,
+                        add: self.shift(cx)?,
                     }
                     .to_tag(),
                 ));
@@ -661,6 +723,14 @@ impl TagEditor {
         let toggle = matches!(field_kind, FieldKind::Toggle { .. });
         let texts = self.texts(cx)?;
         let insert = self.inserts != Inserts::Nothing;
+        let mut style = Style::default();
+        if self.placed && self.inserts == Inserts::Answer {
+            match self.kind {
+                ChipKind::Date => style.add = self.shift(cx)?,
+                ChipKind::Toggle => {}
+                _ => style.case = self.case,
+            }
+        }
         let field = Field {
             label,
             name,
@@ -676,8 +746,67 @@ impl TagEditor {
         Ok(Built::Field {
             changes: removed.chain(renamed).collect(),
             field,
+            style,
             texts,
         })
+    }
+
+    /// A button with a menu to pick one of `items` from, the one at `current` shown on it.
+    fn picker<T: Clone + 'static>(
+        &self,
+        id: &'static str,
+        items: Vec<(String, T)>,
+        current: Option<usize>,
+        set: impl Fn(&mut Self, T) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.picker_with_examples(id, items, current, |_| None, set, cx)
+    }
+
+    /// A [`Self::picker`] with an example next to each item in the menu.
+    fn picker_with_examples<T: Clone + 'static>(
+        &self,
+        id: &'static str,
+        items: Vec<(String, T)>,
+        current: Option<usize>,
+        example: fn(&T) -> Option<String>,
+        set: impl Fn(&mut Self, T) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let label = current.and_then(|i| items.get(i)).map(|(l, _)| l.clone());
+        Button::new(id)
+            .small()
+            .outline()
+            .max_w_full()
+            .label(label.unwrap_or_default())
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (i, (label, value)) in items.iter().enumerate() {
+                    let (this, value, set) = (this.clone(), value.clone(), set.clone());
+                    let item = match example(&value) {
+                        Some(example) => {
+                            let name = label.clone();
+                            PopupMenuItem::element(move |_, _| {
+                                h_flex()
+                                    .child(div().w(em(150.)).child(name.clone()))
+                                    .child(div().opacity(0.6).child(example.clone()))
+                            })
+                            .accessibility_label(label.clone())
+                        }
+                        None => PopupMenuItem::new(label.clone()),
+                    };
+                    menu = menu.item(item.checked(Some(i) == current).on_click(move |_, _, cx| {
+                        let _ = this.update(cx, |e, cx| {
+                            set(e, value.clone());
+                            e.error = None;
+                            cx.notify();
+                        });
+                    }));
+                }
+                menu
+            })
+            .into_any_element()
     }
 
     /// What kind of form element it is; it can be changed.
@@ -706,71 +835,70 @@ impl TagEditor {
             })
     }
 
-    /// Format choices shown as examples of today's date or time.
-    fn formats(
+    /// "written as": the formats as examples, of the day that would be inserted now.
+    fn format_line(
         &self,
-        id: &'static str,
         presets: &[&'static str],
         current: &str,
         set: fn(&mut Self, String),
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let now = snippets_win::local_now();
+    ) -> AnyElement {
+        let add = match self.kind {
+            ChipKind::Time => None,
+            _ => self.shift(cx).ok().flatten(),
+        };
+        let now = snippets_win::local_now().map(|now| moved_by(now, add));
         let mut sources: Vec<String> = presets.iter().map(|s| (*s).to_owned()).collect();
         if !sources.iter().any(|s| s == current) {
             sources.push(current.to_owned());
         }
-        h_flex()
-            .flex_wrap()
-            .gap_1p5()
-            .children(sources.into_iter().enumerate().map(|(i, source)| {
-                let example = example(&source, now);
-                let selected = source == current;
-                pill((id, i), example, None, selected, true, cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        set(this, source.clone());
-                        cx.notify();
-                    },
-                ))
-            }))
-    }
-
-    fn separators(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut options: Vec<(String, String)> = SEPARATORS
-            .iter()
-            .map(|(s, label)| ((*s).to_owned(), (*label).to_owned()))
+        let index = sources.iter().position(|s| s == current);
+        let items = sources
+            .into_iter()
+            .map(|source| (example(&source, now), source))
             .collect();
-        if !options.iter().any(|(s, _)| *s == self.separator) {
-            options.push((self.separator.clone(), format!("A{}B", self.separator)));
-        }
-        h_flex()
-            .flex_wrap()
-            .gap_1p5()
-            .children(options.into_iter().enumerate().map(|(i, (sep, label))| {
-                let selected = sep == self.separator;
-                pill(("sep", i), label, None, selected, true, cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.separator = sep.clone();
-                        cx.notify();
-                    },
-                ))
-            }))
+        sentence()
+            .child(words("written as", cx))
+            .child(self.picker("format", items, index, set, cx))
+            .into_any_element()
     }
 
+    /// Which day is inserted: `itself`, or some time before or after it.
+    fn day_line(&self, itself: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let days: Vec<(String, Option<Direction>)> = vec![
+            (itself.to_owned(), None),
+            (format!("after {itself}"), Some(Direction::After)),
+            (format!("before {itself}"), Some(Direction::Before)),
+        ];
+        let index = days.iter().position(|(_, d)| *d == self.moved);
+        let units: Vec<(String, ShiftUnit)> = ShiftUnit::ALL
+            .into_iter()
+            .map(|u| (chips::unit_name(u).to_owned(), u))
+            .collect();
+        let unit = units.iter().position(|(_, u)| *u == self.unit);
+        sentence()
+            .when(self.moved.is_some(), |d| {
+                d.child(div().w(em(48.)).child(Input::new(&self.amount).small()))
+                    .child(self.picker("unit", units, unit, |e, u| e.unit = u, cx))
+            })
+            .child(self.picker("day", days, index, |e, d| e.moved = d, cx))
+            .into_any_element()
+    }
+
+    /// The choices of a dropdown or multiple choice, by name.
     fn choices(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let removable = self.choices.len() > 1;
-        let has_texts = self.placed && self.has_texts();
         v_flex()
             .gap_1p5()
             .children(self.choices.iter().enumerate().map(|(i, c)| {
-                let row = h_flex()
+                h_flex()
                     .gap_1()
                     .child(div().flex_1().min_w_0().child(Input::new(&c.input).small()))
                     .child(
                         Button::new(("default", i))
                             .small()
-                            .label("Default")
-                            .tooltip("Chosen until you pick something else")
+                            .icon(IconName::Check)
+                            .tooltip("Chosen to begin with")
                             .map(|b| if c.default { b.primary() } else { b.ghost() })
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.toggle_default(i, cx)),
@@ -790,15 +918,7 @@ impl TagEditor {
                                     cx.notify();
                                 }
                             })),
-                    );
-                v_flex().gap_1().child(row).when(has_texts, |d| {
-                    d.child(div().mb_2().child(self.text_box(
-                        ("choice-text", i),
-                        "Inserts",
-                        &c.text,
-                        cx,
-                    )))
-                })
+                    )
             }))
             .child(
                 div().child(
@@ -818,14 +938,25 @@ impl TagEditor {
                         })),
                 ),
             )
-            .when_some(self.other.as_ref().filter(|_| has_texts), |d, other| {
-                d.child(self.text_box(
-                    ("choice-text", usize::MAX),
-                    "Any other choice inserts",
-                    other,
-                    cx,
-                ))
-            })
+    }
+
+    /// What each choice of a dropdown inserts.
+    fn choice_texts(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut boxes = Vec::new();
+        for (i, choice) in self.choices.iter().enumerate() {
+            let name = choice.input.read(cx).value().trim().to_owned();
+            let title = if name.is_empty() {
+                format!("Choice {}", i + 1)
+            } else {
+                name
+            };
+            boxes.push(self.text_box(("choice-text", i), title, &choice.text, cx));
+        }
+        if let Some(other) = &self.other {
+            let id = ("choice-text", usize::MAX);
+            boxes.push(self.text_box(id, "Any other choice", other, cx));
+        }
+        v_flex().gap_3().children(boxes).into_any_element()
     }
 
     fn has_texts(&self) -> bool {
@@ -836,7 +967,7 @@ impl TagEditor {
     fn text_box(
         &self,
         id: impl Into<ElementId>,
-        title: &'static str,
+        title: impl Into<SharedString>,
         text: &Entity<TextareaState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -850,7 +981,8 @@ impl TagEditor {
                             .flex_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(title),
+                            .truncate()
+                            .child(title.into()),
                     )
                     .child(self.add_to_text(id, text, cx)),
             )
@@ -895,62 +1027,152 @@ impl TagEditor {
             })
     }
 
-    /// What the field inserts where it stands.
-    fn inserts_choice(&self, cx: &mut Context<Self>) -> AnyElement {
-        if !self.placed {
-            return hint_text("Not in the text: only asked.", cx);
-        }
-        let mut options = vec![(Inserts::Answer, "The answer")];
+    /// What's inserted of a field's answer, as a sentence: "the answer" "written" "Uppercase".
+    fn answer_lines(&self, cx: &mut Context<Self>) -> AnyElement {
+        let answer = match self.kind {
+            ChipKind::Multi => "the answers",
+            _ => "the answer",
+        };
+        let mut options = vec![(answer.to_owned(), Inserts::Answer)];
         if self.kind == ChipKind::Select && (self.can_have_texts || self.inserts == Inserts::Texts)
         {
-            options.push((Inserts::Texts, "A text per choice"));
+            options.push(("a text per choice".to_owned(), Inserts::Texts));
         }
         if self.only_asked {
-            options.push((Inserts::Nothing, "Nothing"));
+            options.push(("nothing".to_owned(), Inserts::Nothing));
         }
-        if options.len() == 1 {
-            return div().into_any_element();
+        let index = options.iter().position(|(_, i)| *i == self.inserts);
+        let is_answer = self.inserts == Inserts::Answer;
+        let what = if options.len() > 1 {
+            Some(self.picker("inserts", options, index, |e, i| e.inserts = i, cx))
+        } else if self.kind == ChipKind::Date {
+            None
+        } else {
+            Some(words(answer, cx))
+        };
+        let lines = v_flex().gap_2();
+        if self.kind == ChipKind::Date {
+            return lines
+                .children(what)
+                .when(is_answer, |d| {
+                    d.child(self.day_line("the date", cx))
+                        .child(self.date_format_line(cx))
+                })
+                .into_any_element();
         }
-        section("Inserts", "", cx)
+        let cases: Vec<(String, Option<TextCase>)> = std::iter::once(None)
+            .chain(TextCase::ALL.map(Some))
+            .map(|c| (chips::case_name(c).to_owned(), c))
+            .collect();
+        let case = cases.iter().position(|(_, c)| *c == self.case);
+        lines
+            .child(sentence().children(what).when(is_answer, |d| {
+                d.child(words("written", cx))
+                    .child(self.picker_with_examples(
+                        "case",
+                        cases,
+                        case,
+                        |case| {
+                            Some(case.map_or(CASE_EXAMPLE.to_owned(), |c| c.apply(CASE_EXAMPLE)))
+                        },
+                        |e, c| e.case = c,
+                        cx,
+                    ))
+            }))
+            .when(self.kind == ChipKind::Multi && is_answer, |d| {
+                d.child(self.separator_line(cx))
+            })
+            .when(self.has_texts(), |d| d.child(self.choice_texts(cx)))
+            .into_any_element()
+    }
+
+    fn date_format_line(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.format_line(
+            DATE_FORMATS,
+            &self.date_format,
+            |this, f| this.date_format = f,
+            cx,
+        )
+    }
+
+    /// How several choices are joined.
+    fn separator_line(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut options: Vec<(String, String)> = SEPARATORS
+            .iter()
+            .map(|(s, label)| ((*label).to_owned(), (*s).to_owned()))
+            .collect();
+        if !options.iter().any(|(_, s)| *s == self.separator) {
+            options.push((format!("A{}B", self.separator), self.separator.clone()));
+        }
+        let index = options.iter().position(|(_, s)| *s == self.separator);
+        sentence()
+            .child(words("joined like", cx))
+            .child(self.picker("separator", options, index, |e, s| e.separator = s, cx))
+            .into_any_element()
+    }
+
+    /// A field as a path: what the form asks, then what's inserted.
+    fn field_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let color = theme.blue;
+        let name = Input::new(&self.label).small();
+        let choices = matches!(self.kind, ChipKind::Select | ChipKind::Multi)
+            .then(|| self.choices(cx).into_any_element());
+        let labelled = |title: &'static str, content: AnyElement| {
+            v_flex().gap_1().child(hint_text(title, cx)).child(content)
+        };
+        let form = question_frame(cx).gap_3().child(labelled(
+            "In the form, it asks for",
+            name.into_any_element(),
+        ));
+        let filled = "Already filled in with";
+        let form = match self.kind {
+            ChipKind::Text => form.child(labelled(
+                filled,
+                Input::new(&self.default).small().into_any_element(),
+            )),
+            ChipKind::Multiline => form.child(labelled(
+                filled,
+                Textarea::new(&self.long_default)
+                    .h(em(72.))
+                    .into_any_element(),
+            )),
+            ChipKind::Date => form.child(hint_text("It starts at today.", cx)),
+            ChipKind::Select => form.children(choices.map(|c| labelled("Pick one of", c))),
+            _ => form.children(choices.map(|c| labelled("Pick any of", c))),
+        };
+        v_flex()
             .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_1p5()
-                    .children(
-                        options
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, (inserts, label))| {
-                                pill(
-                                    ("inserts", i),
-                                    label,
-                                    None,
-                                    self.inserts == inserts,
-                                    true,
-                                    cx,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.inserts = inserts;
-                                        cx.notify();
-                                    },
-                                ))
-                            }),
-                    ),
+                step(Dot::Filled, "Ask", "", !self.placed, color, cx)
+                    .when(!self.fixed_kind, |d| {
+                        d.child(div().child(self.kind_menu(cx)))
+                    })
+                    .child(form)
+                    .when(!self.placed, |d| {
+                        d.child(hint_text(
+                            "What it inserts is set where it stands in the text.",
+                            cx,
+                        ))
+                    }),
             )
+            .when(self.placed, |d| {
+                d.child(
+                    step(Dot::Hollow, "Insert", "", true, color, cx).child(self.answer_lines(cx)),
+                )
+            })
             .into_any_element()
     }
 
     /// Optional text as a path, read from the top: when, what's inserted, and otherwise.
     fn optional_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
+        let (muted, color) = (cx.theme().muted_foreground, cx.theme().magenta);
         let insert_hint = if self.from_highlight {
             "the text you highlighted"
         } else {
             ""
         };
         let otherwise = if self.has_otherwise {
-            step(Dot::Hollow, "Otherwise", "", true, cx)
+            step(Dot::Hollow, "Otherwise", "", true, color, cx)
                 .child(
                     // On the title's line.
                     h_flex()
@@ -974,7 +1196,7 @@ impl TagEditor {
                 )
                 .child(self.text_area(&self.otherwise, cx))
         } else {
-            step(Dot::Dashed, "Otherwise", "insert nothing", true, cx).child(
+            step(Dot::Dashed, "Otherwise", "insert nothing", true, color, cx).child(
                 div().child(
                     Button::new("otherwise-show")
                         .ghost()
@@ -992,12 +1214,12 @@ impl TagEditor {
         };
         v_flex()
             .child(
-                step(Dot::Filled, "When", "", false, cx)
+                step(Dot::Filled, "When", "", false, color, cx)
                     .child(self.when_line(cx))
                     .when(self.rule.is_none(), |d| d.child(self.question_box(cx))),
             )
             .child(
-                step(Dot::Hollow, "Insert", insert_hint, false, cx)
+                step(Dot::Hollow, "Insert", insert_hint, false, color, cx)
                     .child(div().absolute().top_0().right_0().child(self.add_to_text(
                         "optional-add",
                         &self.text,
@@ -1012,7 +1234,7 @@ impl TagEditor {
     /// What decides about optional text, as a sentence to pick from: "Status" "is" "Overdue".
     fn when_line(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
-        let line = h_flex().flex_wrap().gap_1p5();
+        let line = sentence();
         let checkbox = if self.original_name.is_some() {
             "Checkbox"
         } else {
@@ -1043,7 +1265,6 @@ impl TagEditor {
             .label(label)
             .dropdown_caret(true)
             .dropdown_menu({
-                let this = this.clone();
                 move |menu, _, _| {
                     let own = this.clone();
                     let mut menu = menu.item(
@@ -1083,74 +1304,39 @@ impl TagEditor {
         let line = line.child(subject);
         let Some(rule) = &self.rule else {
             return line
-                .child(div().text_sm().child(RuleOp::IsOn.label()))
+                .child(words(RuleOp::IsOn.label(), cx))
                 .into_any_element();
         };
         let kind = field.map(|f| f.kind);
         let ops = kind.as_ref().map_or(&[][..], RuleOp::for_field);
-        let current = rule.op;
-        let op_menu = {
-            let this = this.clone();
-            Button::new("when-op")
-                .small()
-                .outline()
-                .label(current.label())
-                .dropdown_caret(true)
-                .dropdown_menu(move |mut menu, _, _| {
-                    for &op in ops {
-                        let this = this.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(op.label())
-                                .checked(op == current)
-                                .on_click(move |_, _, cx| {
-                                    let _ = this.update(cx, |e, cx| {
-                                        if let Some(rule) = &mut e.rule {
-                                            rule.op = op;
-                                        }
-                                        cx.notify();
-                                    });
-                                }),
-                        );
-                    }
-                    menu
-                })
+        let ops: Vec<(String, RuleOp)> =
+            ops.iter().map(|op| (op.label().to_owned(), *op)).collect();
+        let op = ops.iter().position(|(_, op)| *op == rule.op);
+        let set_op = |e: &mut Self, op| {
+            if let Some(rule) = &mut e.rule {
+                rule.op = op;
+            }
         };
         let choices = match kind {
             Some(FieldKind::Select { options, .. } | FieldKind::Multi { options, .. })
-                if current.takes_value() =>
+                if rule.op.takes_value() =>
             {
                 Some(options)
             }
             _ => None,
         };
-        let value = rule.value.clone();
-        line.child(op_menu)
-            .children(choices.map(|choices| {
-                Button::new("when-value")
-                    .small()
-                    .outline()
-                    .max_w_full()
-                    .label(value.clone())
-                    .dropdown_caret(true)
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for choice in &choices {
-                            let (this, picked) = (this.clone(), choice.clone());
-                            menu = menu.item(
-                                PopupMenuItem::new(choice.clone())
-                                    .checked(*choice == value)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = this.update(cx, |e, cx| {
-                                            if let Some(rule) = &mut e.rule {
-                                                rule.value = picked.clone();
-                                            }
-                                            cx.notify();
-                                        });
-                                    }),
-                            );
-                        }
-                        menu
-                    })
-            }))
+        let line = line.child(self.picker("when-op", ops, op, set_op, cx));
+        let Some(choices) = choices else {
+            return line.into_any_element();
+        };
+        let choice = choices.iter().position(|c| *c == rule.value);
+        let choices = choices.into_iter().map(|c| (c.clone(), c)).collect();
+        let set_value = |e: &mut Self, value| {
+            if let Some(rule) = &mut e.rule {
+                rule.value = value;
+            }
+        };
+        line.child(self.picker("when-value", choices, choice, set_value, cx))
             .into_any_element()
     }
 
@@ -1163,13 +1349,8 @@ impl TagEditor {
                 this.checked = *checked;
                 cx.notify();
             }));
-        v_flex()
+        question_frame(cx)
             .gap_2()
-            .p_2p5()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.muted.opacity(0.4))
             .child(hint_text("In the form, it asks", cx))
             .child(
                 h_flex().gap_2().child(mark).child(
@@ -1202,85 +1383,38 @@ impl TagEditor {
     }
 
     fn settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let label = || section("Name", "Shown in the form.", cx);
-        let name_input = div().child(Input::new(&self.label).small());
+        let theme = cx.theme();
+        let (blue, muted) = (theme.blue, theme.muted_foreground);
         match self.kind {
-            ChipKind::Text => v_flex()
-                .gap_4()
-                .child(label().child(name_input))
-                .child(
-                    section("Pre-filled text", "Already typed in, ready to change.", cx)
-                        .child(Input::new(&self.default).small()),
-                )
-                .child(self.inserts_choice(cx))
+            ChipKind::Text
+            | ChipKind::Multiline
+            | ChipKind::Date
+            | ChipKind::Select
+            | ChipKind::Multi => self.field_settings(cx),
+            ChipKind::Toggle => step(Dot::Filled, "Ask", "", true, blue, cx)
+                .child(self.question_box(cx))
                 .into_any_element(),
-            ChipKind::Multiline => v_flex()
-                .gap_4()
-                .child(label().child(name_input))
-                .child(
-                    section("Pre-filled text", "Already typed in, ready to change.", cx)
-                        .child(Textarea::new(&self.long_default).h(em(72.))),
-                )
-                .child(self.inserts_choice(cx))
+            ChipKind::Today => step(Dot::Hollow, "Insert", "", true, muted, cx)
+                .child(self.day_line("today", cx))
+                .child(self.date_format_line(cx))
                 .into_any_element(),
-            ChipKind::Date => v_flex()
-                .gap_4()
-                .child(label().child(name_input))
-                .child(
-                    section("Looks like", "The form starts at today.", cx).child(self.formats(
-                        "date-format",
-                        DATE_FORMATS,
-                        &self.date_format,
-                        |this, f| this.date_format = f,
-                        cx,
-                    )),
-                )
-                .child(self.inserts_choice(cx))
-                .into_any_element(),
-            ChipKind::Toggle => self.question_box(cx),
-            ChipKind::Select | ChipKind::Multi => {
-                let hint = if self.kind == ChipKind::Select {
-                    "Pick one when inserting."
-                } else {
-                    "Pick any number when inserting."
-                };
-                v_flex()
-                    .gap_4()
-                    .child(label().child(name_input))
-                    .when(self.kind == ChipKind::Select, |d| {
-                        d.child(self.inserts_choice(cx))
-                    })
-                    .child(section("Choices", hint, cx).child(self.choices(cx)))
-                    .when(self.kind == ChipKind::Multi, |d| {
-                        d.child(
-                            section("Written as", "How several choices are joined.", cx)
-                                .child(self.separators(cx)),
-                        )
-                    })
-                    .when(self.kind == ChipKind::Multi, |d| {
-                        d.child(self.inserts_choice(cx))
-                    })
-                    .into_any_element()
-            }
-            ChipKind::Today => section("Looks like", "Filled in with the date you insert on.", cx)
-                .child(self.formats(
-                    "today-format",
-                    DATE_FORMATS,
-                    &self.date_format,
-                    |this, f| this.date_format = f,
-                    cx,
-                ))
-                .into_any_element(),
-            ChipKind::Time => section("Looks like", "Filled in with the time you insert at.", cx)
-                .child(self.formats(
-                    "time-format",
+            ChipKind::Time => step(Dot::Hollow, "Insert", "the time now", true, muted, cx)
+                .child(self.format_line(
                     TIME_FORMATS,
                     &self.time_format,
                     |this, f| this.time_format = f,
                     cx,
                 ))
                 .into_any_element(),
-            ChipKind::Clipboard => hint_text("Filled in with whatever text you last copied.", cx),
+            ChipKind::Clipboard => step(
+                Dot::Hollow,
+                "Insert",
+                "the text you last copied",
+                true,
+                muted,
+                cx,
+            )
+            .into_any_element(),
             ChipKind::Cursor => hint_text(
                 "Where the cursor ends up after inserting. A snippet can have one.",
                 cx,
@@ -1309,10 +1443,6 @@ impl Render for TagEditor {
         let theme = cx.theme().clone();
         v_flex()
             .gap_5()
-            .when(
-                self.kind.is_field() && self.kind != ChipKind::Toggle && !self.fixed_kind,
-                |d| d.child(section("Type", "", cx).child(div().child(self.kind_menu(cx)))),
-            )
             .child(self.settings(cx))
             .when_some(self.error.clone(), |d, error| {
                 d.child(
@@ -1364,6 +1494,36 @@ fn example(source: &str, now: Option<DateTime>) -> String {
     }
 }
 
+/// `now`, on the day it's moved to.
+fn moved_by(now: DateTime, add: Option<Shift>) -> DateTime {
+    let date: Date = add.map_or(now.date(), |add| add.apply(now.date()));
+    DateTime::new(date, now.hour(), now.minute(), now.second()).unwrap_or(now)
+}
+
+/// A line of a step that reads as a sentence, of words and things to pick.
+fn sentence() -> gpui::Div {
+    h_flex().flex_wrap().gap_1p5()
+}
+
+fn words(text: &'static str, cx: &App) -> AnyElement {
+    div()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+        .into_any_element()
+}
+
+/// The box around what's seen in the form.
+fn question_frame(cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    v_flex()
+        .p_2p5()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.muted.opacity(0.4))
+}
+
 /// How a step of a path is marked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dot {
@@ -1378,9 +1538,15 @@ enum Dot {
 /// One step of a path: a dot on a line that runs on to the next step, unless it's the
 /// `last`, with a title and what's added as children. More steps can follow each other, so
 /// longer logic never has to nest.
-fn step(dot: Dot, title: &'static str, hint: &'static str, last: bool, cx: &App) -> gpui::Div {
+fn step(
+    dot: Dot,
+    title: &'static str,
+    hint: &'static str,
+    last: bool,
+    color: Hsla,
+    cx: &App,
+) -> gpui::Div {
     let theme = cx.theme();
-    let color = theme.magenta;
     v_flex()
         .relative()
         .pl(em(26.))

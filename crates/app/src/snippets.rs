@@ -83,7 +83,7 @@ pub const STARTER: &[(&str, &str)] = &[
     ),
     (
         "Logic: Invoice reminder",
-        "{{status:select label=\"Status\" options=\"Not due yet|Overdue\" insert=no}}\nHi {{name label=\"Name\"}},\n\nInvoice {{invoice label=\"Invoice number\"}} for {{amount label=\"Amount (DKK)\" default=\"1000\"}} DKK is due on {{due:date label=\"Due date\" format=\"%e %B\"}}. {{#if status = \"Not due yet\"}}Please make sure to pay by then.{{#elif status = \"Overdue\"}}That date has passed, so please pay as soon as you can.{{/if}}",
+        "{{status:select label=\"Status\" options=\"Not due yet|Overdue\" insert=no}}\nHi {{name label=\"Name\"}},\n\nInvoice {{invoice label=\"Invoice number\" case=upper}} for {{amount label=\"Amount (DKK)\" default=\"1000\"}} DKK is due on {{due:date label=\"Due date\" format=\"%e %B\"}}. {{#if status = \"Not due yet\"}}Please make sure to pay by then.{{#elif status = \"Overdue\"}}That date has passed, so please pay by {{@date add=\"7 days\" format=\"%A %e %B\"}} at the latest.{{/if}}",
     ),
 ];
 

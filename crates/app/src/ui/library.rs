@@ -23,8 +23,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use snippets_core::{
-    Context as RenderContext, Field, FieldKind, Inserts, Optional, Placed, Tag, TagKind, Texts,
-    Values, blocks, parse_with, placed, reads, settle, tags_with, uses_option,
+    Context as RenderContext, Field, FieldKind, Inserts, Optional, Placed, Style, Tag, TagKind,
+    Texts, Values, blocks, parse_with, placed, reads, settle, tags_with, uses_option,
 };
 
 use super::body_edit;
@@ -145,8 +145,8 @@ enum Open {
     /// Something new.
     New(ChipKind),
     Tag(TagKind),
-    /// A field, and its texts if it inserts those.
-    Field(Field, Option<Texts>),
+    /// A field, how it's written there, and its texts if it inserts those.
+    Field(Field, Style, Option<Texts>),
     /// Optional text that a checkbox or another field decides about.
     Optional(Optional),
     /// The source of a formula, or of a condition there are no settings for.
@@ -417,7 +417,7 @@ impl Library {
             for (i, tag) in all.iter().enumerate().filter(|(_, t)| !hidden(&t.range)) {
                 let source = &text[tag.range.clone()];
                 let token = InlineToken::new(chips::token_id(&tag.kind, i), source)
-                    .with_label(chips::label(&tag.kind));
+                    .with_label(chips::chip_label(&tag.kind));
                 // A tag holding a tab can't be a token; it stays text.
                 if let Ok(with) = content.clone().with_token(tag.range.clone(), token) {
                     content = with;
@@ -574,7 +574,7 @@ impl Library {
                 Some(Inserts::Optional(optional)) => Open::Optional(optional),
                 Some(Inserts::Texts(name, texts)) => {
                     match fields.into_iter().find(|f| f.name == name) {
-                        Some(field) => Open::Field(field, Some(texts)),
+                        Some(field) => Open::Field(field, Style::default(), Some(texts)),
                         None => return,
                     }
                 }
@@ -588,7 +588,7 @@ impl Library {
         };
         let target = Target::Tag(range, source.clone());
         let open = match all[clicked].kind.clone() {
-            TagKind::Field { field, .. } => Open::Field(field, None),
+            TagKind::Field { field, style, .. } => Open::Field(field, style, None),
             // Half a block: there's nothing to edit until it's whole.
             kind if ChipKind::of(&kind).is_block() => return,
             TagKind::Formula(_) => Open::Source(source),
@@ -614,7 +614,7 @@ impl Library {
                     text: String::new(),
                     otherwise: String::new(),
                 }),
-                _ => Open::Field(field, None),
+                _ => Open::Field(field, Style::default(), None),
             };
             self.open_panel(&body, open, target, window, cx);
         }
@@ -658,7 +658,7 @@ impl Library {
 
         let fields = self.snippet_fields(cx);
         let own = match &open {
-            Open::Field(field, _) => Some(field.name.clone()),
+            Open::Field(field, ..) => Some(field.name.clone()),
             _ => None,
         };
         let taken = fields
@@ -677,7 +677,7 @@ impl Library {
                         && matches!(&t.kind, TagKind::Field { field, first_use: true, .. } if field.name == *n)
                 }))
         });
-        let is_silent = matches!(&open, Open::Field(f, _)
+        let is_silent = matches!(&open, Open::Field(f, ..)
             if !f.insert && !matches!(f.kind, FieldKind::Toggle { .. }));
         // A tag inside optional text or a dropdown's.
         let inside_text = matches!(&target, Target::Tag(range, _)
@@ -706,12 +706,12 @@ impl Library {
                 (ChipKind::Advanced, None, None)
             }
             Open::Tag(tag) => (ChipKind::of(&tag), Some(tag), None),
-            Open::Field(field, texts) => (
+            Open::Field(field, style, texts) => (
                 ChipKind::of_field(&field.kind),
                 Some(TagKind::Field {
                     field,
                     first_use: true,
-                    style: Default::default(),
+                    style,
                 }),
                 texts,
             ),
@@ -963,9 +963,10 @@ impl Library {
             }
             Built::Field {
                 field,
+                style,
                 texts,
                 changes,
-            } => self.apply_field(&surface, field, texts, &changes, window, cx),
+            } => self.apply_field(&surface, field, style, texts, &changes, window, cx),
         }
         self.finish_panel(cx);
         self.drop_unused(&editor, cx);
@@ -1015,10 +1016,12 @@ impl Library {
 
     /// Applies the side panel's field: what it asks, everywhere it's used, and what it
     /// inserts where the panel's tag stands.
+    #[allow(clippy::too_many_arguments)]
     fn apply_field(
         &mut self,
         surface: &Entity<TextareaState>,
-        field: Field,
+        mut field: Field,
+        mut style: Style,
         texts: Option<Texts>,
         changes: &[(String, Option<String>)],
         window: &mut Window,
@@ -1032,6 +1035,18 @@ impl Library {
         let mut fields = self.snippet_fields(cx);
         let was = fields.iter().find(|f| f.name == name).cloned();
         let is_option = self.options.iter().any(|o| o.name == name);
+        // The format at the definition is the field's; at another spot it's that spot's.
+        if (is_option || self.answer_at_panel(surface, cx) == Some(false))
+            && !matches!(target, Target::Option(_))
+            && let FieldKind::Date { format } = &mut field.kind
+            && let Some(FieldKind::Date { format: own }) = was.as_ref().map(|f| &f.kind)
+            && format != own
+        {
+            style.format = Some(std::mem::replace(format, own.clone()));
+        }
+        let new_kind = was
+            .as_ref()
+            .is_some_and(|w| ChipKind::of_field(&w.kind) != ChipKind::of_field(&field.kind));
         let only_asked = !toggle && !field.insert;
         let becomes_option = !is_option && (texts.is_some() || only_asked);
 
@@ -1061,13 +1076,12 @@ impl Library {
             .locate(cx)
             .unwrap_or_else(|| surface.read(cx).selected_range());
         let text = surface.read(cx).value().to_string();
-        // Whether the panel's tag is the field's answer already, and defines the field.
-        let answer_here = tags_with(&self.fields_outside(surface, cx), &text)
-            .into_iter()
-            .find_map(|t| match t.kind {
-                TagKind::Field { first_use, .. } if t.range == range => Some(first_use),
-                _ => None,
-            });
+        let answer_here = self.answer_at_panel(surface, cx);
+        let use_here = TagKind::Field {
+            field: field.clone(),
+            first_use: false,
+            style: style.clone(),
+        };
         let tag = if let Target::Option(_) = target {
             None
         } else if let Some(texts) = texts {
@@ -1079,19 +1093,21 @@ impl Library {
         } else if only_asked && (is_option || becomes_option) {
             (is_tag(&target)).then(String::new)
         } else if is_option {
-            answer_here.is_none().then(|| format!("{{{{{name}}}}}"))
+            Some(use_here.to_tag())
         } else if was.is_none() || answer_here == Some(true) {
-            Some(field.to_tag())
+            Some(field.to_tag_with(&style))
         } else {
             self.redefine(&field, window, cx);
-            None
+            Some(use_here.to_tag())
         };
         if let Some(tag) = tag {
+            // Redefining it may have moved the tag.
+            let range = self.locate(cx).unwrap_or(range);
             self.splice(surface, range, &tag, &fields, window, cx);
         }
-        // What's left of its definition in the texts, now that it's an option; and the texts
-        // of removed choices.
-        if becomes_option || !changes.is_empty() {
+        // What's left of its definition in the texts, now that it's an option; the texts of
+        // removed choices; and styles that don't suit another type.
+        if becomes_option || new_kind || !changes.is_empty() {
             let options = self.options.clone();
             self.edit_texts(
                 |text| {
@@ -1113,6 +1129,18 @@ impl Library {
                 self.commit(&body, &settled, None, window, cx);
             }
         }
+    }
+
+    /// Whether the panel's tag is a field's answer (and not its texts), and defines the field.
+    fn answer_at_panel(&self, surface: &Entity<TextareaState>, cx: &App) -> Option<bool> {
+        let range = self.locate(cx)?;
+        let text = surface.read(cx).value();
+        tags_with(&self.fields_outside(surface, cx), &text)
+            .into_iter()
+            .find_map(|t| match t.kind {
+                TagKind::Field { first_use, .. } if t.range == range => Some(first_use),
+                _ => None,
+            })
     }
 
     /// Changes the definition of a field that's in another place than the panel's tag.
@@ -1559,7 +1587,7 @@ impl Library {
             };
             if shown {
                 let icon = ChipKind::of(&tag.kind).icon();
-                let label = chips::label(&tag.kind);
+                let label = chips::chip_label(&tag.kind);
                 rows.push(self.tag_row(i, icon, label, tag.range.clone(), cx));
             }
         }

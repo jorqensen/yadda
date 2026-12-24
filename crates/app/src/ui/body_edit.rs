@@ -7,7 +7,8 @@ use std::ops::Range;
 use super::chips;
 use snippets_core::expr::{Condition, Expr, Rule, RuleOp};
 use snippets_core::{
-    Block, Field, FieldKind, Inserts, Optional, Tag, TagKind, blocks, placed, reads, tags_with,
+    Block, Field, FieldKind, Inserts, Optional, Tag, TagKind, blocks, defines_field, placed, reads,
+    tags_with,
 };
 
 /// A chip can't hold line breaks or tabs, so inside one the editor's text has these
@@ -107,7 +108,7 @@ pub fn difference<'a>(
 }
 
 /// The fields `text` uses without `options`, each with whether it's defined there: not just
-/// used as `{{name}}`.
+/// used as `{{name}}` or `{{name case=upper}}`.
 pub fn definitions(text: &str) -> Vec<(Field, bool)> {
     tags_with(&[], text)
         .into_iter()
@@ -117,8 +118,8 @@ pub fn definitions(text: &str) -> Vec<(Field, bool)> {
                 first_use: true,
                 ..
             } => {
-                let bare = text[t.range.start + 2..t.range.end - 2].trim() == field.name;
-                Some((field, !bare))
+                let defined = defines_field(&text[t.range.clone()]);
+                Some((field, defined))
             }
             _ => None,
         })

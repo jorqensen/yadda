@@ -11,7 +11,10 @@ use gpui::{
 use gpui_component::input::InlineTokenContext;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
 use snippets_core::expr::Rule;
-use snippets_core::{Field, FieldKind, Inserts, Optional, Tag, TagKind, Texts, tags_with};
+use snippets_core::{
+    Field, FieldKind, Inserts, Optional, Shift, ShiftUnit, Style, Tag, TagKind, TextCase, Texts,
+    tags_with,
+};
 
 use super::body_edit;
 use super::icons::AppIcon;
@@ -247,6 +250,58 @@ pub fn label(tag: &TagKind) -> String {
         TagKind::EndIf => "End".to_owned(),
         other => ChipKind::of(other).name().to_owned(),
     }
+}
+
+/// [`label`], with how the answer is written there if that's not as it was given.
+pub fn chip_label(tag: &TagKind) -> String {
+    let style = match tag {
+        TagKind::Field { style, .. } if !is_silent(tag) => style.clone(),
+        TagKind::Date { add, .. } => Style {
+            add: *add,
+            ..Default::default()
+        },
+        _ => Style::default(),
+    };
+    let detail = style
+        .case
+        .map(|c| case_name(Some(c)).to_owned())
+        .or(style.add.map(describe_shift));
+    match detail {
+        Some(detail) => format!("{}{DETAIL}{detail}", label(tag)),
+        None => label(tag),
+    }
+}
+
+/// What a case is called.
+pub fn case_name(case: Option<TextCase>) -> &'static str {
+    match case {
+        None => "As typed",
+        Some(TextCase::Upper) => "Uppercase",
+        Some(TextCase::Lower) => "Lowercase",
+        Some(TextCase::Title) => "Capitalize words",
+        Some(TextCase::Sentence) => "Capitalize first letter",
+    }
+}
+
+pub fn unit_name(unit: ShiftUnit) -> &'static str {
+    match unit {
+        ShiftUnit::Days => "days",
+        ShiftUnit::Workdays => "working days",
+        ShiftUnit::Weeks => "weeks",
+        ShiftUnit::Months => "months",
+        ShiftUnit::Years => "years",
+    }
+}
+
+/// E.g. `+ 7 days`.
+fn describe_shift(shift: Shift) -> String {
+    let sign = if shift.before { '\u{2212}' } else { '+' };
+    let unit = unit_name(shift.unit);
+    let unit = match shift.amount() {
+        1 => unit.trim_end_matches('s'),
+        _ => unit,
+    };
+    format!("{sign} {} {unit}", shift.amount())
 }
 
 /// How many texts a dropdown inserts.
@@ -579,6 +634,25 @@ mod tests {
             say("ps", "", "b").1,
             "Add a P.S.|otherwise \u{201c}b\u{201d}"
         );
+    }
+
+    #[test]
+    fn chips_say_how_answers_are_written() {
+        let said = |src: &str| {
+            let found = tags(src);
+            chip_label(&found[found.len() - 1].kind).replace(DETAIL, "|")
+        };
+        assert_eq!(said("{{n label=\"Name\"}}"), "Name");
+        assert_eq!(
+            said("{{n label=\"Name\"}}{{n case=upper}}"),
+            "Name|Uppercase"
+        );
+        assert_eq!(said("{{@date add=\"7 days\"}}"), "Today's date|+ 7 days");
+        assert_eq!(
+            said("{{d:date add=\"-1 workday\"}}"),
+            "d|\u{2212} 1 working day"
+        );
+        assert_eq!(said("{{n case=upper insert=no}}"), "n");
     }
 
     #[test]
