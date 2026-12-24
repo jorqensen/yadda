@@ -12,7 +12,7 @@ use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuIte
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex};
 
 use super::paper::{self, Tones};
-use super::{Library, Page, chips};
+use super::{Library, chips};
 use crate::store::{FolderRecord, SnippetRecord};
 use crate::ui::icons::AppIcon;
 
@@ -147,8 +147,8 @@ impl Library {
             .into_any_element()
     }
 
-    /// Where we are (the top level, a folder, or search results), and the search, new and
-    /// settings controls.
+    /// Where we are (the top level, a folder, or search results), and the search and new
+    /// controls.
     fn header(
         &self,
         folder: Option<FolderRecord>,
@@ -210,21 +210,11 @@ impl Library {
             .pt_7()
             .pb_4()
             .gap_1()
-            .when(in_folder, |d| {
-                d.child(
-                    Button::new("folder-back")
-                        .ghost()
-                        .icon(IconName::ArrowLeft)
-                        .tooltip("All snippets (Esc)")
-                        .on_click(cx.listener(|this, _, _, cx| this.browse(None, cx))),
-                )
-            })
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_0p5()
-                    .when(in_folder, |d| d.pl_2())
                     .child(
                         div()
                             .text_2xl()
@@ -243,15 +233,6 @@ impl Library {
             .child(div().w(px(220.)).flex_none().mx_2().child(search))
             .child(new)
             .children(menu)
-            .child(
-                Button::new("settings")
-                    .icon(AppIcon::Settings)
-                    .ghost()
-                    .tooltip("Settings")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_page(Page::Settings, window, cx)
-                    })),
-            )
     }
 
     /// A folder with its first snippets in it. They're stacked until the mouse is over it;

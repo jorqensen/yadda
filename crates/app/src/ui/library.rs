@@ -1,5 +1,6 @@
 //! The library: an overview of the snippets, and the builder that one opens in.
 
+mod nav;
 mod overview;
 mod paper;
 
@@ -1996,10 +1997,11 @@ impl Library {
         );
     }
 
-    /// Leaves the open snippet for the overview of `folder` (`None`: the top level).
+    /// Leaves the open snippet or the settings for `folder` (`None`: the top level).
     fn leave_to(&mut self, folder: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_leave(
             move |lib, window, cx| {
+                lib.page = Page::Snippets;
                 lib.filter.update(cx, |s, cx| s.set_value("", window, cx));
                 lib.browse(folder, cx);
                 lib.select(None, window, cx);
@@ -2457,23 +2459,11 @@ impl Library {
         }
     }
 
-    fn settings_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
+    fn settings_page(&self) -> AnyElement {
+        div()
             .track_focus(&self.settings_focus)
             .size_full()
-            .child(
-                h_flex().flex_none().px_3().pt_3().child(
-                    Button::new("settings-back")
-                        .icon(IconName::ArrowLeft)
-                        .label("Back")
-                        .ghost()
-                        .tooltip("Back (Esc)")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_page(Page::Snippets, window, cx)
-                        })),
-                ),
-            )
-            .child(div().flex_1().min_h_0().child(self.settings.clone()))
+            .child(self.settings.clone())
             .into_any_element()
     }
 
@@ -2486,16 +2476,6 @@ impl Library {
         // The tabs have their own.
         let translation_button = language_tabs.is_none().then(|| self.translation_button(cx));
         let dirty = self.is_dirty(cx);
-        // Where it's saved; the toolbar moves it.
-        let saved_in = self
-            .selected_record(cx)
-            .and_then(|r| r.folder)
-            .and_then(|f| self.store.read(cx).folder(f))
-            .map(|f| (f.id, f.name.clone()));
-        let (folder_id, folder_name) = match saved_in {
-            Some((id, name)) => (Some(id), name),
-            None => (None, "Snippets".to_owned()),
-        };
         let theme = cx.theme();
         let status_color = if error {
             theme.danger
@@ -2504,45 +2484,12 @@ impl Library {
         };
         let title_bar = h_flex()
             .flex_none()
-            .pl_3()
+            .pl_6()
             .pr_6()
             .py_3()
             .gap_1()
             .border_b_1()
             .border_color(theme.border)
-            .child(
-                Button::new("close-snippet")
-                    .icon(IconName::ArrowLeft)
-                    .ghost()
-                    .tooltip("Back (Esc)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_snippet(&CloseSnippet, window, cx)
-                    })),
-            )
-            .child(
-                div()
-                    .id("breadcrumb")
-                    .flex_none()
-                    .max_w(px(180.))
-                    .truncate()
-                    .pl_1()
-                    .text_color(theme.muted_foreground)
-                    .cursor_pointer()
-                    .hover(|d| d.text_color(theme.foreground))
-                    .child(SharedString::from(folder_name))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.leave_to(folder_id, window, cx)
-                        }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .pl_1()
-                    .text_color(theme.muted_foreground)
-                    .child("/"),
-            )
             .child(
                 div()
                     .flex_1()
@@ -2858,7 +2805,7 @@ impl Render for Library {
         let content = match self.page {
             Page::Snippets if self.selected.is_some() => self.editor(cx),
             Page::Snippets => self.overview_page(window, cx),
-            Page::Settings => self.settings_page(cx),
+            Page::Settings => self.settings_page(),
         };
         let theme = cx.theme();
         div()

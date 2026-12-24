@@ -295,7 +295,7 @@ impl Render for SettingsView {
                     .max_w(px(720.))
                     .mx_auto()
                     .px_10()
-                    .pt_10()
+                    .pt_7()
                     .pb_12()
                     .gap_8()
                     .child(

@@ -28,7 +28,10 @@ impl MainWindow {
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let nav = self
+            .library
+            .update(cx, |library, cx| library.nav(cx).into_any_element());
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -36,7 +39,7 @@ impl Render for MainWindow {
             .text_color(theme.foreground)
             .font_family(theme.font_family.clone())
             .text_size(theme.font_size)
-            .child(chrome::title_bar("Snippets", cx))
+            .child(chrome::title_bar(nav, window, cx))
             .child(div().flex_1().min_h_0().child(self.library.clone()))
     }
 }
