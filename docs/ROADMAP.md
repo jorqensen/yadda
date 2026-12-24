@@ -303,6 +303,23 @@ now offers only what reads at a glance. Scripts may come later for the rest (see
 
 ---
 
+## M15: How answers are written
+
+The useful part of formulas, as something to pick. Every panel now reads as M14's path: a field is Ask, then Insert;
+a date or time that's filled in is only Insert.
+
+- **Text, dropdowns and multiple choice.** "the answer written Uppercase", picked from a menu with an example of each: as typed, upper or lower case, each word or
+  the first letter capitalized.
+- **Dates**, today's and asked ones. "7 days after today": days, working days (Monday to Friday, no holidays), weeks,
+  months or years, before or after, and the format.
+- **At one spot.** It belongs to the tag and not the field, so a name can be uppercase in one place only:
+  `{{name case=upper}}`, `{{due add="7 days"}}`, `{{@date add="-1 month"}}` (`core`'s `Style`). Conditions read the
+  plain answer. A date's format at its first use is the field's, and later uses follow it unless they have their own.
+- **Chips** say it after the name (`Invoice number Uppercase`, `Today's date + 7 days`), and nothing if it's as given.
+- Left out: arithmetic, patterns and combining styles.
+
+---
+
 ## M10: Next roadmap section
 
 Plan: the installer (Inno Setup or WiX) and portable build, code signing, the final default hotkey, import/
