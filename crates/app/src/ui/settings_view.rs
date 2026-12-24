@@ -7,13 +7,16 @@ use gpui::{
     AnyElement, App, Context, Entity, IntoElement, KeystrokeEvent, SharedString, Subscription,
     Window, div, prelude::*, relative,
 };
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::searchable_list::SearchableVec;
 use gpui_component::select::{Select, SelectEvent, SelectState};
 use gpui_component::switch::Switch;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Icon, IconName, IndexPath, Sizable, ThemeMode, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme, Disableable, Icon, IconName, IndexPath, Sizable, ThemeMode, WindowExt, h_flex,
+    v_flex,
+};
 use snippets_win::{Hotkey, HotkeyError, Shell};
 
 use super::em;
@@ -38,13 +41,16 @@ enum Tab {
     /// How the search and form windows open and behave.
     Windows,
     Appearance,
+    /// What's on disk.
+    Storage,
 }
 
 impl Tab {
-    const ALL: [(Self, AppIcon, &'static str); 3] = [
+    const ALL: [(Self, AppIcon, &'static str); 4] = [
         (Self::General, AppIcon::Settings, "General"),
         (Self::Windows, AppIcon::Search, "Search & forms"),
         (Self::Appearance, AppIcon::Palette, "Appearance"),
+        (Self::Storage, AppIcon::HardDrive, "Storage"),
     ];
 }
 
@@ -71,6 +77,8 @@ pub struct SettingsView {
     hotkey_status: Option<(bool, SharedString)>,
     /// The installed fonts, listed once the Appearance tab is opened.
     fonts: Option<Entity<Fonts>>,
+    /// Why deleting all snippets didn't finish the last time.
+    erase_error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -91,6 +99,7 @@ impl SettingsView {
             recording: None,
             hotkey_status: None,
             fonts: None,
+            erase_error: None,
             _subscriptions: subscriptions,
         }
     }
@@ -249,22 +258,6 @@ impl SettingsView {
             cx,
         );
 
-        let data_dir = self.store.read(cx).data_dir().to_owned();
-        let data_dir_text = data_dir.display().to_string();
-        let open_dir = Button::new("open-data-dir")
-            .icon(AppIcon::FolderOpen)
-            .label("Open")
-            .outline()
-            .small()
-            .on_click(move |_, _, _| {
-                if let Err(e) = std::process::Command::new("explorer")
-                    .arg(&data_dir)
-                    .spawn()
-                {
-                    log::warn!("couldn't open the data folder: {e}");
-                }
-            });
-
         let startup = row(
             "Start with Windows",
             "Run in the tray when you sign in.",
@@ -279,12 +272,100 @@ impl SettingsView {
             insert_picker,
             cx,
         );
-        let storage = row("Data folder", data_dir_text, false, open_dir, cx);
         vec![
             self.hotkey(settings, cx),
             section("Inserting", vec![inserting], cx).into_any_element(),
-            section("App", vec![startup, storage], cx).into_any_element(),
+            section("App", vec![startup], cx).into_any_element(),
         ]
+    }
+
+    fn storage(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let store = self.store.read(cx);
+        let data_dir = store.data_dir().to_owned();
+        let data_dir_text = data_dir.display().to_string();
+        let missing = store.missing_examples().len();
+
+        let open_dir = Button::new("open-data-dir")
+            .icon(AppIcon::FolderOpen)
+            .label("Open")
+            .outline()
+            .small()
+            .on_click(move |_, _, _| {
+                if let Err(e) = std::process::Command::new("explorer")
+                    .arg(&data_dir)
+                    .spawn()
+                {
+                    log::warn!("couldn't open the data folder: {e}");
+                }
+            });
+
+        let store = self.store.clone();
+        let restore = Button::new("restore-examples")
+            .icon(IconName::Undo2)
+            .label("Restore")
+            .outline()
+            .small()
+            .disabled(missing == 0)
+            .on_click(move |_, _, cx| store.update(cx, |store, cx| store.restore_examples(cx)));
+        let restore_text = match missing {
+            0 => "All the examples are in your library.".to_owned(),
+            1 => {
+                "Adds back the example you deleted. Your own snippets stay as they are.".to_owned()
+            }
+            n => format!(
+                "Adds back the {n} examples that are missing. Your own snippets stay as they are."
+            ),
+        };
+
+        let erase = Button::new("delete-all-snippets")
+            .icon(AppIcon::Trash)
+            .label("Delete")
+            .danger()
+            .small()
+            .on_click(cx.listener(|this, _, window, cx| this.confirm_erase(window, cx)));
+        let (erase_text, erase_failed) = match &self.erase_error {
+            Some(error) => (error.clone(), true),
+            None => (
+                "Folders are deleted too. Your settings stay as they are.".into(),
+                false,
+            ),
+        };
+
+        let folder = row("Data folder", data_dir_text, false, open_dir, cx);
+        let examples = row("Restore examples", restore_text, false, restore, cx);
+        let everything = row("Delete all snippets", erase_text, erase_failed, erase, cx);
+        vec![
+            section("Data", vec![folder, examples], cx).into_any_element(),
+            section("Reset", vec![everything], cx).into_any_element(),
+        ]
+    }
+
+    fn confirm_erase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let store = self.store.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, store) = (this.clone(), store.clone());
+            alert
+                .title("Delete all snippets?")
+                .description(
+                    "All your snippets and folders are deleted, including the backup files. This can't be undone.",
+                )
+                .ok_text("Delete all")
+                .ok_variant(ButtonVariant::Danger)
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    let erased = store.update(cx, |store, cx| store.erase_library(cx));
+                    let error = erased.err().map(|e| {
+                        log::error!("couldn't delete all snippets: {e}");
+                        format!("Some files in the data folder couldn't be deleted: {e}").into()
+                    });
+                    let _ = this.update(cx, |this, cx| {
+                        this.erase_error = error;
+                        cx.notify();
+                    });
+                    true
+                })
+        });
     }
 
     fn appearance(&self, settings: &Settings, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -905,6 +986,7 @@ impl Render for SettingsView {
                 vec![self.search(&settings, cx), self.forms(&settings, cx)],
             ),
             Tab::Appearance => ("appearance", self.appearance(&settings, cx)),
+            Tab::Storage => ("storage", self.storage(cx)),
         };
         div()
             .relative()

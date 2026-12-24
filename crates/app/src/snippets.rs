@@ -1,4 +1,4 @@
-//! Starter snippets, written to the library on first run.
+//! Starter snippets, written to the library on first run and restored from the settings.
 
 pub const STARTER: &[(&str, &str)] = &[
     ("Greeting", "Hi {{name}},\n\nThanks for reaching out!"),

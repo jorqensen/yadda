@@ -259,8 +259,10 @@ Replaces M11's way of making text conditional. The grammar, the form and `snippe
 
 ## M13: Appearance and search settings
 
-- **Tabs.** Settings has General (hotkey, inserting, the app itself), Search & forms and Appearance, in a
-  pill floating at the top.
+- **Tabs.** Settings has General (hotkey, inserting, the app itself), Search & forms, Appearance and Storage,
+  in a pill floating at the top.
+- **Storage.** Opens the data folder, adds back missing examples, or deletes all snippets and
+  folders with their backup files. Settings are kept. Backups and import/export go here later.
 - **Themes.** Well-known palettes (Catppuccin, Dracula, Everforest, Gruvbox, Nord, One, Rosé Pine, Solarized,
   Tokyo Night) next to our own, one picked for light and one for dark. Each is 16 colors in `ui/palette.rs`;
   gpui-component derives the rest. An accent color overrides the theme's, in the theme's own shade.

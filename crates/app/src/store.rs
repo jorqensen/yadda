@@ -199,6 +199,7 @@ impl Store {
     /// Loads both files, seeding the starter snippets on first run.
     pub fn load(dir: &Path) -> Self {
         let library_path = dir.join(LIBRARY_FILE);
+        let mut first_run = false;
         let (snippets, folders, changed) = match load_json::<LibraryFile>(&library_path) {
             Some(mut lib) => {
                 if lib.version > LIBRARY_VERSION {
@@ -231,9 +232,9 @@ impl Store {
                 (Vec::new(), Vec::new(), false)
             }
             None => {
-                let (snippets, folder) = seed();
-                log::info!("first run: adding starter snippets");
-                (snippets, vec![folder], true)
+                log::info!("first run: adding the examples");
+                first_run = true;
+                (Vec::new(), Vec::new(), true)
             }
         };
         let settings = load_json::<Settings>(&dir.join(SETTINGS_FILE)).unwrap_or_default();
@@ -249,6 +250,9 @@ impl Store {
             library_dirty: changed,
             save_task: None,
         };
+        if first_run {
+            store.add_examples();
+        }
         if changed {
             store.flush();
         }
@@ -411,21 +415,94 @@ impl Store {
         }
     }
 
+    /// The examples that aren't in the library. One that was edited still counts as there
+    /// while it keeps its name and folder, and one that was moved while it keeps its text.
+    pub fn missing_examples(&self) -> Vec<SnippetRecord> {
+        let folder = self.examples_folder();
+        let mut missing = examples();
+        missing.retain(|example| {
+            !self.snippets.iter().any(|s| {
+                s.name == example.name
+                    && (s.body == example.body || (folder.is_some() && s.folder == folder))
+            })
+        });
+        missing
+    }
+
+    /// Adds the missing examples back, in the Examples folder. Changes nothing else.
+    pub fn restore_examples(&mut self, cx: &mut Context<Self>) {
+        self.add_examples();
+        self.library_changed(cx);
+    }
+
+    fn add_examples(&mut self) {
+        let missing = self.missing_examples();
+        if missing.is_empty() {
+            return;
+        }
+        let folder = self.examples_folder().unwrap_or_else(|| {
+            let id = self.next_folder_id;
+            self.next_folder_id += 1;
+            self.folders.push(FolderRecord {
+                id,
+                name: EXAMPLES_FOLDER.to_owned(),
+            });
+            id
+        });
+        for mut example in missing {
+            example.id = self.next_id;
+            example.folder = Some(folder);
+            self.next_id += 1;
+            self.snippets.push(example);
+        }
+    }
+
+    fn examples_folder(&self) -> Option<u64> {
+        self.folders
+            .iter()
+            .find(|f| f.name == EXAMPLES_FOLDER)
+            .map(|f| f.id)
+    }
+
+    /// Deletes every snippet and folder, along with the older copies on disk. An error means
+    /// some of it may still be in the data dir.
+    pub fn erase_library(&mut self, cx: &mut Context<Self>) -> io::Result<()> {
+        cx.notify();
+        self.erase()
+    }
+
+    fn erase(&mut self) -> io::Result<()> {
+        // Ids aren't reused, so nothing that remembers one finds another snippet.
+        self.snippets.clear();
+        self.folders.clear();
+        self.save_task = None;
+        self.library_dirty = true;
+        // An empty library, not a missing one: that would bring the examples back.
+        self.save_library()?;
+        // Last, as saving makes a backup of what was there.
+        remove_copies(&self.dir.join(LIBRARY_FILE))
+    }
+
     /// Writes pending library changes now. Called on quit.
     pub fn flush(&mut self) {
         self.save_task = None;
         if !self.library_dirty {
             return;
         }
+        if let Err(e) = self.save_library() {
+            log::error!("couldn't save snippets: {e}");
+        }
+    }
+
+    fn save_library(&mut self) -> io::Result<()> {
         let file = LibraryFile {
             version: LIBRARY_VERSION,
             folders: self.folders.clone(),
             snippets: self.snippets.clone(),
         };
-        match save_json(&self.dir.join(LIBRARY_FILE), &file) {
-            Ok(()) => self.library_dirty = false,
-            Err(e) => log::error!("couldn't save snippets: {e}"),
-        }
+        save_json(&self.dir.join(LIBRARY_FILE), &file)?;
+        self.library_dirty = false;
+        Ok(())
     }
 
     fn library_changed(&mut self, cx: &mut Context<Self>) {
@@ -439,27 +516,22 @@ impl Store {
     }
 }
 
-/// The starter snippets, in an Examples folder.
-fn seed() -> (Vec<SnippetRecord>, FolderRecord) {
-    let folder = FolderRecord {
-        id: 1,
-        name: EXAMPLES_FOLDER.to_owned(),
-    };
+/// The starter snippets, without an id or folder yet.
+fn examples() -> Vec<SnippetRecord> {
     let plain = crate::snippets::STARTER
         .iter()
         .map(|&(name, body)| (name, None, body, &[][..]));
     let translated = crate::snippets::TRANSLATED
         .iter()
         .map(|&(name, language, body, translations)| (name, Some(language), body, translations));
-    let snippets = plain
+    plain
         .chain(translated)
-        .zip(1..)
-        .map(|((name, language, body, translations), id)| {
+        .map(|(name, language, body, translations)| {
             let mut record = SnippetRecord {
-                id,
+                id: 0,
                 name: name.to_owned(),
                 body: body.to_owned(),
-                folder: Some(folder.id),
+                folder: None,
                 language: language.map(str::to_owned),
                 translations: translations
                     .iter()
@@ -474,8 +546,7 @@ fn seed() -> (Vec<SnippetRecord>, FolderRecord) {
             record.lift_options();
             record
         })
-        .collect();
-    (snippets, folder)
+        .collect()
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -486,6 +557,20 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 fn backup(path: &Path) -> PathBuf {
     with_suffix(path, ".bak")
+}
+
+/// Removes everything kept next to `path`: its backup, unreadable files that were set aside
+/// and libraries from before a conversion.
+fn remove_copies(path: &Path) -> io::Result<()> {
+    let old_versions = (1..LIBRARY_VERSION).map(|v| format!(".v{v}"));
+    let suffixes = [".tmp", ".bak", ".corrupt", ".bak.corrupt"].map(str::to_owned);
+    for suffix in suffixes.into_iter().chain(old_versions) {
+        match fs::remove_file(with_suffix(path, &suffix)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Reads `path`, falling back to its `.bak`. A file that exists but doesn't parse is
@@ -648,6 +733,57 @@ mod tests {
         let kept = fs::read_to_string(dir.join("snippets.json.v2")).unwrap();
         assert_eq!(kept, old);
         assert_eq!(Store::load(&dir).snippets, store.snippets);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_missing_examples_are_restored() {
+        let dir = temp_dir("examples");
+        let mut store = Store::load(&dir);
+        let all = examples().len();
+        assert_eq!(store.snippets.len(), all);
+        assert!(store.missing_examples().is_empty());
+
+        store.snippets[0].body = "edited".into();
+        store.snippets[1].folder = None;
+        let removed = store.snippets.pop().unwrap();
+        store.add_examples();
+        assert_eq!(store.snippets.len(), all);
+        assert_eq!(store.folders.len(), 1);
+        assert_eq!(store.snippets[0].body, "edited");
+        let restored = store.snippets.last().unwrap();
+        assert_eq!(restored.name, removed.name);
+        assert_eq!(restored.folder, Some(store.folders[0].id));
+        assert_ne!(restored.id, removed.id);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn erasing_leaves_no_copies_and_no_examples() {
+        let dir = temp_dir("erase");
+        let mut store = Store::load(&dir);
+        for name in [
+            "snippets.json.bak",
+            "snippets.json.v1",
+            "snippets.json.corrupt",
+            SETTINGS_FILE,
+        ] {
+            fs::write(dir.join(name), "old").unwrap();
+        }
+        store.erase().unwrap();
+
+        let mut files: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        assert_eq!(files, [SETTINGS_FILE, LIBRARY_FILE]);
+        assert_eq!(fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), "old");
+        let mut again = Store::load(&dir);
+        assert!(again.snippets.is_empty() && again.folders.is_empty());
+        // The examples can still be brought back.
+        again.add_examples();
+        assert_eq!(again.snippets.len(), examples().len());
         fs::remove_dir_all(dir).unwrap();
     }
 

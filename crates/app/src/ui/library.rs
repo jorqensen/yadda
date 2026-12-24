@@ -172,7 +172,11 @@ impl Library {
                 .placeholder("Write your snippet. Add fields from the panel, or highlight text to include it only sometimes.")
         });
         let subscriptions = vec![
-            cx.observe(&store, |this, _, cx| {
+            cx.observe_in(&store, window, |this, _, window, cx| {
+                // The open snippet was deleted, e.g. with its folder.
+                if this.selected.is_some() && this.selected_record(cx).is_none() {
+                    this.select(None, window, cx);
+                }
                 // The tints follow the theme.
                 this.refresh_chips(cx);
                 cx.notify();
@@ -2289,9 +2293,8 @@ impl Library {
             .iter()
             .filter(|s| s.folder == Some(id))
             .count();
-        let library = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
-            let (store, library) = (store.clone(), library.clone());
+            let store = store.clone();
             alert
                 .title(format!("Delete \u{201c}{}\u{201d}?", folder.name))
                 .description(match count {
@@ -2301,13 +2304,8 @@ impl Library {
                 .ok_text("Delete")
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
-                .on_ok(move |_, window, cx| {
+                .on_ok(move |_, _, cx| {
                     store.update(cx, |s, cx| s.remove_folder(id, true, cx));
-                    let _ = library.update(cx, |lib, cx| {
-                        if lib.selected_record(cx).is_none() {
-                            lib.select(None, window, cx);
-                        }
-                    });
                     true
                 })
         });
