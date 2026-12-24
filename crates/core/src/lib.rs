@@ -35,7 +35,8 @@
 //!   except that a date field may add `format=`.
 //! - Formulas may read any field of the snippet, wherever it's defined.
 //! - A condition that fills whole lines (`{{#if}}` starts one, `{{/if}}` ends one) takes them
-//!   with it when it inserts nothing, and one of the blank lines around it.
+//!   with it when it inserts nothing, and one of the blank lines around it. So does a field,
+//!   a formula or `{{@clipboard}}` alone on its line.
 //! - A tag that inserts nothing (`#if`, `#elif`, `#else`, `/if`, a toggle) alone on its
 //!   line removes that line, line break included.
 //! - Unknown types, built-ins, attributes, fields and functions are errors.

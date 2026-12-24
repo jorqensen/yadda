@@ -32,9 +32,9 @@ pub(crate) enum Segment {
     If {
         branches: Vec<(Expr, Vec<Segment>)>,
         otherwise: Vec<Segment>,
-        /// It fills whole lines, so they go when it inserts nothing.
-        whole_lines: bool,
     },
+    /// A segment with its lines to itself, so they go when it inserts nothing.
+    WholeLines(Box<Segment>),
 }
 
 /// A form field. Each name appears once, however often the template uses it.
@@ -224,7 +224,7 @@ struct Walk<'a> {
     cursor: Option<usize>,
     errors: Vec<String>,
     visible: Vec<bool>,
-    /// Where a block on lines of its own inserted nothing.
+    /// Where something on lines of its own inserted nothing.
     gaps: Vec<usize>,
 }
 
@@ -276,9 +276,7 @@ impl<'a> Walk<'a> {
                 Segment::If {
                     branches,
                     otherwise,
-                    whole_lines,
                 } => {
-                    let start = self.text.len();
                     let taken = branches
                         .iter()
                         .find(|(condition, _)| self.eval(condition).is_some_and(|v| v.truthy()));
@@ -286,7 +284,11 @@ impl<'a> Walk<'a> {
                         Some((_, body)) => self.segments(body),
                         None => self.segments(otherwise),
                     }
-                    if *whole_lines && self.text.len() == start {
+                }
+                Segment::WholeLines(segment) => {
+                    let start = self.text.len();
+                    self.segments(std::slice::from_ref(segment));
+                    if self.text.len() == start {
                         self.gaps.push(start);
                     }
                 }
@@ -294,8 +296,9 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Removes the empty lines left by blocks that inserted nothing: the block's own line,
-    /// and one of the blank lines around it if there's one on both sides.
+    /// Removes the empty lines left by fields and blocks that inserted nothing: their own
+    /// line, and one of the blank lines around it if there's one on both sides. The line the
+    /// cursor goes on stays.
     fn close_gaps(&mut self) {
         let mut gaps = std::mem::take(&mut self.gaps);
         gaps.dedup();
@@ -305,7 +308,7 @@ impl<'a> Walk<'a> {
                 continue;
             };
             let blank_after = after.len() - after.trim_start_matches('\n').len();
-            let cut = if after.is_empty() {
+            let mut cut = if after.is_empty() {
                 before.trim_end_matches('\n').len()..at
             } else if before.is_empty() {
                 0..blank_after
@@ -315,10 +318,11 @@ impl<'a> Walk<'a> {
                 at..at + blank_after.min(1)
             };
             if let Some(cursor) = &mut self.cursor {
-                if *cursor >= cut.end {
+                if *cursor > at {
+                    cut.end = cut.end.min(*cursor);
                     *cursor -= cut.len();
-                } else if *cursor > cut.start {
-                    *cursor = cut.start;
+                } else {
+                    cut.start = cut.start.max(*cursor);
                 }
             }
             self.text.replace_range(cut, "");

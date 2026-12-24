@@ -224,7 +224,7 @@ impl<'a> Parser<'a> {
                 outer: body,
                 branches: Vec::new(),
                 condition: Some(f.expr.clone()),
-                at_line_start: tag.span.start == 0 || self.src[..tag.span.start].ends_with('\n'),
+                at_line_start: self.at_line_start(tag),
                 span: tag.span.clone(),
             }),
             Head::Elif(_) | Head::Else => {
@@ -257,11 +257,13 @@ impl<'a> Parser<'a> {
                     && (rest.is_empty() || rest.starts_with('\n'))
                     && standalone(self.src, tag.span.start, tag.span.end).is_none();
                 self.segments = open.outer;
-                self.segments.push(Segment::If {
-                    branches: open.branches,
-                    otherwise,
+                self.push(
+                    Segment::If {
+                        branches: open.branches,
+                        otherwise,
+                    },
                     whole_lines,
-                });
+                );
             }
         }
         Ok(())
@@ -274,17 +276,32 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn push(&mut self, segment: Segment) {
+    /// `whole_lines`: the segment has its lines to itself, and takes them with it when it
+    /// inserts nothing.
+    fn push(&mut self, segment: Segment, whole_lines: bool) {
         self.flush_text();
-        self.segments.push(segment);
+        self.segments.push(if whole_lines {
+            Segment::WholeLines(Box::new(segment))
+        } else {
+            segment
+        });
+    }
+
+    fn at_line_start(&self, tag: &RawTag) -> bool {
+        tag.span.start == 0 || self.src[..tag.span.start].ends_with('\n')
     }
 
     fn add_tag(&mut self, tag: RawTag) -> Result<(), ParseError> {
+        // A silent tag alone on its line has taken that line already.
+        let rest = &self.src[tag.span.end..];
+        let whole_line = self.at_line_start(&tag)
+            && (rest.is_empty() || rest.starts_with('\n'))
+            && !self.is_silent(&tag);
         match &tag.head {
             Head::Formula(f) => {
                 self.note_reads(f);
                 self.record(&tag, TagKind::Formula(f.expr.source().to_owned()));
-                self.push(Segment::Formula(f.expr.clone()));
+                self.push(Segment::Formula(f.expr.clone()), whole_line);
             }
             Head::If(_) | Head::Elif(_) | Head::Else | Head::End => self.block(&tag)?,
             Head::Builtin { name, span } => {
@@ -322,7 +339,9 @@ impl<'a> Parser<'a> {
                     _ => Segment::Cursor,
                 };
                 self.record(&tag, kind);
-                self.push(segment);
+                // `{{@cursor}}` inserts nothing but wants its line.
+                let whole_line = whole_line && !matches!(segment, Segment::Cursor);
+                self.push(segment, whole_line);
             }
             Head::Field { name, ty } => {
                 let first_use = !self.by_name.contains_key(name);
@@ -352,7 +371,7 @@ impl<'a> Parser<'a> {
                     };
                     self.record(&tag, kind);
                 }
-                self.push(segment);
+                self.push(segment, whole_line);
             }
         }
         Ok(())

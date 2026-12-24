@@ -1124,6 +1124,41 @@ fn a_block_that_inserts_nothing_takes_its_lines() {
 }
 
 #[test]
+fn an_empty_field_alone_on_its_line_takes_the_line() {
+    let src = "{{o:select options=\"A|B\"}}\n\n{{n}}\n\n{{#if o = \"B\"}}Text.{{/if}}";
+    let name = || ("n", Value::Text("Bo".into()));
+    let pick = |i| ("o", Value::Choice(i));
+    assert_eq!(render(src, &[pick(1)]), "B\n\nText.");
+    assert_eq!(render(src, &[pick(1), name()]), "B\n\nBo\n\nText.");
+    assert_eq!(render(src, &[pick(0)]), "A");
+    assert_eq!(render(src, &[pick(0), name()]), "A\n\nBo");
+    assert_eq!(render(src, &[]), "");
+
+    assert_eq!(render("{{a}}\n\nB", &[]), "B");
+    assert_eq!(render("A\n{{a}}\n{{b}}\nB", &[]), "A\nB");
+    assert_eq!(render("A\n\n{{a}}\n\n{{b}}\n\nB", &[]), "A\n\nB");
+    assert_eq!(render("A\n\n{{= \"\"}}\n\nB", &[]), "A\n\nB");
+    // With anything else on the line, the line stays.
+    assert_eq!(render("Name: {{a}}\nB", &[]), "Name: \nB");
+    // A checkbox takes only its own line.
+    assert_eq!(render("A\n\n{{t:toggle}}\nB", &[]), "A\n\nB");
+}
+
+#[test]
+fn closing_a_gap_keeps_the_line_of_the_cursor() {
+    let at = |src: &str| {
+        let r = render_with(src, &Values::new());
+        (r.text, r.cursor)
+    };
+    assert_eq!(at("A\n\n{{@cursor}}\n\nB"), ("A\n\n\n\nB".into(), Some(3)));
+    assert_eq!(at("A\n\n{{@cursor}}\n\n{{a}}"), ("A\n\n".into(), Some(3)));
+    assert_eq!(
+        at("A\n\n{{a}}\n{{@cursor}}\nB"),
+        ("A\n\n\nB".into(), Some(3))
+    );
+}
+
+#[test]
 fn closing_a_gap_moves_the_cursor() {
     let r = render_with(
         "{{o:toggle}}\nA\n{{#if o}}x{{/if}}\nB{{@cursor}}C",
