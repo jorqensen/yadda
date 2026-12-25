@@ -1,26 +1,31 @@
-//! All Win32 code: text injection, focus, clipboard, caret, hotkey, tray and autostart.
+//! All Win32 code: text injection, focus, clipboard, caret, hotkey, tray, edge tab
+//! and autostart.
 
 mod apps;
 mod autostart;
 mod caret;
 pub mod clipboard;
+mod edge_tab;
 mod focus;
 mod hotkey;
 mod inject;
 mod input;
 mod popup;
 mod process;
+mod screens;
 mod shell;
 mod time;
 
 pub use apps::{HotkeyScope, running_apps};
 pub use autostart::set_autostart;
 pub use caret::{CaretLookup, CaretPos, CaretSource, Rect, locate_caret};
+pub use edge_tab::{Edge, EdgeTab, TabEvent, TabPlace, TabShape, TabSpot, TabStyle};
 pub use focus::Target;
 pub use hotkey::{Hotkey, HotkeyError};
 pub use inject::{InjectError, Options, Strategy, insert};
 pub use input::INJECTED_TAG;
 pub use popup::{Spot, bring_to_front, hide_popup, show_form, show_popup, window_rect};
 pub use process::{InstanceGuard, single_instance};
+pub use screens::{Screen, screens};
 pub use shell::{Shell, ShellEvent, quit};
 pub use time::local_now;

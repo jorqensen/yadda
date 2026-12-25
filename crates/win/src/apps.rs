@@ -1,7 +1,7 @@
 //! Which app a window belongs to, and noticing when another one becomes active. Used to limit
-//! the hotkey to some apps.
+//! the hotkey to some apps, and to hide the edge tab.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::ffi::c_void;
 
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
@@ -70,8 +70,8 @@ pub(crate) fn app_of(hwnd: HWND) -> WindowApp {
     }
 }
 
-/// The exe names of the apps with a window open, sorted, without our own.
-pub fn running_apps() -> Vec<String> {
+/// All top-level windows, from front to back.
+pub(crate) fn top_level_windows() -> Vec<HWND> {
     extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
         // SAFETY: the vector below, which outlives the enumeration.
         let windows = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
@@ -82,7 +82,12 @@ pub fn running_apps() -> Vec<String> {
     if let Err(e) = unsafe { EnumWindows(Some(collect), LPARAM(&raw mut windows as isize)) } {
         log::warn!("couldn't list the open windows: {e}");
     }
-    let mut apps: Vec<String> = windows
+    windows
+}
+
+/// The exe names of the apps with a window open, sorted, without our own.
+pub fn running_apps() -> Vec<String> {
+    let mut apps: Vec<String> = top_level_windows()
         .into_iter()
         .filter(|&hwnd| is_app_window(hwnd))
         .filter_map(|hwnd| match app_of(hwnd) {
@@ -103,16 +108,22 @@ fn is_app_window(hwnd: HWND) -> bool {
         if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {
             return false;
         }
-        // Store apps keep hidden windows that count as visible.
-        let mut cloaked = 0u32;
-        let result = DwmGetWindowAttribute(
+    }
+    !is_cloaked(hwnd)
+}
+
+/// Whether Windows hides a window that counts as visible, as Store apps keep some.
+pub(crate) fn is_cloaked(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let result = unsafe {
+        DwmGetWindowAttribute(
             hwnd,
             DWMWA_CLOAKED,
             (&raw mut cloaked).cast::<c_void>(),
             size_of::<u32>() as u32,
-        );
-        result.is_err() || cloaked == 0
-    }
+        )
+    };
+    result.is_ok() && cloaked != 0
 }
 
 fn process_of(hwnd: HWND) -> u32 {
@@ -166,12 +177,13 @@ fn exe_name(pid: u32) -> Option<String> {
 }
 
 thread_local! {
-    /// Where the event callback, which gets no data of ours, posts to: window and message.
-    static NOTIFY: Cell<Option<(HWND, u32)>> = const { Cell::new(None) };
+    /// Where the event callback, which gets no data of ours, posts to: window and message, by
+    /// the hook that called it.
+    static NOTIFY: RefCell<Vec<(HWINEVENTHOOK, HWND, u32)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Posts a message to a window whenever another window becomes active. This reports window
-/// switches only, never input. One per thread, which needs a message loop.
+/// switches only, never input. Its thread needs a message loop.
 pub(crate) struct ForegroundWatch(HWINEVENTHOOK);
 
 impl ForegroundWatch {
@@ -190,21 +202,21 @@ impl ForegroundWatch {
         if hook.is_invalid() {
             return Err(Error::from_thread());
         }
-        NOTIFY.set(Some((hwnd, message)));
+        NOTIFY.with_borrow_mut(|n| n.push((hook, hwnd, message)));
         Ok(Self(hook))
     }
 }
 
 impl Drop for ForegroundWatch {
     fn drop(&mut self) {
-        NOTIFY.set(None);
+        NOTIFY.with_borrow_mut(|n| n.retain(|(hook, ..)| *hook != self.0));
         let _ = unsafe { UnhookWinEvent(self.0) };
     }
 }
 
 /// Only posts: this can run in the middle of other window calls on the thread.
 extern "system" fn foreground_changed(
-    _: HWINEVENTHOOK,
+    hook: HWINEVENTHOOK,
     _: u32,
     _: HWND,
     _: i32,
@@ -212,7 +224,8 @@ extern "system" fn foreground_changed(
     _: u32,
     _: u32,
 ) {
-    if let Some((hwnd, message)) = NOTIFY.get() {
+    let target = NOTIFY.with_borrow(|n| n.iter().find(|(h, ..)| *h == hook).copied());
+    if let Some((_, hwnd, message)) = target {
         let _ = unsafe { PostMessageW(Some(hwnd), message, WPARAM(0), LPARAM(0)) };
     }
 }
