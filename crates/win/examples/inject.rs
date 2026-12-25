@@ -1,4 +1,4 @@
-//! Manual test for text injection (M2).
+//! Manual test for text injection.
 //!
 //! ```text
 //! cargo run -p snippets-win --example inject -- [auto|clipboard|type] ["template"]
