@@ -1,7 +1,7 @@
 //! User settings, stored as `settings.json` in the data dir.
 
 use serde::{Deserialize, Serialize};
-use snippets_win::{Hotkey, HotkeyScope, Options, Strategy};
+use snippets_win::{Edge, Hotkey, HotkeyScope, Options, Strategy, TabPlace, TabShape, TabSpot};
 
 use crate::ui::palette::DEFAULT;
 
@@ -26,6 +26,15 @@ pub struct Settings {
     /// The apps for each `hotkey_mode`, by exe name, e.g. `chrome.exe`.
     pub hotkey_only_in: Vec<String>,
     pub hotkey_except_in: Vec<String>,
+    /// Whether a tab on the screen edge opens the search on a click.
+    pub edge_tab: bool,
+    pub edge_tab_look: TabLook,
+    pub edge_tab_edge: TabEdge,
+    /// How far along the edge, from 0 to 1000 from its left or top end. The ends are corners.
+    pub edge_tab_along: u16,
+    /// A `snippets_win::Screen` id; `None` is the main screen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge_tab_screen: Option<String>,
     /// Light or dark; which themes those are is set below.
     pub theme: ThemePref,
     /// Ids from `ui::palette`. An unknown one means the default.
@@ -60,6 +69,11 @@ impl Default for Settings {
             hotkey_mode: HotkeyMode::Everywhere,
             hotkey_only_in: Vec::new(),
             hotkey_except_in: Vec::new(),
+            edge_tab: false,
+            edge_tab_look: TabLook::Bookmark,
+            edge_tab_edge: TabEdge::Right,
+            edge_tab_along: 500,
+            edge_tab_screen: None,
             theme: ThemePref::System,
             light_theme: DEFAULT.to_owned(),
             dark_theme: DEFAULT.to_owned(),
@@ -89,6 +103,33 @@ pub enum HotkeyMode {
     Only,
     /// Everywhere but in the listed apps.
     Except,
+}
+
+/// What the tab on the screen edge looks like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TabLook {
+    Bookmark,
+    Button,
+}
+
+impl TabLook {
+    pub fn shape(self) -> TabShape {
+        match self {
+            Self::Bookmark => TabShape::Bookmark,
+            Self::Button => TabShape::Button,
+        }
+    }
+}
+
+/// The screen edge the tab is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TabEdge {
+    Left,
+    Top,
+    Right,
+    Bottom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +269,36 @@ impl Settings {
         }
     }
 
+    pub fn tab_spot(&self) -> TabSpot {
+        TabSpot {
+            edge: match self.edge_tab_edge {
+                TabEdge::Left => Edge::Left,
+                TabEdge::Top => Edge::Top,
+                TabEdge::Right => Edge::Right,
+                TabEdge::Bottom => Edge::Bottom,
+            },
+            along: self.edge_tab_along,
+        }
+        .normalized()
+    }
+
+    pub fn tab_place(&self) -> TabPlace {
+        TabPlace {
+            screen: self.edge_tab_screen.clone(),
+            spot: self.tab_spot(),
+        }
+    }
+
+    pub fn set_tab_spot(&mut self, spot: TabSpot) {
+        self.edge_tab_edge = match spot.edge {
+            Edge::Left => TabEdge::Left,
+            Edge::Top => TabEdge::Top,
+            Edge::Right => TabEdge::Right,
+            Edge::Bottom => TabEdge::Bottom,
+        };
+        self.edge_tab_along = spot.along;
+    }
+
     /// The number of results, kept to what fits on a screen if the file was edited by hand.
     pub fn search_results(&self) -> usize {
         self.search_results.clamp(1, 12)
@@ -281,6 +352,7 @@ mod tests {
         assert_eq!(s.form_position, FormPosition::Center);
         assert!(!s.form_always_on_top);
         assert_eq!(s.library_view, LibraryView::Grid);
+        assert!(!s.edge_tab);
     }
 
     #[test]
@@ -296,6 +368,17 @@ mod tests {
         s.hotkey_mode = HotkeyMode::Except;
         assert!(s.hotkey_apps().is_empty());
         assert_eq!(s.hotkey_scope(), HotkeyScope::Except(Vec::new()));
+    }
+
+    #[test]
+    fn tab_spot_round_trips() {
+        let mut s = Settings::default();
+        let spot = TabSpot {
+            edge: Edge::Bottom,
+            along: 120,
+        };
+        s.set_tab_spot(spot);
+        assert_eq!(s.tab_spot(), spot);
     }
 
     #[test]

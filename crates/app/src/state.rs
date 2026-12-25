@@ -4,12 +4,12 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
 use gpui::{
-    App, Bounds, Entity, Global, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, font,
-    prelude::*, px, size,
+    App, AsyncApp, Bounds, Entity, Global, Hsla, Rgba, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, font, prelude::*, px, size,
 };
 use gpui_component::{Root, Theme, ThemeMode, ThemeRegistry};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use snippets_win::{Hotkey, HotkeyError, Shell, ShellEvent};
+use snippets_win::{EdgeTab, Hotkey, HotkeyError, Shell, ShellEvent, TabEvent, TabStyle};
 
 use crate::engine::Command;
 use crate::settings::{Animations, Settings, ThemePref};
@@ -23,6 +23,11 @@ pub struct AppState {
     pub store: Entity<Store>,
     pub engine: Sender<Command>,
     pub shell: Rc<Shell>,
+    /// What the hotkey does: opens the search, or closes it if it's open.
+    toggle_search: Rc<dyn Fn()>,
+    /// Only while it's turned on and the app isn't paused.
+    edge_tab: Option<EdgeTab>,
+    paused: bool,
     main_window: Option<WindowHandle<Root>>,
     /// The pre-created placeholder form; set once its window exists.
     pub form: Option<WindowHandle<Root>>,
@@ -33,11 +38,20 @@ pub struct AppState {
 impl Global for AppState {}
 
 impl AppState {
-    pub fn init(store: Entity<Store>, engine: Sender<Command>, shell: Rc<Shell>, cx: &mut App) {
+    pub fn init(
+        store: Entity<Store>,
+        engine: Sender<Command>,
+        shell: Rc<Shell>,
+        toggle_search: Rc<dyn Fn()>,
+        cx: &mut App,
+    ) {
         cx.set_global(Self {
             store,
             engine,
             shell,
+            toggle_search,
+            edge_tab: None,
+            paused: false,
             main_window: None,
             form: None,
             system_reduces_motion: cx.reduce_motion(),
@@ -51,7 +65,80 @@ pub fn handle_shell_event(event: ShellEvent, cx: &mut App) {
         ShellEvent::Open => open_main_window(Page::Snippets, cx),
         ShellEvent::Settings => open_main_window(Page::Settings, cx),
         ShellEvent::Quit => quit(cx),
-        ShellEvent::Hotkey | ShellEvent::Paused(_) => {}
+        ShellEvent::Paused(paused) => {
+            log::info!("paused: {paused}");
+            cx.global_mut::<AppState>().paused = paused;
+            sync_edge_tab(cx);
+        }
+        ShellEvent::Hotkey => {}
+    }
+}
+
+/// Changes the edge tab's settings, and saves them.
+pub fn change_edge_tab(f: impl FnOnce(&mut Settings), cx: &mut App) {
+    let store = cx.global::<AppState>().store.clone();
+    store.update(cx, |store, cx| store.update_settings(f, cx));
+    sync_edge_tab(cx);
+}
+
+/// Creates, updates or removes the edge tab to match the settings and theme.
+fn sync_edge_tab(cx: &mut App) {
+    let state = cx.global::<AppState>();
+    let settings = state.store.read(cx).settings();
+    if !settings.edge_tab || state.paused {
+        cx.global_mut::<AppState>().edge_tab = None;
+        return;
+    }
+    let theme = Theme::global(cx);
+    let style = TabStyle {
+        shape: settings.edge_tab_look.shape(),
+        surface: rgb(theme.popover),
+        border: rgb(theme.border),
+        mark: rgb(theme.primary),
+        animate: !cx.reduce_motion(),
+    };
+    let place = settings.tab_place();
+    if let Some(tab) = &state.edge_tab {
+        tab.update(style, place);
+        return;
+    }
+    let toggle_search = state.toggle_search.clone();
+    let async_cx = cx.to_async();
+    let tab = EdgeTab::new(style, place, move |event| match event {
+        // Right away, like the hotkey: only while handling the click may we take focus.
+        TabEvent::Clicked => toggle_search(),
+        // Later, since hiding removes the tab that's calling.
+        event => async_cx
+            .spawn(async move |cx: &mut AsyncApp| {
+                cx.update(|cx| handle_tab_event(event, cx));
+            })
+            .detach(),
+    });
+    match tab {
+        Ok(tab) => cx.global_mut::<AppState>().edge_tab = Some(tab),
+        Err(e) => log::error!("couldn't create the edge tab: {e}"),
+    }
+}
+
+/// As `0xRRGGBB`.
+fn rgb(color: Hsla) -> u32 {
+    let color = Rgba::from(color);
+    [color.r, color.g, color.b]
+        .into_iter()
+        .fold(0, |rgb, c| rgb << 8 | (c * 255.).round() as u32)
+}
+
+fn handle_tab_event(event: TabEvent, cx: &mut App) {
+    match event {
+        TabEvent::Moved(place) => change_edge_tab(
+            |s| {
+                s.set_tab_spot(place.spot);
+                s.edge_tab_screen = place.screen;
+            },
+            cx,
+        ),
+        TabEvent::Hide => change_edge_tab(|s| s.edge_tab = false, cx),
+        TabEvent::Clicked => {}
     }
 }
 
@@ -92,7 +179,9 @@ fn bring_to_front(hwnd: isize, cx: &mut App) {
 fn finish_quit(cx: &mut App) {
     let store = cx.global::<AppState>().store.clone();
     store.update(cx, |store, _| store.flush());
-    cx.global::<AppState>().shell.remove_icon();
+    let state = cx.global_mut::<AppState>();
+    state.shell.remove_icon();
+    state.edge_tab = None;
     snippets_win::quit();
 }
 
@@ -173,7 +262,8 @@ pub fn current_palette(cx: &App) -> (ThemeMode, &'static Palette) {
     (mode, palette)
 }
 
-/// Applies the appearance settings: theme, accent, font, text size and animations.
+/// Applies the appearance settings: theme, accent, font, text size and animations. The edge
+/// tab has the theme's colors, so it follows.
 pub fn apply_appearance(cx: &mut App) {
     let settings = cx.global::<AppState>().store.read(cx).settings().clone();
     let (mode, palette) = current_palette(cx);
@@ -220,6 +310,7 @@ pub fn apply_appearance(cx: &mut App) {
         Animations::Off => true,
     };
     cx.set_reduce_motion(reduce);
+    sync_edge_tab(cx);
 }
 
 #[derive(Debug)]

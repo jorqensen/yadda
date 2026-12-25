@@ -78,8 +78,22 @@ fn main() -> ExitCode {
     // tray events are queued onto GPUI's loop, since the handler can run while GPUI is busy.
     let search = Rc::new(Popup::default());
     let form = Rc::new(Popup::default());
-    let hotkey_popup = search.clone();
-    let hotkey_form = form.clone();
+    let toggle_search: Rc<dyn Fn()> = Rc::new({
+        let (search, form) = (search.clone(), form.clone());
+        move || {
+            // An open form comes back first: it may be waiting on something the user went
+            // to copy.
+            if form.is_visible() {
+                search.hide(false);
+                form.bring_to_front();
+            } else if search.is_visible() {
+                search.hide(true);
+            } else {
+                search.show();
+            }
+        }
+    });
+    let on_hotkey = toggle_search.clone();
     let gpui_cx: Rc<RefCell<Option<AsyncApp>>> = Rc::default();
     let handler_cx = gpui_cx.clone();
     let shell = Shell::new(
@@ -87,19 +101,7 @@ fn main() -> ExitCode {
         store.settings().hotkey_scope(),
         "Snippets",
         move |event| match event {
-            ShellEvent::Hotkey => {
-                // An open form comes back first: it may be waiting on something the
-                // user went to copy.
-                if hotkey_form.is_visible() {
-                    hotkey_popup.hide(false);
-                    hotkey_form.bring_to_front();
-                } else if hotkey_popup.is_visible() {
-                    hotkey_popup.hide(true);
-                } else {
-                    hotkey_popup.show();
-                }
-            }
-            ShellEvent::Paused(paused) => log::info!("paused: {paused}"),
+            ShellEvent::Hotkey => on_hotkey(),
             event => match handler_cx.borrow().as_ref() {
                 Some(cx) => cx
                     .spawn(async move |cx: &mut AsyncApp| {
@@ -130,7 +132,7 @@ fn main() -> ExitCode {
             ui::form::bind_keys(cx);
             ui::library::bind_keys(cx);
             let store = cx.new(|_| store);
-            AppState::init(store.clone(), engine_tx, app_shell, cx);
+            AppState::init(store.clone(), engine_tx, app_shell, toggle_search, cx);
             state::apply_appearance(cx);
             open_spotlight(cx, search, store);
             open_form(cx, form);

@@ -17,14 +17,14 @@ use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, IndexPath, Sizable, ThemeMode, WindowExt, h_flex,
     v_flex,
 };
-use snippets_win::{Hotkey, HotkeyError, Shell};
+use snippets_win::{Edge, Hotkey, HotkeyError, Screen, Shell, TabSpot};
 
 use super::em;
 use super::icons::AppIcon;
 use super::palette::{self, Palette, color};
 use crate::settings::{
-    Accent, Animations, FormPosition, HotkeyMode, InsertMethod, SearchPosition, Settings, TextSize,
-    ThemePref, apply_autostart,
+    Accent, Animations, FormPosition, HotkeyMode, InsertMethod, SearchPosition, Settings, TabLook,
+    TextSize, ThemePref, apply_autostart,
 };
 use crate::state::{self, AppState, SetHotkeyError};
 use crate::store::Store;
@@ -717,6 +717,150 @@ fn change(store: &Entity<Store>, f: impl FnOnce(&mut Settings), cx: &mut App) {
     store.update(cx, |store, cx| store.update_settings(f, cx));
 }
 
+/// The tab on the screen edge; how it looks and where it is only while it's on.
+fn edge_tab(settings: &Settings, cx: &App) -> AnyElement {
+    let enabled = Switch::new("edge-tab")
+        .checked(settings.edge_tab)
+        .on_click(|&checked, _, cx| state::change_edge_tab(|s| s.edge_tab = checked, cx));
+    let mut rows = vec![row(
+        "Show a tab",
+        "Click it to open the search without the keyboard. It hides while something is fullscreen.",
+        false,
+        enabled,
+        cx,
+    )];
+    if settings.edge_tab {
+        let look = segmented(
+            "tab-look",
+            &[
+                (TabLook::Bookmark, None, "Bookmark"),
+                (TabLook::Button, None, "Button"),
+            ],
+            settings.edge_tab_look,
+            |look, cx| state::change_edge_tab(|s| s.edge_tab_look = look, cx),
+            cx,
+        );
+        rows.push(row(
+            "Look",
+            "A tab on the edge, or a button just off it.",
+            false,
+            look,
+            cx,
+        ));
+        rows.push(row(
+            "Position",
+            "Pick an edge or a corner, or drag the tab itself to anywhere along an edge.",
+            false,
+            tab_spots(settings.tab_spot(), cx),
+            cx,
+        ));
+        let screens = snippets_win::screens();
+        if screens.len() > 1 {
+            rows.push(row(
+                "Screen",
+                "The main screen is used while the one you pick isn't connected.",
+                false,
+                tab_screen(settings, screens),
+                cx,
+            ));
+        }
+    }
+    section("Tab on the screen edge", rows, cx).into_any_element()
+}
+
+/// A small screen with a button at each edge and corner.
+fn tab_spots(current: TabSpot, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let spots = [
+        [
+            Some(("Top left", Edge::Top, 0)),
+            Some(("Top", Edge::Top, 500)),
+            Some(("Top right", Edge::Top, 1000)),
+        ],
+        [
+            Some(("Left", Edge::Left, 500)),
+            None,
+            Some(("Right", Edge::Right, 500)),
+        ],
+        [
+            Some(("Bottom left", Edge::Bottom, 0)),
+            Some(("Bottom", Edge::Bottom, 500)),
+            Some(("Bottom right", Edge::Bottom, 1000)),
+        ],
+    ];
+    v_flex()
+        .w(em(148.))
+        .h(em(88.))
+        .p_1()
+        .justify_between()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.input)
+        .children(spots.map(|line| {
+            h_flex().justify_between().children(line.map(|spot| {
+                let size = div().w(em(40.)).h(em(22.));
+                let Some((name, edge, along)) = spot else {
+                    return size.into_any_element();
+                };
+                // Dragged somewhere along an edge, it's still on that edge.
+                let on = |along: u16| (along == 0, along == 1000);
+                let selected = current.edge == edge && on(current.along) == on(along);
+                size.id(name)
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .bg(if selected { theme.primary } else { theme.muted })
+                    .when(!selected, |d| d.hover(|d| d.bg(theme.primary.opacity(0.4))))
+                    .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                    .on_click(move |_, _, cx| {
+                        state::change_edge_tab(|s| s.set_tab_spot(TabSpot { edge, along }), cx)
+                    })
+                    .into_any_element()
+            }))
+        }))
+}
+
+fn tab_screen(settings: &Settings, screens: Vec<Screen>) -> impl IntoElement + use<> {
+    let main_name = screens.iter().find(|s| s.main).map_or_else(
+        || "Main screen".to_owned(),
+        |s| format!("{} (main)", s.name),
+    );
+    let current = settings.edge_tab_screen.clone();
+    let picked = screens
+        .iter()
+        .find(|s| !s.main && Some(&s.id) == current.as_ref());
+    let label = match (picked, &current) {
+        (Some(screen), _) => screen.name.clone(),
+        (None, Some(id)) if !screens.iter().any(|s| s.id == *id) => "Not connected".to_owned(),
+        _ => main_name.clone(),
+    };
+    Button::new("tab-screen")
+        .label(label)
+        .outline()
+        .small()
+        .dropdown_caret(true)
+        .dropdown_menu(move |menu, _, _| {
+            let pick = |id: Option<String>| {
+                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                    let id = id.clone();
+                    state::change_edge_tab(|s| s.edge_tab_screen = id, cx)
+                }
+            };
+            let main = PopupMenuItem::new(main_name.clone())
+                .checked(current.is_none())
+                .on_click(pick(None));
+            screens
+                .iter()
+                .filter(|s| !s.main)
+                .fold(menu.item(main), |menu, screen| {
+                    menu.item(
+                        PopupMenuItem::new(screen.name.clone())
+                            .checked(current.as_ref() == Some(&screen.id))
+                            .on_click(pick(Some(screen.id.clone()))),
+                    )
+                })
+        })
+}
+
 /// The apps the hotkey is limited to, each with a button to remove it, and one to add more.
 fn hotkey_apps(settings: &Settings, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
@@ -983,7 +1127,11 @@ impl Render for SettingsView {
             Tab::General => ("general", self.general(&settings, cx)),
             Tab::Windows => (
                 "windows",
-                vec![self.search(&settings, cx), self.forms(&settings, cx)],
+                vec![
+                    self.search(&settings, cx),
+                    edge_tab(&settings, cx),
+                    self.forms(&settings, cx),
+                ],
             ),
             Tab::Appearance => ("appearance", self.appearance(&settings, cx)),
             Tab::Storage => ("storage", self.storage(cx)),
