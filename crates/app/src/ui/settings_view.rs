@@ -979,11 +979,7 @@ fn theme_tile(
                 .p_1p5()
                 .rounded_lg()
                 .border_2()
-                .border_color(if selected {
-                    theme.primary
-                } else {
-                    theme.border
-                })
+                .border_color(if selected { theme.ring } else { theme.border })
                 .when(!selected, |d| {
                     d.hover(|d| d.border_color(theme.muted_foreground.opacity(0.5)))
                 })

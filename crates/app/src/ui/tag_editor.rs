@@ -1358,7 +1358,7 @@ impl TagEditor {
                         .flex_1()
                         .min_w_0()
                         .border_b_1()
-                        .border_color(theme.primary)
+                        .border_color(theme.ring)
                         .child(Input::new(&self.label).small().appearance(false)),
                 ),
             )

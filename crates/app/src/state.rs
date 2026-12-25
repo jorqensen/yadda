@@ -94,7 +94,7 @@ fn sync_edge_tab(cx: &mut App) {
         shape: settings.edge_tab_look.shape(),
         surface: rgb(theme.popover),
         border: rgb(theme.border),
-        mark: rgb(theme.primary),
+        mark: rgb(theme.ring),
         animate: !cx.reduce_motion(),
     };
     let place = settings.tab_place();
@@ -296,11 +296,9 @@ pub fn apply_appearance(cx: &mut App) {
         .unwrap_or_else(|| SYSTEM_FONT.to_owned());
     Theme::update(cx, |theme| {
         theme.apply_config(&config);
-        if mode.is_dark() || palette.id != palette::DEFAULT {
-            // The config makes this nearly transparent; our grays are meant to be solid.
-            theme.tokens.list_active = theme.tokens.accent;
-            theme.colors.list_active = theme.colors.accent;
-        }
+        // The config makes this nearly transparent; our grays are meant to be solid.
+        theme.tokens.list_active = theme.tokens.accent;
+        theme.colors.list_active = theme.colors.accent;
         theme.font_family = family.into();
         theme.font_size = px(settings.text_size.px());
     });

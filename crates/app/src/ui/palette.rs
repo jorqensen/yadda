@@ -1,6 +1,6 @@
-//! The color themes. Ours is gpui-component's neutral light theme, and its dark one with
-//! zinc-tinted grays instead of near-black. The others are well-known palettes, mapped onto
-//! the same roles; where a palette has no tone for a role, it's mixed from its neighbors.
+//! The color themes. Ours has the brand's colors (`branding/kit/brand-guide.html`). The others are
+//! well-known palettes, mapped onto the same roles; where a palette has no tone for a role,
+//! it's mixed from its neighbors.
 
 use gpui::{Hsla, rgb};
 use gpui_component::ThemeConfig;
@@ -10,6 +10,10 @@ use crate::settings::Accent;
 
 /// The id of our own theme, both light and dark.
 pub const DEFAULT: &str = "default";
+
+/// The brand's main color. Too pale for text and lines on light backgrounds; those are amber.
+const YELLOW: u32 = 0xffc53d;
+const AMBER: u32 = 0x8a5a00;
 
 /// A theme's colors, as 0xRRGGBB.
 pub struct Palette {
@@ -42,7 +46,9 @@ pub struct Palette {
 }
 
 impl Palette {
-    fn is_default(&self) -> bool {
+    /// Whether the selected search result is filled with the primary color, as the brand has
+    /// it, instead of a gray.
+    pub fn fills_selection(&self) -> bool {
         self.id == DEFAULT
     }
 
@@ -61,20 +67,20 @@ impl Palette {
 }
 
 pub const DARK: &[Palette] = &[
-    // Roughly Tailwind's zinc scale, nudged for screen contrast.
+    // The brand's Ink, Cream, Sand and Yellow, with steps between.
     Palette {
         id: DEFAULT,
         name: "Default",
-        chrome: 0x18181b,
-        surface: 0x1f1f23,
-        raised: 0x232328,
-        subtle: 0x2a2a2f,
-        selected: 0x313137,
-        border: 0x2e2e34,
-        strong_border: 0x3f3f46,
-        muted_text: 0xa1a1aa,
-        text: 0xf4f4f5,
-        primary: 0xfafafa,
+        chrome: 0x211a14,
+        surface: 0x261e17,
+        raised: 0x2a221b,
+        subtle: 0x332a21,
+        selected: 0x40352a,
+        border: 0x4a3d31,
+        strong_border: 0x65543f,
+        muted_text: 0xb8a896,
+        text: 0xfbf6ee,
+        primary: YELLOW,
         red: 0xf87171,
         yellow: 0xfacc15,
         green: 0x4ade80,
@@ -265,20 +271,20 @@ pub const DARK: &[Palette] = &[
 ];
 
 pub const LIGHT: &[Palette] = &[
-    // Only shown in the picker and used for accents: gpui-component's theme is used as it is.
+    // The brand's Cream, Ink and Yellow, with steps between.
     Palette {
         id: DEFAULT,
         name: "Default",
-        chrome: 0xfafafa,
+        chrome: 0xfbf6ee,
         surface: 0xffffff,
         raised: 0xffffff,
-        subtle: 0xf5f5f5,
-        selected: 0xe5e5e5,
-        border: 0xe5e5e5,
-        strong_border: 0xd4d4d4,
-        muted_text: 0x737373,
-        text: 0x0a0a0a,
-        primary: 0x171717,
+        subtle: 0xf6efe4,
+        selected: 0xede3d3,
+        border: 0xe6dccb,
+        strong_border: 0xd3c5b0,
+        muted_text: 0x75685a,
+        text: 0x211a14,
+        primary: YELLOW,
         red: 0xdc2626,
         yellow: 0xca8a04,
         green: 0x16a34a,
@@ -445,37 +451,14 @@ pub fn config(
     stock: &ThemeConfig,
 ) -> serde_json::Result<ThemeConfig> {
     let mut config = serde_json::to_value(stock)?;
-    let mut colors = match config["colors"].take() {
-        Value::Object(colors) if palette.is_default() => colors,
-        _ => Map::new(),
-    };
-    if !(palette.is_default() && !stock.mode.is_dark()) {
-        add_grays(&mut colors, palette);
-    }
-    if !palette.is_default() {
-        add_colors(&mut colors, palette);
-        config["name"] = palette.name.into();
-        // Follows the theme's surface instead.
-        if let Some(highlight) = config["highlight"].as_object_mut() {
-            highlight.remove("editor.background");
-        }
-    }
-    if accent != Accent::Theme {
-        // These follow the primary color unless they're set.
-        for key in [
-            "primary.hover.background",
-            "primary.active.background",
-            "caret",
-            "drag.border",
-            "link",
-            "link.active",
-            "link.hover",
-            "progress.bar.background",
-            "slider.background",
-        ] {
-            colors.remove(key);
-        }
-        add_primary(&mut colors, palette, palette.accent(accent));
+    let mut colors = Map::new();
+    add_grays(&mut colors, palette);
+    add_colors(&mut colors, palette);
+    add_primary(&mut colors, palette, palette.accent(accent));
+    config["name"] = palette.name.into();
+    // Follows the theme's surface instead.
+    if let Some(highlight) = config["highlight"].as_object_mut() {
+        highlight.remove("editor.background");
     }
     config["colors"] = Value::Object(colors);
     serde_json::from_value(config)
@@ -533,7 +516,6 @@ fn add_grays(colors: &mut Map<String, Value>, p: &Palette) {
         colors,
         &[
             "input.border",
-            "ring",
             "secondary.active.background",
             "list.active.border",
             "switch.background",
@@ -542,14 +524,6 @@ fn add_grays(colors: &mut Map<String, Value>, p: &Palette) {
         ],
         p.strong_border,
     );
-    if p.is_default() {
-        // A step lighter, to show on the borders above.
-        set(
-            colors,
-            &["ring", "scrollbar.thumb.hover.background"],
-            0x52525b,
-        );
-    }
     colors.insert("scrollbar.background".to_owned(), json!("#00000000"));
     set(colors, &["muted.foreground"], p.muted_text);
     set(
@@ -578,16 +552,30 @@ fn add_colors(colors: &mut Map<String, Value>, p: &Palette) {
         "selection.background".to_owned(),
         json!(format!("#{:06x}4d", p.primary)),
     );
-    add_primary(colors, p, p.primary);
 }
 
 fn add_primary(colors: &mut Map<String, Value>, p: &Palette, primary: u32) {
-    set(
-        colors,
-        &["primary.background", "ring", "list.highlight.foreground"],
-        primary,
-    );
+    set(colors, &["primary.background"], primary);
     set(colors, &["primary.foreground"], readable_on(primary, p));
+    let line = line_color(primary, p);
+    set(colors, &["ring", "list.highlight.foreground"], line);
+    if line != primary {
+        // These follow the primary color unless they're set.
+        set(
+            colors,
+            &["caret", "drag.border", "link", "link.active", "link.hover"],
+            line,
+        );
+    }
+}
+
+/// `primary` for text and thin lines.
+fn line_color(primary: u32, p: &Palette) -> u32 {
+    if primary == YELLOW && contrast(primary, p.surface) < 3. {
+        AMBER
+    } else {
+        primary
+    }
 }
 
 /// The theme's own lightest or darkest tone for text on `fill`, or black or white if neither
@@ -673,7 +661,7 @@ mod tests {
     #[test]
     fn colors_reach_the_theme() {
         for (themes, mode) in [(DARK, ThemeMode::Dark), (LIGHT, ThemeMode::Light)] {
-            for p in &themes[1..] {
+            for p in themes {
                 for accent in Accent::ALL {
                     let config = config(p, accent, &stock(mode)).unwrap();
                     let mut theme = Theme::default();
@@ -688,15 +676,16 @@ mod tests {
     }
 
     #[test]
-    fn an_accent_replaces_what_the_stock_theme_sets() {
-        let mut stock = stock(ThemeMode::Light);
-        stock.colors.primary_hover = Some("#123456".into());
-        stock.colors.background = Some("#ffffff".into());
-        let plain = config(&LIGHT[0], Accent::Theme, &stock).unwrap();
-        assert_eq!(plain.colors.primary_hover, stock.colors.primary_hover);
-        let blue = config(&LIGHT[0], Accent::Blue, &stock).unwrap();
-        assert_eq!(blue.colors.primary_hover, None);
-        assert_eq!(blue.colors.primary.as_deref(), Some("#2563eb"));
-        assert_eq!(blue.colors.background, stock.colors.background);
+    fn brand_yellow_turns_amber_for_lines_on_light() {
+        assert_eq!(line_color(YELLOW, &DARK[0]), YELLOW);
+        assert_eq!(line_color(YELLOW, &LIGHT[0]), AMBER);
+        let config = config(&LIGHT[0], Accent::Theme, &stock(ThemeMode::Light)).unwrap();
+        let mut theme = Theme::default();
+        theme.apply_config(&Rc::new(config));
+        assert_eq!(theme.primary, color(YELLOW));
+        assert_eq!(theme.primary_foreground, color(LIGHT[0].text));
+        for line in [theme.ring, theme.link, theme.caret] {
+            assert_eq!(line, color(AMBER));
+        }
     }
 }

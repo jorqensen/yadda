@@ -349,8 +349,10 @@ impl Spotlight {
         let (options, body) = versions
             .get(self.preferred_version(m.index))
             .map_or((&[][..], ""), |v| (v.options.as_slice(), v.body.as_str()));
+        // On the filled row, the color would disappear.
+        let filled = i == self.selected && state::current_palette(cx).1.fills_selection();
         let highlight = HighlightStyle {
-            color: Some(theme.list_highlight_foreground),
+            color: (!filled).then_some(theme.list_highlight_foreground),
             font_weight: Some(FontWeight::SEMIBOLD),
             ..Default::default()
         };
@@ -397,13 +399,16 @@ impl Spotlight {
         };
         let first_line = StyledText::new(SharedString::from(line))
             .with_highlights(labels.into_iter().map(move |r| (r, label_style)));
-        let (fg, muted) = if selected {
-            (
-                theme.accent_foreground,
-                theme.accent_foreground.opacity(0.65),
-            )
+        let filled = state::current_palette(cx).1.fills_selection();
+        let (bg, fg, muted) = if selected && filled {
+            let fg = theme.primary_foreground;
+            (theme.primary, fg, fg.opacity(0.75))
+        } else if selected {
+            let fg = theme.accent_foreground;
+            (theme.accent, fg, fg.opacity(0.65))
         } else {
-            (theme.popover_foreground, theme.muted_foreground)
+            let hover = theme.accent.opacity(0.5);
+            (hover, theme.popover_foreground, theme.muted_foreground)
         };
         h_flex()
             .id(("row", i))
@@ -414,8 +419,8 @@ impl Spotlight {
             .text_sm()
             .text_color(fg)
             .cursor_pointer()
-            .when(selected, |d| d.bg(theme.accent))
-            .when(!selected, |d| d.hover(|d| d.bg(theme.accent.opacity(0.5))))
+            .when(selected, |d| d.bg(bg))
+            .when(!selected, |d| d.hover(|d| d.bg(bg)))
             .child(Icon::new(icon).small().text_color(muted))
             .child(
                 div()
