@@ -7,6 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
@@ -14,11 +15,12 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GWLP_USERDATA, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, HICON, IDI_APPLICATION,
-    KillTimer, LoadIconW, MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, TPM_NONOTIFY,
+    GWLP_USERDATA, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, HICON,
+    IDI_APPLICATION, IMAGE_ICON, KillTimer, LR_SHARED, LoadIconW, LoadImageW, MF_SEPARATOR,
+    MF_STRING, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, SetTimer, SetWindowLongPtrW, TPM_NONOTIFY,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_HOTKEY, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -30,6 +32,8 @@ const TRAY_ID: u32 = 1;
 const WM_TRAY: u32 = WM_APP + 1;
 /// Another window became active.
 const WM_FOREGROUND: u32 = WM_APP + 2;
+/// A Windows setting changed, maybe the taskbar's color.
+const WM_SETTINGS: u32 = WM_APP + 3;
 /// Looks again at a Store app that was still starting.
 const RECHECK_TIMER: usize = 1;
 const RECHECK_MS: u32 = 200;
@@ -50,6 +54,13 @@ pub enum ShellEvent {
     Quit,
 }
 
+/// The tray icons, as ids of icon resources in the exe.
+#[derive(Debug, Clone, Copy)]
+pub struct TrayIcons {
+    pub on_dark: u16,
+    pub on_light: u16,
+}
+
 struct State {
     hwnd: HWND,
     hotkey: Hotkey,
@@ -64,6 +75,7 @@ struct State {
     watch: Option<ForegroundWatch>,
     rechecks: u8,
     tooltip: String,
+    icons: TrayIcons,
     icon: HICON,
     taskbar_created: u32,
     handler: Box<dyn FnMut(ShellEvent)>,
@@ -82,6 +94,7 @@ impl Shell {
         hotkey: Hotkey,
         scope: HotkeyScope,
         tooltip: &str,
+        icons: TrayIcons,
         handler: impl FnMut(ShellEvent) + 'static,
     ) -> Result<Self> {
         let instance = unsafe { GetModuleHandleW(None) }?;
@@ -111,7 +124,6 @@ impl Shell {
                 None,
             )
         }?;
-        let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default();
         let state = Box::into_raw(Box::new(State {
             hwnd,
             hotkey,
@@ -123,7 +135,8 @@ impl Shell {
             watch: None,
             rechecks: 0,
             tooltip: tooltip.to_owned(),
-            icon,
+            icons,
+            icon: load_icon(icons),
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
             handler: Box::new(handler),
         }));
@@ -308,6 +321,15 @@ impl State {
         }
     }
 
+    /// Matches the icon to the taskbar, which can turn light or dark at any time.
+    fn update_icon(&mut self) {
+        let icon = load_icon(self.icons);
+        if icon != self.icon {
+            self.icon = icon;
+            self.tray(NIM_MODIFY);
+        }
+    }
+
     fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
         // Unregister while paused so the key combination goes back to other apps.
@@ -360,6 +382,52 @@ impl State {
     }
 }
 
+/// The icon that shows on the taskbar as it is now. Shared, so it's never freed.
+fn load_icon(icons: TrayIcons) -> HICON {
+    let id = if taskbar_is_light() {
+        icons.on_light
+    } else {
+        icons.on_dark
+    };
+    let icon = unsafe {
+        GetModuleHandleW(None).and_then(|module| {
+            LoadImageW(
+                Some(module.into()),
+                PCWSTR(usize::from(id) as *const u16),
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                LR_SHARED,
+            )
+        })
+    };
+    match icon {
+        Ok(icon) => HICON(icon.0),
+        Err(e) => {
+            log::warn!("couldn't load tray icon {id}: {e}");
+            unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default()
+        }
+    }
+}
+
+/// Windows' own mode, which the taskbar follows; apps have a separate one.
+fn taskbar_is_light() -> bool {
+    let mut light = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("SystemUsesLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut light).cast()),
+            Some(&mut size),
+        )
+    };
+    result.is_ok() && light != 0
+}
+
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut State;
     if ptr.is_null() {
@@ -388,6 +456,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 _ => {}
             }
         }
+        // Sent, so it can arrive while the state is in use. Handled once it isn't.
+        WM_SETTINGCHANGE => {
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_SETTINGS, WPARAM(0), LPARAM(0)) };
+        }
+        WM_SETTINGS => unsafe { &mut *ptr }.update_icon(),
         // Explorer restarted: the tray icon is gone and must be added again.
         m if m == unsafe { &*ptr }.taskbar_created => unsafe { &*ptr }.tray(NIM_ADD),
         _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },

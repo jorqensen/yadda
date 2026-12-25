@@ -21,7 +21,7 @@ use gpui::{
     WindowOptions, prelude::*, px, size,
 };
 use gpui_component::Root;
-use snippets_win::{Shell, ShellEvent};
+use snippets_win::{Shell, ShellEvent, TrayIcons};
 
 use crate::engine::Command;
 use crate::state::AppState;
@@ -29,6 +29,12 @@ use crate::store::Store;
 use crate::ui::Popup;
 use crate::ui::form::{self, Form};
 use crate::ui::spotlight::{self, Spotlight};
+
+/// Put in the exe by `build.rs`.
+const TRAY_ICONS: TrayIcons = TrayIcons {
+    on_dark: 2,
+    on_light: 3,
+};
 
 fn main() -> ExitCode {
     let data_dir = paths::data_dir();
@@ -100,6 +106,7 @@ fn main() -> ExitCode {
         store.settings().hotkey(),
         store.settings().hotkey_scope(),
         "Snippets",
+        TRAY_ICONS,
         move |event| match event {
             ShellEvent::Hotkey => on_hotkey(),
             event => match handler_cx.borrow().as_ref() {
