@@ -1,8 +1,7 @@
-# Snippets
+# Yadda
 
 A free, open source snippet manager for **Windows only**. Press a hotkey, search, press Enter, and the snippet is
 inserted into the app you were in. Snippets can hold fields, which a small form asks for first.
-"snippets" is a working name.
 
 ## Priorities, in order
 
@@ -16,10 +15,10 @@ inserted into the app you were in. Snippets can hold fields, which a small form 
 
 ```
 crates/
-  core/   snippets-core   Pure Rust, no Windows dependencies: placeholder parser, rendering, fuzzy search.
-                          The grammar is documented in lib.rs.
-  win/    snippets-win    All Win32: injection, focus, caret, hotkey, tray, edge tab, screens, popups.
-  app/    snippets-app    The binary: store, settings and the UI (`src/ui`).
+  core/   yadda-core   Pure Rust, no Windows dependencies: placeholder parser, rendering, fuzzy search.
+                       The grammar is documented in lib.rs.
+  win/    yadda-win    All Win32: injection, focus, caret, hotkey, tray, edge tab, screens, popups.
+  app/    yadda-app    The binary: store, settings and the UI (`src/ui`).
 ```
 
 Module docs (`//!`) explain each part; read those first.
@@ -34,13 +33,13 @@ Module docs (`//!`) explain each part; read those first.
 - **Inserting.** The target window is remembered before any of ours is shown, and gets focus back before inserting.
 - **Edge tab.** Optional, off by default. Opens the search by mouse and never takes focus.
 - **Data.** `snippets.json` and `settings.json`, beside the exe if a file named `portable` is there, otherwise in
-  `%APPDATA%\snippets-rust`. Snippet bodies are stored as `{{…}}` text. Older files must keep loading.
+  `%APPDATA%\Yadda`. Snippet bodies are stored as `{{…}}` text. Older files must keep loading.
 
 ## Stack
 
 - Rust stable (edition 2024, MSVC), Windows 10/11 x64.
 - `windows` for Win32; no other Win32 wrappers.
-- GPUI and `gpui-component` for the UI, pinned to exact versions. Show and hide popups with `snippets_win::show_popup`,
+- GPUI and `gpui-component` for the UI, pinned to exact versions. Show and hide popups with `yadda_win::show_popup`,
   not GPUI's `activate_window()`, which injects a fake Alt key.
 
 ## Hard rules
@@ -50,7 +49,7 @@ Module docs (`//!`) explain each part; read those first.
 - **No panics across FFI**, and no `unwrap()`/`expect()` in injection, engine or window procedure code. Log errors.
 - **Never create a window on the hotkey path.**
 - **Restore the clipboard** after pasting, and tag our `SendInput` events via `dwExtraInfo`.
-- **`snippets-core` stays platform-free.**
+- **`yadda-core` stays platform-free.**
 - **Ask before adding a dependency.** Each one costs size and memory.
 - **No telemetry, ever.**
 

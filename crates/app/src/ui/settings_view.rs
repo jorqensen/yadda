@@ -17,7 +17,7 @@ use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, IndexPath, Sizable, ThemeMode, WindowExt, h_flex,
     v_flex,
 };
-use snippets_win::{Edge, Hotkey, HotkeyError, Screen, Shell, TabSpot};
+use yadda_win::{Edge, Hotkey, HotkeyError, Screen, Shell, TabSpot};
 
 use super::em;
 use super::icons::AppIcon;
@@ -754,7 +754,7 @@ fn edge_tab(settings: &Settings, cx: &App) -> AnyElement {
             tab_spots(settings.tab_spot(), cx),
             cx,
         ));
-        let screens = snippets_win::screens();
+        let screens = yadda_win::screens();
         if screens.len() > 1 {
             rows.push(row(
                 "Screen",
@@ -869,7 +869,7 @@ fn hotkey_apps(settings: &Settings, cx: &App) -> impl IntoElement + use<> {
         let (color, text) = if settings.hotkey_mode == HotkeyMode::Only {
             (
                 theme.danger,
-                "Add an app, or the hotkey only works in Snippets itself.",
+                "Add an app, or the hotkey only works in Yadda itself.",
             )
         } else {
             (
@@ -886,7 +886,7 @@ fn hotkey_apps(settings: &Settings, cx: &App) -> impl IntoElement + use<> {
         .outline()
         .small()
         .dropdown_menu(move |menu, _, _| {
-            let mut open = snippets_win::running_apps();
+            let mut open = yadda_win::running_apps();
             open.retain(|app| !listed.iter().any(|l| l.eq_ignore_ascii_case(app)));
             if open.is_empty() {
                 return menu.label("No other apps are open");

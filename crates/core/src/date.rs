@@ -1,6 +1,6 @@
 //! Minimal calendar types and a strftime-style formatter, with no dependencies.
 //!
-//! `snippets-core` is platform-free, so it never reads the clock itself: the caller passes
+//! `yadda-core` is platform-free, so it never reads the clock itself: the caller passes
 //! the current local time in [`crate::Context`].
 
 use std::fmt::Write;

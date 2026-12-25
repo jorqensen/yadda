@@ -46,7 +46,7 @@ const MENU_QUIT: usize = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellEvent {
     Hotkey,
-    /// Open the main window (tray click or "Snippets…").
+    /// Open the main window (tray click or "Open Yadda").
     Open,
     /// Open the main window on its settings page.
     Settings,
@@ -98,7 +98,7 @@ impl Shell {
         handler: impl FnMut(ShellEvent) + 'static,
     ) -> Result<Self> {
         let instance = unsafe { GetModuleHandleW(None) }?;
-        let class = w!("snippets-shell");
+        let class = w!("yadda-shell");
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
@@ -112,7 +112,7 @@ impl Shell {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 class,
-                w!("snippets"),
+                w!("Yadda"),
                 WS_POPUP,
                 0,
                 0,
@@ -356,7 +356,7 @@ impl State {
         };
         let mut pos = POINT::default();
         let cmd = unsafe {
-            let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Snippets…"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Yadda"));
             let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Settings…"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, MENU_PAUSE, pause);

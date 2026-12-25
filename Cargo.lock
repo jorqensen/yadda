@@ -4924,37 +4924,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "snippets-app"
-version = "0.1.0"
-dependencies = [
- "gpui",
- "gpui-component",
- "gpui_platform",
- "log",
- "raw-window-handle",
- "serde",
- "serde_json",
- "snippets-core",
- "snippets-win",
-]
-
-[[package]]
-name = "snippets-core"
-version = "0.1.0"
-dependencies = [
- "regex",
-]
-
-[[package]]
-name = "snippets-win"
-version = "0.1.0"
-dependencies = [
- "log",
- "snippets-core",
- "windows 0.101.0",
-]
-
-[[package]]
 name = "socket2"
 version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6634,6 +6603,37 @@ name = "y4m"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
+
+[[package]]
+name = "yadda-app"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui-component",
+ "gpui_platform",
+ "log",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "yadda-core",
+ "yadda-win",
+]
+
+[[package]]
+name = "yadda-core"
+version = "0.1.0"
+dependencies = [
+ "regex",
+]
+
+[[package]]
+name = "yadda-win"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "windows 0.101.0",
+ "yadda-core",
+]
 
 [[package]]
 name = "yazi"

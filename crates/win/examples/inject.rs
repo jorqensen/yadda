@@ -1,7 +1,7 @@
 //! Manual test for text injection.
 //!
 //! ```text
-//! cargo run -p snippets-win --example inject -- [auto|clipboard|type] ["template"]
+//! cargo run -p yadda-win --example inject -- [auto|clipboard|type] ["template"]
 //! ```
 //!
 //! Focus the target window within 3 seconds. Fields are filled with `<name>`.
@@ -10,8 +10,8 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 
-use snippets_core::{Context, Value, Values, parse};
-use snippets_win::{Options, Strategy, Target, clipboard, insert, local_now};
+use yadda_core::{Context, Value, Values, parse};
+use yadda_win::{Options, Strategy, Target, clipboard, insert, local_now};
 
 const DEFAULT: &str = "Hi {{name}}, today is {{@date format=\"%A %e %B\"}}.\n\
 Clipboard: [{{@clipboard}}]\n\

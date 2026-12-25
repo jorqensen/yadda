@@ -1,5 +1,5 @@
-//! Minimal `log` backend: one line per record to `snippets.log` in the data dir, and to
-//! stderr in debug builds. The file is rotated to `snippets.old.log` at startup once it
+//! Minimal `log` backend: one line per record to `yadda.log` in the data dir, and to
+//! stderr in debug builds. The file is rotated to `yadda.old.log` at startup once it
 //! passes 1 MB.
 
 use std::fs::{self, File, OpenOptions};
@@ -22,7 +22,7 @@ impl Log for Logger {
     }
 
     fn log(&self, record: &Record) {
-        let time = snippets_win::local_now().map_or_else(String::new, |t| {
+        let time = yadda_win::local_now().map_or_else(String::new, |t| {
             let d = t.date();
             format!(
                 "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
@@ -60,9 +60,9 @@ impl Log for Logger {
 }
 
 pub fn init(dir: &Path) {
-    let path = dir.join("snippets.log");
+    let path = dir.join("yadda.log");
     if fs::metadata(&path).is_ok_and(|m| m.len() > MAX_SIZE) {
-        let _ = fs::rename(&path, dir.join("snippets.old.log"));
+        let _ = fs::rename(&path, dir.join("yadda.old.log"));
     }
     let (file, error) = match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => (Some(Mutex::new(f)), None),

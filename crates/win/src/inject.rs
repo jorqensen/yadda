@@ -2,7 +2,7 @@ use std::fmt;
 use std::thread;
 use std::time::Duration;
 
-use snippets_core::{Rendered, caret_steps};
+use yadda_core::{Rendered, caret_steps};
 
 use crate::clipboard::{self, Snapshot};
 use crate::focus::Target;

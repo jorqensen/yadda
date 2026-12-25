@@ -1,7 +1,7 @@
 //! User settings, stored as `settings.json` in the data dir.
 
 use serde::{Deserialize, Serialize};
-use snippets_win::{Edge, Hotkey, HotkeyScope, Options, Strategy, TabPlace, TabShape, TabSpot};
+use yadda_win::{Edge, Hotkey, HotkeyScope, Options, Strategy, TabPlace, TabShape, TabSpot};
 
 use crate::ui::palette::DEFAULT;
 
@@ -15,7 +15,9 @@ pub const DEFAULT_HOTKEY: Hotkey = Hotkey {
 };
 
 /// Name of the "Start with Windows" entry in the Run key.
-pub const AUTOSTART_NAME: &str = "snippets-rust";
+pub const AUTOSTART_NAME: &str = "Yadda";
+/// From before the app was called Yadda.
+const OLD_AUTOSTART_NAME: &str = "snippets-rust";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -32,7 +34,7 @@ pub struct Settings {
     pub edge_tab_edge: TabEdge,
     /// How far along the edge, from 0 to 1000 from its left or top end. The ends are corners.
     pub edge_tab_along: u16,
-    /// A `snippets_win::Screen` id; `None` is the main screen.
+    /// A `yadda_win::Screen` id; `None` is the main screen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edge_tab_screen: Option<String>,
     /// Light or dark; which themes those are is set below.
@@ -330,8 +332,15 @@ pub fn apply_autostart(enabled: bool) {
     } else {
         None
     };
-    if let Err(e) = snippets_win::set_autostart(AUTOSTART_NAME, command.as_deref()) {
+    if let Err(e) = yadda_win::set_autostart(AUTOSTART_NAME, command.as_deref()) {
         log::error!("couldn't update autostart: {e}");
+    }
+}
+
+/// Removes the entry under the app's old name, which starts an exe that's gone.
+pub fn remove_old_autostart() {
+    if let Err(e) = yadda_win::set_autostart(OLD_AUTOSTART_NAME, None) {
+        log::error!("couldn't remove the old autostart entry: {e}");
     }
 }
 

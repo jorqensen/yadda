@@ -13,8 +13,8 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
-use snippets_core::expr::{Condition, Rule, RuleOp};
-use snippets_core::{
+use yadda_core::expr::{Condition, Rule, RuleOp};
+use yadda_core::{
     Date, DateFormat, DateTime, Field, FieldKind, Optional, Shift, ShiftUnit, Style, TagKind,
     TextCase, Texts, field_name, parse, tags_with,
 };
@@ -847,7 +847,7 @@ impl TagEditor {
             ChipKind::Time => None,
             _ => self.shift(cx).ok().flatten(),
         };
-        let now = snippets_win::local_now().map(|now| moved_by(now, add));
+        let now = yadda_win::local_now().map(|now| moved_by(now, add));
         let mut sources: Vec<String> = presets.iter().map(|s| (*s).to_owned()).collect();
         if !sources.iter().any(|s| s == current) {
             sources.push(current.to_owned());

@@ -1,7 +1,7 @@
 //! Touches the real clipboard (and restores it), so it's ignored by default:
-//! `cargo test -p snippets-win -- --ignored`
+//! `cargo test -p yadda-win -- --ignored`
 
-use snippets_win::clipboard::{self, Snapshot};
+use yadda_win::clipboard::{self, Snapshot};
 
 #[test]
 #[ignore]

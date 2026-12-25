@@ -14,10 +14,10 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
-use snippets_core::{
+use yadda_core::{
     Context as RenderContext, Date, Field, FieldKind, Rendered, Template, Value, Values,
 };
-use snippets_win::{CaretLookup, CaretPos, Rect, Spot, Target};
+use yadda_win::{CaretLookup, CaretPos, Rect, Spot, Target};
 
 use super::{Popup, em};
 use crate::engine::Command;
@@ -270,7 +270,7 @@ impl Form {
         if !open.target.is_alive() {
             // Nowhere to insert: copy instead, so the typed values aren't lost.
             let text = render(&open.template, &values, None).text;
-            match snippets_win::clipboard::set_text(&text.replace('\n', "\r\n")) {
+            match yadda_win::clipboard::set_text(&text.replace('\n', "\r\n")) {
                 Ok(_) => log::info!("target window closed; copied the snippet instead"),
                 Err(e) => log::error!("couldn't copy the snippet: {e}"),
             }
@@ -449,7 +449,7 @@ impl Form {
             return;
         };
         let current = Date::parse_iso(&state.read(cx).value())
-            .or_else(|| snippets_win::local_now().map(|now| now.date()));
+            .or_else(|| yadda_win::local_now().map(|now| now.date()));
         if let Some(date) = current.and_then(|d| d.add_days(days)) {
             state.update(cx, |s, cx| s.set_value(date.to_string(), window, cx));
             if self.invalid == Some(index) {
@@ -689,7 +689,7 @@ fn build_fields(
     window: &mut Window,
     cx: &mut Context<Form>,
 ) -> (Vec<FieldUi>, Vec<Subscription>) {
-    let today = snippets_win::local_now().map(|now| now.date());
+    let today = yadda_win::local_now().map(|now| now.date());
     let mut subscriptions = Vec::new();
     let fields = template
         .fields()
@@ -832,7 +832,7 @@ fn render(template: &Template, values: &Values, clipboard: Option<&str>) -> Rend
 
 fn context(clipboard: Option<&str>) -> Option<RenderContext> {
     Some(RenderContext {
-        now: snippets_win::local_now()?,
+        now: yadda_win::local_now()?,
         clipboard: clipboard.map(str::to_owned),
     })
 }

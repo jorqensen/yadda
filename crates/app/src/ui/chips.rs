@@ -10,8 +10,8 @@ use gpui::{
 };
 use gpui_component::input::InlineTokenContext;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
-use snippets_core::expr::Rule;
-use snippets_core::{
+use yadda_core::expr::Rule;
+use yadda_core::{
     Field, FieldKind, Inserts, Optional, Shift, ShiftUnit, Style, Tag, TagKind, TextCase, Texts,
     tags_with,
 };
@@ -552,7 +552,7 @@ fn summarize(options: &[Field], body: &str, range: Range<usize>) -> (String, Vec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use snippets_core::tags;
+    use yadda_core::tags;
 
     #[test]
     fn excerpt_keeps_the_first_lines() {

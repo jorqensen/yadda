@@ -3,8 +3,8 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::Receiver;
 
-use snippets_core::{Context, Values, parse};
-use snippets_win::{Options, Target, clipboard, insert, local_now};
+use yadda_core::{Context, Values, parse};
+use yadda_win::{Options, Target, clipboard, insert, local_now};
 
 pub enum Command {
     Insert {

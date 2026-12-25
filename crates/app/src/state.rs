@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_component::{Root, Theme, ThemeMode, ThemeRegistry};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use snippets_win::{EdgeTab, Hotkey, HotkeyError, Shell, ShellEvent, TabEvent, TabStyle};
+use yadda_win::{EdgeTab, Hotkey, HotkeyError, Shell, ShellEvent, TabEvent, TabStyle};
 
 use crate::engine::Command;
 use crate::settings::{Animations, Settings, ThemePref};
@@ -171,7 +171,7 @@ pub fn quit(cx: &mut App) {
 /// Brings a window to the front once GPUI is done with the current update. Windows sends the
 /// activation to the window during the call, and GPUI drops events that arrive mid-update.
 fn bring_to_front(hwnd: isize, cx: &mut App) {
-    cx.spawn(async move |_| snippets_win::bring_to_front(hwnd))
+    cx.spawn(async move |_| yadda_win::bring_to_front(hwnd))
         .detach();
 }
 
@@ -182,7 +182,7 @@ fn finish_quit(cx: &mut App) {
     let state = cx.global_mut::<AppState>();
     state.shell.remove_icon();
     state.edge_tab = None;
-    snippets_win::quit();
+    yadda_win::quit();
 }
 
 /// Opens the main window on `page`, or brings it to the front and switches to `page`.
@@ -211,6 +211,7 @@ pub fn open_main_window(page: Page, cx: &mut App) {
         window_min_size: Some(size(px(720.), px(480.))),
         // We draw our own.
         titlebar: Some(TitlebarOptions {
+            title: Some("Yadda".into()),
             appears_transparent: true,
             ..Default::default()
         }),

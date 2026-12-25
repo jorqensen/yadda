@@ -22,7 +22,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
-use snippets_core::{
+use yadda_core::{
     Context as RenderContext, Field, FieldKind, Inserts, Optional, Placed, Style, Tag, TagKind,
     Texts, Values, blocks, parse_with, placed, reads, settle, tags_with, uses_option,
 };
@@ -2456,7 +2456,7 @@ impl Library {
                     1 => "1 field".to_owned(),
                     n => format!("{n} fields"),
                 };
-                let preview = snippets_win::local_now().map(|now| {
+                let preview = yadda_win::local_now().map(|now| {
                     let ctx = RenderContext {
                         now,
                         clipboard: Some("‹clipboard›".into()),

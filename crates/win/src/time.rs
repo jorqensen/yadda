@@ -1,5 +1,5 @@
-use snippets_core::{Date, DateTime};
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use yadda_core::{Date, DateTime};
 
 /// The current local date and time.
 pub fn local_now() -> Option<DateTime> {

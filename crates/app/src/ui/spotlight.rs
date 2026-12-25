@@ -3,8 +3,8 @@ use gpui::{
     ScrollHandle, SharedString, StyledText, Subscription, Window, actions, div, prelude::*,
 };
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
-use snippets_core::{Field, Match, Snippet, Values, parse, search, with_options};
 use std::rc::Rc;
+use yadda_core::{Field, Match, Snippet, Values, parse, search, with_options};
 
 use super::chips;
 use super::form;

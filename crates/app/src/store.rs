@@ -13,7 +13,7 @@ use gpui::{Context, Task};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use snippets_core::{Field, lift_options, option_fields, uses_option};
+use yadda_core::{Field, lift_options, option_fields, uses_option};
 
 use crate::settings::Settings;
 
@@ -639,8 +639,8 @@ mod tests {
         for example in examples() {
             for version in example.versions() {
                 let (options, body) = (&version.options, &version.body);
-                let blocks = snippets_core::placed(options, body);
-                let all = snippets_core::tags_with(options, body);
+                let blocks = yadda_core::placed(options, body);
+                let all = yadda_core::tags_with(options, body);
                 let fields = crate::ui::chips::fields(options, &all);
                 assert!(
                     blocks.iter().all(|p| is_simple(&p.inserts, &fields)),

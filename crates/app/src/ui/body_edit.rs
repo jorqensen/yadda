@@ -5,8 +5,8 @@ use std::cmp::Reverse;
 use std::ops::Range;
 
 use super::chips;
-use snippets_core::expr::{Condition, Expr, Rule, RuleOp};
-use snippets_core::{
+use yadda_core::expr::{Condition, Expr, Rule, RuleOp};
+use yadda_core::{
     Block, Field, FieldKind, Inserts, Optional, Tag, TagKind, blocks, defines_field, placed, reads,
     tags_with,
 };
@@ -414,7 +414,7 @@ pub fn without_option(options: &[Field], body: &str, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use snippets_core::tags;
+    use yadda_core::tags;
 
     fn apply(body: &str, edit: (Range<usize>, String)) -> String {
         let mut out = body.to_owned();
@@ -423,7 +423,7 @@ mod tests {
     }
 
     fn options() -> Vec<Field> {
-        snippets_core::option_fields(&[
+        yadda_core::option_fields(&[
             "{{o:toggle}}".to_owned(),
             "{{t:select options=\"A|B|C\"}}".to_owned(),
         ])
@@ -584,7 +584,7 @@ mod tests {
 
     #[test]
     fn tells_simple_blocks_from_advanced_ones() {
-        let options = snippets_core::option_fields(&[
+        let options = yadda_core::option_fields(&[
             "{{ps:toggle}}".to_owned(),
             "{{t:select options=\"A|B\"}}".to_owned(),
         ]);
@@ -625,7 +625,7 @@ mod tests {
 
     #[test]
     fn removes_an_option_keeping_its_text() {
-        let options = snippets_core::option_fields(&[
+        let options = yadda_core::option_fields(&[
             "{{o:toggle}}".to_owned(),
             "{{t:select options=\"A|B\"}}".to_owned(),
         ]);

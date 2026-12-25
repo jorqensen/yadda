@@ -183,7 +183,7 @@ impl EdgeTab {
         handler: impl Fn(TabEvent) + 'static,
     ) -> Result<Self> {
         let instance = unsafe { GetModuleHandleW(None) }?;
-        let class = w!("snippets-edge-tab");
+        let class = w!("yadda-edge-tab");
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
@@ -198,7 +198,7 @@ impl EdgeTab {
             CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 class,
-                w!("Open Snippets"),
+                w!("Open Yadda"),
                 WS_POPUP,
                 0,
                 0,

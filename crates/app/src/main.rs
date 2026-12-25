@@ -21,7 +21,7 @@ use gpui::{
     WindowOptions, prelude::*, px, size,
 };
 use gpui_component::Root;
-use snippets_win::{Shell, ShellEvent, TrayIcons};
+use yadda_win::{Shell, ShellEvent, TrayIcons};
 
 use crate::engine::Command;
 use crate::state::AppState;
@@ -41,7 +41,7 @@ fn main() -> ExitCode {
     let dir_result = std::fs::create_dir_all(&data_dir);
     logger::init(&data_dir);
     log::info!(
-        "snippets {} starting, data dir {}",
+        "Yadda {} starting, data dir {}",
         env!("CARGO_PKG_VERSION"),
         data_dir.display()
     );
@@ -49,7 +49,7 @@ fn main() -> ExitCode {
         log::warn!("couldn't create the data dir: {e}");
     }
 
-    let _instance = match snippets_win::single_instance("snippets-single-instance") {
+    let _instance = match yadda_win::single_instance("yadda-single-instance") {
         Ok(Some(guard)) => Some(guard),
         Ok(None) => {
             log::info!("already running; exiting");
@@ -65,6 +65,7 @@ fn main() -> ExitCode {
     if store.settings().start_with_windows {
         // Refresh the entry in case the exe moved (portable mode).
         settings::apply_autostart(true);
+        settings::remove_old_autostart();
     }
 
     let (tx, rx) = mpsc::channel();
@@ -105,7 +106,7 @@ fn main() -> ExitCode {
     let shell = Shell::new(
         store.settings().hotkey(),
         store.settings().hotkey_scope(),
-        "Snippets",
+        "Yadda",
         TRAY_ICONS,
         move |event| match event {
             ShellEvent::Hotkey => on_hotkey(),
@@ -115,7 +116,7 @@ fn main() -> ExitCode {
                         cx.update(|cx| state::handle_shell_event(event, cx))
                     })
                     .detach(),
-                None if event == ShellEvent::Quit => snippets_win::quit(),
+                None if event == ShellEvent::Quit => yadda_win::quit(),
                 None => {}
             },
         },
@@ -196,6 +197,7 @@ fn open_form(cx: &mut App, popup: Rc<Popup>) {
         ..Default::default()
     };
     let opening = cx.open_window(options, move |window, cx| {
+        window.set_window_title("Yadda");
         popup.attach(window, size);
         let view = cx.new(|cx| Form::new(popup, window, cx));
         cx.new(|cx| Root::new(view, window, cx))

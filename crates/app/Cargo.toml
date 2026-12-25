@@ -1,8 +1,12 @@
 [package]
-name = "snippets-app"
+name = "yadda-app"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+
+[[bin]]
+name = "yadda"
+path = "src/main.rs"
 
 [dependencies]
 gpui = "=0.3.0"
@@ -12,5 +16,5 @@ log = "0.4.35"
 raw-window-handle = "0.6"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-snippets-core = { version = "0.1.0", path = "../core" }
-snippets-win = { version = "0.1.0", path = "../win" }
+yadda-core = { version = "0.1.0", path = "../core" }
+yadda-win = { version = "0.1.0", path = "../win" }

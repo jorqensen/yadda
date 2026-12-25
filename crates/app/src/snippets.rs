@@ -128,11 +128,11 @@ mod tests {
     #[test]
     fn starters_parse() {
         for (name, body) in super::STARTER {
-            assert!(snippets_core::parse(body).is_ok(), "{name}: {body}");
+            assert!(yadda_core::parse(body).is_ok(), "{name}: {body}");
         }
         for (name, _, body, translations) in super::TRANSLATED {
             for body in std::iter::once(body).chain(translations.iter().map(|(_, b)| b)) {
-                assert!(snippets_core::parse(body).is_ok(), "{name}: {body}");
+                assert!(yadda_core::parse(body).is_ok(), "{name}: {body}");
             }
         }
     }
