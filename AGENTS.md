@@ -46,7 +46,7 @@ crates/
   core/   snippets-core   Pure Rust, NO Windows dependencies. Snippet model, placeholder
                           parser, rendering, optional trigger matcher. Fully unit tested.
   win/    snippets-win    All Win32: text injection (clipboard + SendInput), focus/caret
-                          helpers, global hotkey, tray icon, optional keyboard hook thread.
+                          helpers, global hotkey, tray icon, optional edge tab, optional keyboard hook thread.
   app/    snippets-app    The binary. Wires threads together and owns the UI.
 ```
 

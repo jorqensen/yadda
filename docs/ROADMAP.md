@@ -320,6 +320,30 @@ a date or time that's filled in is only Insert.
 
 ---
 
+## M16: Edge tab
+
+A way into the search for people who don't use hotkeys. Opt-in: "Tab on the screen edge" in the settings, off by
+default. The tray icon stays as it was (a click opens the library).
+
+- **What it is.** A tab that's always fully visible. A click does what the hotkey does, and right-click hides it.
+  It's a bookmark (default; a quarter circle in a corner) or a button just off the edge.
+- **Look.** A small piece of the search window: its surface, border and a shadow, with a mark (a few lines of text) in
+  the accent color. Under the mouse it grows a little, unless animations are off.
+- **Where.** Any edge or corner of any screen, picked in the settings or dragged there, snapping into corners. Screens
+  go by their model, as in Windows' settings. The main screen stands in while the picked one isn't connected.
+- **Focus.** It never becomes the active window, so the search inserts where the user was, as with the hotkey.
+- **Cost.** A plain layered Win32 window (`snippets_win::EdgeTab`) that only exists while it's on. No hook on input,
+  no thread, no polling.
+- **Out of the way.** Hidden while a fullscreen window is in front on that screen and while the app is paused. Windows
+  reports fullscreen changes to app bars, so it registers as one without setting aside space.
+- Left out: a tab on every screen at once, and one per app.
+
+**Manual check:** insert into Notepad and a browser by mouse only; drag to another edge, corner and screen, restart, and find it there;
+unplug that screen and plug it in again;
+play a fullscreen video (F11 too) and leave it; move the taskbar and change the scale; restart Explorer; Pause and Resume.
+
+---
+
 ## M10: Next roadmap section
 
 Plan: the installer (Inno Setup or WiX) and portable build, code signing, the final default hotkey, import/
