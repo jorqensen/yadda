@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use yadda_win::{Edge, Hotkey, HotkeyScope, Options, Strategy, TabPlace, TabShape, TabSpot};
 
+use crate::backup::Place;
 use crate::ui::palette::DEFAULT;
 
 /// Deliberately obscure while in development; the real default is decided before release.
@@ -62,6 +63,8 @@ pub struct Settings {
     /// The language last picked when inserting; preselected the next time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_language: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub backup_places: Vec<Place>,
 }
 
 impl Default for Settings {
@@ -92,6 +95,7 @@ impl Default for Settings {
             insert_method: InsertMethod::Paste,
             start_with_windows: false,
             preferred_language: None,
+            backup_places: Vec::new(),
         }
     }
 }

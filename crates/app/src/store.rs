@@ -23,12 +23,15 @@ use serde::{Deserialize, Serialize};
 
 use yadda_core::{Field, lift_options, option_fields};
 
+use crate::backup::stamp;
 use crate::id::Id;
 use crate::settings::Settings;
 
 const LIBRARY_FILE: &str = "snippets.json";
 const SETTINGS_FILE: &str = "settings.json";
 const BACKUPS_DIR: &str = "backups";
+/// Starts the names of the copies kept of libraries that a restored backup replaced.
+const REPLACED_PREFIX: &str = "before-restore-";
 /// Goes up when an older Yadda would misread the file. Stays 1 until the first release.
 const LIBRARY_VERSION: u32 = 1;
 /// Typing in the editor changes the library on every keystroke; batch the writes.
@@ -216,6 +219,8 @@ pub struct Store {
     snippets: Vec<SnippetRecord>,
     folders: Vec<FolderRecord>,
     settings: Settings,
+    /// Goes up when the library changes, but not for the settings.
+    revision: u64,
     library_dirty: bool,
     save_task: Option<Task<()>>,
 }
@@ -249,6 +254,7 @@ impl Store {
             snippets,
             folders,
             settings,
+            revision: 0,
             library_dirty: first_run,
             save_task: None,
         };
@@ -274,6 +280,23 @@ impl Store {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The whole library, as it's saved.
+    pub fn to_json(&self) -> serde_json::Result<String> {
+        serde_json::to_string_pretty(&self.to_file())
+    }
+
+    fn to_file(&self) -> LibraryFile {
+        LibraryFile {
+            version: LIBRARY_VERSION,
+            folders: self.folders.clone(),
+            snippets: self.snippets.clone(),
+        }
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -470,9 +493,35 @@ impl Store {
             .map(|f| f.id)
     }
 
+    /// Replaces the whole library with `file`, after saving a copy of it on disk. Changes
+    /// nothing if that fails.
+    pub fn replace(&mut self, file: LibraryFile, cx: &mut Context<Self>) -> io::Result<()> {
+        self.replace_library(file)?;
+        self.library_changed(cx);
+        Ok(())
+    }
+
+    fn replace_library(&mut self, file: LibraryFile) -> io::Result<()> {
+        if !self.snippets.is_empty() || !self.folders.is_empty() {
+            let time = yadda_win::local_now().map(stamp).unwrap_or_default();
+            let copy = self.dir.join(BACKUPS_DIR);
+            let copy = copy.join(format!("{REPLACED_PREFIX}{time}.yadda"));
+            create_parent(&copy)?;
+            fs::write(copy, self.to_json()?)?;
+        }
+        self.folders = file.folders;
+        self.snippets = file.snippets;
+        for snippet in &mut self.snippets {
+            let exists = |id: &Id| self.folders.iter().any(|f| f.id == *id);
+            snippet.folder = snippet.folder.filter(exists);
+        }
+        Ok(())
+    }
+
     /// Deletes every snippet and folder, along with the older copies on disk. An error means
     /// some of it may still be in the data dir.
     pub fn erase_library(&mut self, cx: &mut Context<Self>) -> io::Result<()> {
+        self.revision += 1;
         cx.notify();
         self.erase()
     }
@@ -485,7 +534,8 @@ impl Store {
         // An empty library, not a missing one: that would bring the examples back.
         self.save_library()?;
         // Last, as saving makes a backup of what was there.
-        remove_copies(&self.dir.join(LIBRARY_FILE))
+        remove_copies(&self.dir.join(LIBRARY_FILE))?;
+        remove_replaced(&self.dir.join(BACKUPS_DIR))
     }
 
     /// Writes pending library changes now. Called on quit.
@@ -500,18 +550,14 @@ impl Store {
     }
 
     fn save_library(&mut self) -> io::Result<()> {
-        let file = LibraryFile {
-            version: LIBRARY_VERSION,
-            folders: self.folders.clone(),
-            snippets: self.snippets.clone(),
-        };
-        save_json(&self.dir.join(LIBRARY_FILE), &file)?;
+        save_json(&self.dir.join(LIBRARY_FILE), &self.to_file())?;
         self.library_dirty = false;
         Ok(())
     }
 
     fn library_changed(&mut self, cx: &mut Context<Self>) {
         self.library_dirty = true;
+        self.revision += 1;
         cx.notify();
         // Replacing the task cancels the previous timer.
         self.save_task = Some(cx.spawn(async move |this, cx| {
@@ -588,6 +634,25 @@ fn remove_copies(path: &Path) -> io::Result<()> {
         match fs::remove_file(copy) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Removes the copies of libraries that a restored backup replaced.
+fn remove_replaced(backups: &Path) -> io::Result<()> {
+    let entries = match fs::read_dir(backups) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(REPLACED_PREFIX)
+        {
+            fs::remove_file(entry.path())?;
         }
     }
     Ok(())
@@ -836,6 +901,35 @@ mod tests {
         // The examples can still be brought back.
         again.add_examples();
         assert_eq!(again.snippets.len(), examples().len());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replacing_keeps_a_copy_until_erased() {
+        let dir = temp_dir("replace");
+        let mut store = Store::load(&dir).unwrap();
+        let before = store.to_json().unwrap();
+        let file = r#"{"version":1,"folders":[],"snippets":[
+            {"id":"00000000-0000-4000-8000-000000000001","name":"a","body":"b","edited":5,
+             "folder":"00000000-0000-4000-8000-000000000009"}]}"#;
+        store
+            .replace_library(share::parse(file.as_bytes()).unwrap())
+            .unwrap();
+        assert!(store.folders.is_empty());
+        assert_eq!(store.snippets.len(), 1);
+        // The id and time stay; a folder that doesn't exist would hide the snippet.
+        assert_eq!(store.snippets[0].id.short(), 0x8000_0000_0000_0001);
+        assert_eq!(store.snippets[0].edited, Some(5));
+        assert_eq!(store.snippets[0].folder, None);
+
+        let copies = || -> Vec<PathBuf> {
+            let files = fs::read_dir(dir.join(BACKUPS_DIR)).unwrap();
+            files.map(|f| f.unwrap().path()).collect()
+        };
+        assert_eq!(copies().len(), 1);
+        assert_eq!(fs::read_to_string(&copies()[0]).unwrap(), before);
+        store.erase().unwrap();
+        assert!(copies().is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 

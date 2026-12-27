@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod body_edit;
 pub mod chips;
 pub mod chrome;

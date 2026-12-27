@@ -39,6 +39,8 @@ Module docs (`//!`) explain each part; read those first.
 - **Sharing.** A snippet, a folder or everything is exported to a `.yadda` file, in the same format as the library.
   Importing only adds copies, never into the user's own folders: names that clash get a number, and what's already
   there in full is skipped.
+- **Backups.** One way, to any number of places the user adds. A kind of place is a `Driver` in `backup/`: list, read,
+  write and delete a file. When to back up, what to keep and restoring are shared.
 
 ## Stack
 

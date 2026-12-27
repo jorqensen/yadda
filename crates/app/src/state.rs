@@ -11,6 +11,7 @@ use gpui_component::{Root, Theme, ThemeMode, ThemeRegistry};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use yadda_win::{EdgeTab, Hotkey, HotkeyError, Shell, ShellEvent, TabEvent, TabStyle};
 
+use crate::backup::Backups;
 use crate::engine::Command;
 use crate::settings::{Animations, Settings, ThemePref};
 use crate::store::Store;
@@ -21,6 +22,7 @@ use crate::ui::palette::{self, Palette};
 
 pub struct AppState {
     pub store: Entity<Store>,
+    pub backups: Entity<Backups>,
     pub engine: Sender<Command>,
     pub shell: Rc<Shell>,
     /// What the hotkey does: opens the search, or closes it if it's open.
@@ -45,8 +47,10 @@ impl AppState {
         toggle_search: Rc<dyn Fn()>,
         cx: &mut App,
     ) {
+        let backups = cx.new(|cx| Backups::new(store.clone(), cx));
         cx.set_global(Self {
             store,
+            backups,
             engine,
             shell,
             toggle_search,

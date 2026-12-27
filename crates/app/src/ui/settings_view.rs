@@ -19,10 +19,12 @@ use gpui_component::{
 };
 use yadda_win::{Edge, Hotkey, HotkeyError, Screen, Shell, TabSpot};
 
+use super::backup::{self as backup_ui, when};
 use super::em;
 use super::icons::AppIcon;
 use super::palette::{self, Palette, color};
 use super::share;
+use crate::backup::{Backups, DAYS_KEPT, Place};
 use crate::logger;
 use crate::settings::{
     Accent, Animations, FormPosition, HotkeyMode, InsertMethod, SearchPosition, Settings, TabLook,
@@ -93,7 +95,7 @@ impl Area {
             Self::Layout => "Where Spotlight opens and what it shows.",
             Self::Inserting => "How forms open, and how snippets get into your app.",
             Self::Appearance => "How Yadda looks in all its windows.",
-            Self::Data => "Move, share and manage your snippets.",
+            Self::Data => "Move, share and back up your snippets.",
             Self::System => "How Yadda runs on this PC, and which version you have.",
         }
     }
@@ -116,6 +118,7 @@ impl Drop for Suspended {
 
 pub struct SettingsView {
     store: Entity<Store>,
+    backups: Entity<Backups>,
     area: Area,
     recording: Option<Recording>,
     /// Result of the last hotkey change: (is_error, message).
@@ -129,9 +132,11 @@ pub struct SettingsView {
 
 impl SettingsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let store = cx.global::<AppState>().store.clone();
+        let state = cx.global::<AppState>();
+        let (store, backups) = (state.store.clone(), state.backups.clone());
         let subscriptions = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.observe(&backups, |_, _, cx| cx.notify()),
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.stop_recording(cx);
@@ -140,6 +145,7 @@ impl SettingsView {
         ];
         Self {
             store,
+            backups,
             area: Area::Shortcuts,
             recording: None,
             hotkey_status: None,
@@ -153,6 +159,9 @@ impl SettingsView {
         self.area = area;
         if area == Area::Appearance && self.fonts.is_none() {
             self.fonts = Some(self.list_fonts(window, cx));
+        }
+        if area == Area::Data {
+            self.backups.update(cx, |b, cx| b.refresh(cx));
         }
         cx.notify();
     }
@@ -414,6 +423,96 @@ impl SettingsView {
         section("Import and export", vec![export, import], cx).into_any_element()
     }
 
+    fn backup(&self, cx: &mut Context<Self>) -> AnyElement {
+        let places = self.backups.update(cx, |b, cx| b.places(cx));
+        let now = yadda_win::local_now();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (i, place) in places.into_iter().enumerate() {
+            let status = self.backups.read(cx).status(&place);
+            let (name, detail) = match &place {
+                Place::Folder { path } => ("Local folder", path.display().to_string()),
+            };
+            let state = match (&status.error, &status.last) {
+                _ if status.busy => "Backing up…".to_owned(),
+                (Some(error), _) => error.clone(),
+                (None, Some(last)) => format!("Last backup: {}", when(last.at, now)),
+                (None, None) => "Not backed up yet".to_owned(),
+            };
+            let failed = status.error.is_some() && !status.busy;
+            let controls = self.place_controls(i, place, status.busy);
+            let text = format!("{detail}\n{state}");
+            rows.push(row(name, text, failed, controls, cx));
+        }
+
+        let backups = self.backups.clone();
+        let add = Button::new("add-backup-place")
+            .icon(AppIcon::Plus)
+            .label("Add")
+            .outline()
+            .small()
+            .dropdown_menu(move |menu, _, _| {
+                let backups = backups.clone();
+                menu.item(
+                    PopupMenuItem::new("Local folder…")
+                        .icon(AppIcon::Folder)
+                        .on_click(move |_, window, cx| backup_ui::add_folder(&backups, window, cx)),
+                )
+            });
+        rows.push(row(
+            "Add a backup place",
+            format!(
+                "Yadda saves a copy of your snippets there shortly after you change them, and keeps the last {DAYS_KEPT} days."
+            ),
+            false,
+            add,
+            cx,
+        ));
+        section("Backup", rows, cx).into_any_element()
+    }
+
+    /// The buttons for the backup place at `i`.
+    fn place_controls(&self, i: usize, place: Place, busy: bool) -> impl IntoElement + use<> {
+        let (backups, from) = (self.backups.clone(), place.clone());
+        let restore = Button::new(("restore-backup", i))
+            .icon(IconName::Undo2)
+            .label("Restore")
+            .outline()
+            .small()
+            .on_click(move |_, window, cx| backup_ui::restore(&backups, from.clone(), window, cx));
+        let backups = self.backups.clone();
+        let more = Button::new(("backup-options", i))
+            .icon(IconName::Ellipsis)
+            .ghost()
+            .small()
+            .dropdown_menu(move |menu, _, _| {
+                let (now, remove) = (backups.clone(), backups.clone());
+                let (to, removed) = (place.clone(), place.clone());
+                let Place::Folder { path } = place.clone();
+                menu.item(
+                    PopupMenuItem::new("Back up now")
+                        .icon(AppIcon::Upload)
+                        .disabled(busy)
+                        .on_click(move |_, window, cx| {
+                            backup_ui::back_up(&now, to.clone(), false, window, cx)
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Open folder")
+                        .icon(AppIcon::FolderOpen)
+                        .on_click(move |_, _, cx| cx.open_with_system(&path)),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Remove, keep its backups")
+                        .icon(AppIcon::Trash)
+                        .on_click(move |_, _, cx| {
+                            remove.update(cx, |b, cx| b.remove(&removed, cx))
+                        }),
+                )
+            });
+        h_flex().gap_1().child(restore).child(more)
+    }
+
     fn storage(&self, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
         let data_dir = store.data_dir().to_owned();
@@ -473,13 +572,16 @@ impl SettingsView {
     fn confirm_erase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let store = self.store.clone();
+        let description = if store.read(cx).settings().backup_places.is_empty() {
+            "This deletes all your snippets and folders, and Yadda's own copies of them. You can't undo it."
+        } else {
+            "This deletes all your snippets and folders, and Yadda's own copies of them. The backups in your backup places are kept."
+        };
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, store) = (this.clone(), store.clone());
             alert
                 .title("Delete all snippets?")
-                .description(
-                    "This deletes all your snippets and folders, including the backups. You can't undo it.",
-                )
+                .description(description)
                 .ok_text("Delete all")
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
@@ -1238,7 +1340,10 @@ impl Render for SettingsView {
                 vec![self.forms(&settings, cx), self.inserting(&settings, cx)],
             ),
             Area::Appearance => ("appearance", self.appearance(&settings, cx)),
-            Area::Data => ("data", vec![self.import_export(cx), self.storage(cx)]),
+            Area::Data => (
+                "data",
+                vec![self.import_export(cx), self.backup(cx), self.storage(cx)],
+            ),
             Area::System => ("system", vec![self.startup(&settings, cx), self.about(cx)]),
         };
         let header = v_flex()

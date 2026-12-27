@@ -8,8 +8,8 @@ use gpui::{App, Entity, PathPromptOptions, Result, Window};
 use gpui_component::WindowExt;
 use gpui_component::notification::Notification;
 
-use crate::store::Store;
-use crate::store::share::{Imported, Selection, read_export};
+use crate::store::share::{ImportError, Imported, Selection, read_export};
+use crate::store::{LibraryFile, Store};
 
 const EXTENSION: &str = "yadda";
 /// Names can be long; file names can't.
@@ -82,29 +82,38 @@ pub fn import(store: &Entity<Store>, window: &mut Window, cx: &mut App) {
                 .spawn(async move { read_export(&path) })
                 .await;
             let _ = cx.update(|window, cx| {
-                let note = match file {
-                    Ok(file) => {
-                        let imported = store.update(cx, |store, cx| store.import(file, cx));
-                        let text = summary(&imported);
-                        if imported.snippets + imported.folders > 0 {
-                            Notification::success(text)
-                        } else {
-                            Notification::info(text)
-                        }
-                    }
-                    Err(e) => {
-                        log::warn!("couldn't import: {e}");
-                        Notification::error(e.to_string())
-                    }
-                };
+                let note = import_note(file, &store, cx);
                 window.push_notification(note, cx);
             });
         })
         .detach();
 }
 
+/// Adds what's in `file` if it could be read, and says how it went.
+pub fn import_note(
+    file: Result<LibraryFile, ImportError>,
+    store: &Entity<Store>,
+    cx: &mut App,
+) -> Notification {
+    match file {
+        Ok(file) => {
+            let imported = store.update(cx, |store, cx| store.import(file, cx));
+            let text = summary(&imported);
+            if imported.snippets + imported.folders > 0 {
+                Notification::success(text)
+            } else {
+                Notification::info(text)
+            }
+        }
+        Err(e) => {
+            log::warn!("couldn't import: {e}");
+            Notification::error(e.to_string())
+        }
+    }
+}
+
 /// What was picked in a file dialog; `None` if it was cancelled or didn't open.
-fn chosen<T, E: std::fmt::Display>(answer: Result<Result<Option<T>>, E>) -> Option<T> {
+pub fn chosen<T, E: std::fmt::Display>(answer: Result<Result<Option<T>>, E>) -> Option<T> {
     match answer {
         Ok(Ok(picked)) => picked,
         Ok(Err(e)) => {

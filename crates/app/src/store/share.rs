@@ -65,7 +65,8 @@ pub fn read_export(path: &Path) -> Result<LibraryFile, ImportError> {
     parse(&fs::read(path).map_err(ImportError::Unreadable)?)
 }
 
-fn parse(bytes: &[u8]) -> Result<LibraryFile, ImportError> {
+/// The same, from the file's contents.
+pub fn parse(bytes: &[u8]) -> Result<LibraryFile, ImportError> {
     let invalid = |e| {
         log::warn!("couldn't import a file: {e}");
         ImportError::Invalid
@@ -255,6 +256,7 @@ mod tests {
             snippets: Vec::new(),
             folders: Vec::new(),
             settings: Settings::default(),
+            revision: 0,
             library_dirty: false,
             save_task: None,
         }
