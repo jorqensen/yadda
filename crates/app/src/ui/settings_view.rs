@@ -1,11 +1,11 @@
-//! The settings page: its tabs, and the settings of the open one. Every change applies right
-//! away.
+//! The settings page: its areas in a sidebar, and the settings of the open one. Every change
+//! applies right away.
 
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, IntoElement, KeystrokeEvent, SharedString, Subscription,
-    Window, div, prelude::*, relative,
+    AnyElement, App, Context, Entity, FontWeight, IntoElement, KeystrokeEvent, SharedString,
+    Subscription, Window, div, prelude::*, relative,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -35,23 +35,59 @@ type Fonts = SelectState<SearchableVec<SharedString>>;
 const WINDOWS_FONT: &str = "Windows default";
 const THEME_COLUMNS: u16 = 4;
 
+/// What a setting belongs to. The first three follow the use of a snippet, from the hotkey to
+/// the text in the other app; the rest is about Yadda itself.
 #[derive(Clone, Copy, PartialEq)]
-enum Tab {
-    General,
-    /// How the search and form windows open and behave.
-    Windows,
+enum Area {
+    /// The ways to open the search.
+    Shortcuts,
+    /// Where the search opens and what it lists.
+    Layout,
+    /// From picking a snippet to its text being in the other app.
+    Inserting,
     Appearance,
-    /// What's on disk.
-    Storage,
+    /// Starting with Windows, and what's on disk.
+    System,
 }
 
-impl Tab {
-    const ALL: [(Self, AppIcon, &'static str); 4] = [
-        (Self::General, AppIcon::Settings, "General"),
-        (Self::Windows, AppIcon::Search, "Search & forms"),
-        (Self::Appearance, AppIcon::Palette, "Appearance"),
-        (Self::Storage, AppIcon::HardDrive, "Storage"),
+impl Area {
+    const GROUPS: [(&'static str, &'static [Self]); 2] = [
+        (
+            "Spotlight",
+            &[Self::Shortcuts, Self::Layout, Self::Inserting],
+        ),
+        ("General", &[Self::Appearance, Self::System]),
     ];
+
+    fn icon(self) -> AppIcon {
+        match self {
+            Self::Shortcuts => AppIcon::Keyboard,
+            Self::Layout => AppIcon::LayoutGrid,
+            Self::Inserting => AppIcon::TextCursorInput,
+            Self::Appearance => AppIcon::Palette,
+            Self::System => AppIcon::HardDrive,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Shortcuts => "Shortcuts",
+            Self::Layout => "Layout",
+            Self::Inserting => "Inserting",
+            Self::Appearance => "Appearance",
+            Self::System => "System",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Shortcuts => "Open Spotlight from any app, by keyboard or mouse.",
+            Self::Layout => "Where Spotlight opens and what it shows.",
+            Self::Inserting => "How forms open, and how snippets get into your app.",
+            Self::Appearance => "How Yadda looks in all its windows.",
+            Self::System => "When Yadda starts, and the snippets saved on this PC.",
+        }
+    }
 }
 
 /// Recording a hotkey: takes every key press until it's dropped.
@@ -71,11 +107,11 @@ impl Drop for Suspended {
 
 pub struct SettingsView {
     store: Entity<Store>,
-    tab: Tab,
+    area: Area,
     recording: Option<Recording>,
     /// Result of the last hotkey change: (is_error, message).
     hotkey_status: Option<(bool, SharedString)>,
-    /// The installed fonts, listed once the Appearance tab is opened.
+    /// The installed fonts, listed once the Appearance area is opened.
     fonts: Option<Entity<Fonts>>,
     /// Why deleting all snippets didn't finish the last time.
     erase_error: Option<SharedString>,
@@ -95,7 +131,7 @@ impl SettingsView {
         ];
         Self {
             store,
-            tab: Tab::General,
+            area: Area::Shortcuts,
             recording: None,
             hotkey_status: None,
             fonts: None,
@@ -104,9 +140,9 @@ impl SettingsView {
         }
     }
 
-    fn open_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab = tab;
-        if tab == Tab::Appearance && self.fonts.is_none() {
+    fn open_area(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
+        self.area = area;
+        if area == Area::Appearance && self.fonts.is_none() {
             self.fonts = Some(self.list_fonts(window, cx));
         }
         cx.notify();
@@ -176,14 +212,19 @@ impl SettingsView {
             Some(hotkey) => match state::set_hotkey(hotkey, cx) {
                 Ok(()) => {
                     self.recording = None;
-                    (false, format!("Saved. Press {hotkey} to search.").into())
+                    (
+                        false,
+                        format!("Saved. Press {hotkey} to open Spotlight.").into(),
+                    )
                 }
                 // Not a full combination yet: keep listening.
                 Err(SetHotkeyError::Invalid(HotkeyError::NeedsModifier)) => (
                     true,
-                    "Hold Ctrl, Alt or Win too, or use a function key.".into(),
+                    "Add Ctrl, Alt or Win, or use a function key like F8.".into(),
                 ),
-                Err(SetHotkeyError::Invalid(e)) => (true, format!("Invalid hotkey: {e}.").into()),
+                Err(SetHotkeyError::Invalid(e)) => {
+                    (true, format!("That doesn't work: {e}.").into())
+                }
                 Err(SetHotkeyError::Register) => {
                     self.recording = None;
                     (
@@ -197,54 +238,62 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// The tabs, as a pill floating over the content that scrolls under it.
-    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The areas, in their groups.
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        h_flex()
-            .block_mouse_except_scroll()
-            .p_1()
-            .gap_1()
-            .rounded_full()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .shadow_md()
-            .children(Tab::ALL.map(|(tab, icon, label)| {
-                let selected = tab == self.tab;
-                let color = if selected {
-                    theme.accent_foreground
-                } else {
-                    theme.muted_foreground
-                };
-                h_flex()
-                    .id(label)
-                    .h(em(30.))
-                    .px_3p5()
-                    .gap_2()
-                    .rounded_full()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(color)
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(theme.accent))
-                    .when(!selected, |d| d.hover(|d| d.bg(theme.accent.opacity(0.5))))
-                    .child(Icon::new(icon).small().text_color(color))
-                    .child(label)
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.open_tab(tab, window, cx)),
+        v_flex()
+            .id("settings-areas")
+            .flex_none()
+            .w(em(208.))
+            .h_full()
+            .overflow_y_scroll()
+            .px_3()
+            .py_5()
+            .gap_6()
+            .border_r_1()
+            .border_color(theme.border.opacity(0.6))
+            .children(Area::GROUPS.map(|(group, areas)| {
+                v_flex()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .px_2p5()
+                            .pb_1p5()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.muted_foreground)
+                            .child(group),
                     )
+                    .children(areas.iter().map(|&area| self.area_link(area, cx)))
             }))
     }
 
-    fn general(&self, settings: &Settings, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let store = self.store.clone();
-        let autostart = Switch::new("autostart")
-            .checked(settings.start_with_windows)
-            .on_click(move |&checked, _, cx| {
-                change(&store, |s| s.start_with_windows = checked, cx);
-                apply_autostart(checked);
-            });
+    fn area_link(&self, area: Area, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let selected = area == self.area;
+        let color = if selected {
+            theme.accent_foreground
+        } else {
+            theme.muted_foreground
+        };
+        h_flex()
+            .id(area.title())
+            .h(em(34.))
+            .px_2p5()
+            .gap_2p5()
+            .rounded(theme.radius)
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(color)
+            .cursor_pointer()
+            .when(selected, |d| d.bg(theme.accent))
+            .when(!selected, |d| d.hover(|d| d.bg(theme.accent.opacity(0.5))))
+            .child(Icon::new(area.icon()).small().text_color(color))
+            .child(area.title())
+            .on_click(cx.listener(move |this, _, window, cx| this.open_area(area, window, cx)))
+    }
 
+    fn inserting(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.clone();
         let insert_picker = segmented(
             "insert",
@@ -257,29 +306,35 @@ impl SettingsView {
             move |method, cx| change(&store, |s| s.insert_method = method, cx),
             cx,
         );
-
-        let startup = row(
-            "Start with Windows",
-            "Run in the tray when you sign in.",
-            false,
-            autostart,
-            cx,
-        );
-        let inserting = row(
-            "Insert method",
-            "Paste is instant and keeps your clipboard. Type works where pasting is blocked. Auto types short snippets and pastes long ones.",
+        let method = row(
+            "Method",
+            "Paste is the fastest, and what you've copied stays on your clipboard. Type is for apps that block pasting. Auto types short snippets and pastes long ones.",
             false,
             insert_picker,
             cx,
         );
-        vec![
-            self.hotkey(settings, cx),
-            section("Inserting", vec![inserting], cx).into_any_element(),
-            section("App", vec![startup], cx).into_any_element(),
-        ]
+        section("Snippet text", vec![method], cx).into_any_element()
     }
 
-    fn storage(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn startup(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.clone();
+        let autostart = Switch::new("autostart")
+            .checked(settings.start_with_windows)
+            .on_click(move |&checked, _, cx| {
+                change(&store, |s| s.start_with_windows = checked, cx);
+                apply_autostart(checked);
+            });
+        let autostart = row(
+            "Start with Windows",
+            "Opens Yadda in the background when you sign in.",
+            false,
+            autostart,
+            cx,
+        );
+        card(vec![autostart], cx).into_any_element()
+    }
+
+    fn data(&self, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
         let data_dir = store.data_dir().to_owned();
         let data_dir_text = data_dir.display().to_string();
@@ -308,13 +363,11 @@ impl SettingsView {
             .disabled(missing == 0)
             .on_click(move |_, _, cx| store.update(cx, |store, cx| store.restore_examples(cx)));
         let restore_text = match missing {
-            0 => "All the examples are in your library.".to_owned(),
-            1 => {
-                "Adds back the example you deleted. Your own snippets stay as they are.".to_owned()
+            0 => "You have all the examples.".to_owned(),
+            1 => "Brings back the missing example. Your own snippets won't change.".to_owned(),
+            n => {
+                format!("Brings back the {n} missing examples. Your own snippets won't change.")
             }
-            n => format!(
-                "Adds back the {n} examples that are missing. Your own snippets stay as they are."
-            ),
         };
 
         let erase = Button::new("delete-all-snippets")
@@ -326,18 +379,15 @@ impl SettingsView {
         let (erase_text, erase_failed) = match &self.erase_error {
             Some(error) => (error.clone(), true),
             None => (
-                "Folders are deleted too. Your settings stay as they are.".into(),
+                "Deletes your folders too, but keeps your settings.".into(),
                 false,
             ),
         };
 
-        let folder = row("Data folder", data_dir_text, false, open_dir, cx);
-        let examples = row("Restore examples", restore_text, false, restore, cx);
+        let folder = row("Saved in", data_dir_text, false, open_dir, cx);
+        let examples = row("Example snippets", restore_text, false, restore, cx);
         let everything = row("Delete all snippets", erase_text, erase_failed, erase, cx);
-        vec![
-            section("Data", vec![folder, examples], cx).into_any_element(),
-            section("Reset", vec![everything], cx).into_any_element(),
-        ]
+        section("Snippets", vec![folder, examples, everything], cx).into_any_element()
     }
 
     fn confirm_erase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -348,7 +398,7 @@ impl SettingsView {
             alert
                 .title("Delete all snippets?")
                 .description(
-                    "All your snippets and folders are deleted, including the backup files. This can't be undone.",
+                    "This deletes all your snippets and folders, including the backups. You can't undo it.",
                 )
                 .ok_text("Delete all")
                 .ok_variant(ButtonVariant::Danger)
@@ -357,7 +407,7 @@ impl SettingsView {
                     let erased = store.update(cx, |store, cx| store.erase_library(cx));
                     let error = erased.err().map(|e| {
                         log::error!("couldn't delete all snippets: {e}");
-                        format!("Some files in the data folder couldn't be deleted: {e}").into()
+                        format!("Some files couldn't be deleted: {e}").into()
                     });
                     let _ = this.update(cx, |this, cx| {
                         this.erase_error = error;
@@ -408,46 +458,38 @@ impl SettingsView {
             cx,
         );
 
-        let mut groups = vec![
-            section(
-                "Mode",
-                vec![row(
-                    "Light or dark",
-                    "System follows Windows, with a theme for each.",
-                    false,
-                    mode_picker,
-                    cx,
-                )],
-                cx,
-            )
-            .into_any_element(),
-        ];
+        let mut theme = vec![row(
+            "Mode",
+            "System switches between light and dark along with Windows.",
+            false,
+            mode_picker,
+            cx,
+        )];
         // Only the themes that can be in use.
         if settings.theme != ThemePref::Dark {
-            groups.push(self.themes(ThemeMode::Light, &settings.light_theme, cx));
+            theme.push(self.themes(ThemeMode::Light, &settings.light_theme, cx));
         }
         if settings.theme != ThemePref::Light {
-            groups.push(self.themes(ThemeMode::Dark, &settings.dark_theme, cx));
+            theme.push(self.themes(ThemeMode::Dark, &settings.dark_theme, cx));
         }
-        let accent = row(
+        theme.push(row(
             "Accent color",
-            "For buttons, focus and matches. The first is the theme's own.",
+            "Used for buttons and highlights. The first color comes with your theme.",
             false,
             self.accents(settings.accent, cx),
             cx,
-        );
+        ));
+
         let animations = row(
             "Animations",
-            "System follows Windows' animation effects.",
+            "System uses your Windows setting.",
             false,
             animations_picker,
             cx,
         );
-        groups.push(section("Details", vec![accent, animations], cx).into_any_element());
-
         let font = row(
             "Font",
-            "Any font installed on this PC.",
+            "Choose any font installed on this PC.",
             false,
             div().w(em(220.)).children(self.fonts.as_ref().map(|fonts| {
                 Select::new(fonts)
@@ -458,14 +500,17 @@ impl SettingsView {
             cx,
         );
         let size = row(
-            "Text size",
-            "Also scales the search and the form.",
+            "Size",
+            "Applies to every window, including Spotlight and forms.",
             false,
             size_picker,
             cx,
         );
-        groups.push(section("Text", vec![font, size], cx).into_any_element());
-        groups
+        vec![
+            section("Theme", theme, cx).into_any_element(),
+            section("Text", vec![font, size], cx).into_any_element(),
+            section("Effects", vec![animations], cx).into_any_element(),
+        ]
     }
 
     /// A grid of the themes for `mode` to pick from, each drawn in its own colors.
@@ -477,8 +522,10 @@ impl SettingsView {
         };
         let current = palette::find(themes, current).id;
         v_flex()
+            .px_5()
+            .py_4()
             .gap_3()
-            .child(heading(title, cx))
+            .child(label(title))
             .child(
                 div()
                     .grid()
@@ -544,8 +591,8 @@ impl SettingsView {
     fn hotkey(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
         let (hotkey_text, hotkey_error) = match &self.hotkey_status {
             Some((error, message)) => (message.clone(), *error),
-            None if self.recording.is_some() => ("Esc cancels.".into(), false),
-            None => ("Click the keys to change them.".into(), false),
+            None if self.recording.is_some() => ("Press Esc to cancel.".into(), false),
+            None => ("Click to choose new keys.".into(), false),
         };
 
         let hotkey_button = self.hotkey_button(settings.hotkey(), cx);
@@ -553,22 +600,25 @@ impl SettingsView {
         let mode_picker = segmented(
             "hotkey-mode",
             &[
-                (HotkeyMode::Everywhere, None, "Everywhere"),
-                (HotkeyMode::Only, None, "Only in"),
-                (HotkeyMode::Except, None, "Except in"),
+                (HotkeyMode::Everywhere, None, "All apps"),
+                (HotkeyMode::Only, None, "Only these"),
+                (HotkeyMode::Except, None, "All but these"),
             ],
             settings.hotkey_mode,
             move |mode, cx| state::change_hotkey_apps(|s| s.hotkey_mode = mode, cx),
             cx,
         );
 
-        let scope = row(
-            "Where it works",
-            "Everywhere, only in the apps you pick, or everywhere except in them. Other apps get the keys themselves.",
-            false,
-            mode_picker,
-            cx,
-        );
+        let scope_text = match settings.hotkey_mode {
+            HotkeyMode::Everywhere => {
+                "You can limit the hotkey to certain apps, or leave some out."
+            }
+            HotkeyMode::Only => "The hotkey only opens Spotlight in the apps below.",
+            HotkeyMode::Except => {
+                "The hotkey does nothing in the apps below, so they can use the keys themselves."
+            }
+        };
+        let scope = row("Works in", scope_text, false, mode_picker, cx);
         // The apps belong to the choice above them, so they share its row.
         let scope = v_flex()
             .child(scope)
@@ -578,19 +628,13 @@ impl SettingsView {
             .into_any_element();
 
         let rows = vec![
-            row(
-                "Open the search",
-                hotkey_text,
-                hotkey_error,
-                hotkey_button,
-                cx,
-            ),
+            row("Keys", hotkey_text, hotkey_error, hotkey_button, cx),
             scope,
         ];
         section("Hotkey", rows, cx).into_any_element()
     }
 
-    fn search(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
+    fn layout(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.clone();
         let position_picker = segmented(
             "position",
@@ -623,27 +667,27 @@ impl SettingsView {
         let rows = vec![
             row(
                 "Position",
-                "Text cursor uses the mouse instead in apps that don't report theirs, like browsers.",
+                "Text cursor opens it where you're typing. In some apps, like browsers, it opens at the mouse instead.",
                 false,
                 position_picker,
                 cx,
             ),
             row(
                 "Number of results",
-                "The search is as tall as this many.",
+                "The most snippets Spotlight shows at once.",
                 false,
                 results_picker,
                 cx,
             ),
             row(
-                "Show snippet text",
-                "The start of each snippet, beside its name. Turn it off to keep texts private while sharing your screen.",
+                "Preview text",
+                "Shows the start of each snippet next to its name. Turn it off to keep the text private when you share your screen.",
                 false,
                 shows_text,
                 cx,
             ),
         ];
-        section("Search", rows, cx).into_any_element()
+        card(rows, cx).into_any_element()
     }
 
     fn forms(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
@@ -669,14 +713,14 @@ impl SettingsView {
         let rows = vec![
             row(
                 "Position",
-                "Center keeps the form where the search was. Text cursor opens it next to where you type.",
+                "Center opens the form where Spotlight was. Text cursor opens it next to where you're typing.",
                 false,
                 position_picker,
                 cx,
             ),
             row(
                 "Always on top",
-                "Keep the form above other windows while you fill it out.",
+                "Keeps the form in front when you click on another window.",
                 false,
                 always_on_top,
                 cx,
@@ -723,8 +767,8 @@ fn edge_tab(settings: &Settings, cx: &App) -> AnyElement {
         .checked(settings.edge_tab)
         .on_click(|&checked, _, cx| state::change_edge_tab(|s| s.edge_tab = checked, cx));
     let mut rows = vec![row(
-        "Show a tab",
-        "Click it to open the search without the keyboard. It hides while something is fullscreen.",
+        "Enable",
+        "Adds a small tab at the edge of your screen. Click it to open Spotlight. It hides when an app is fullscreen.",
         false,
         enabled,
         cx,
@@ -741,82 +785,70 @@ fn edge_tab(settings: &Settings, cx: &App) -> AnyElement {
             cx,
         );
         rows.push(row(
-            "Look",
-            "A tab on the edge, or a button just off it.",
+            "Style",
+            "Bookmark sits against the edge. Button sits just off it.",
             false,
             look,
             cx,
         ));
         rows.push(row(
             "Position",
-            "Pick an edge or a corner, or drag the tab itself to anywhere along an edge.",
+            "Pick a spot, or drag the tab along any edge of the screen.",
             false,
-            tab_spots(settings.tab_spot(), cx),
+            tab_position(settings.tab_spot()),
             cx,
         ));
         let screens = yadda_win::screens();
         if screens.len() > 1 {
             rows.push(row(
                 "Screen",
-                "The main screen is used while the one you pick isn't connected.",
+                "If this screen isn't connected, the tab moves to your main one.",
                 false,
                 tab_screen(settings, screens),
                 cx,
             ));
         }
     }
-    section("Tab on the screen edge", rows, cx).into_any_element()
+    section("Edge tab", rows, cx).into_any_element()
 }
 
-/// A small screen with a button at each edge and corner.
-fn tab_spots(current: TabSpot, cx: &App) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    let spots = [
-        [
-            Some(("Top left", Edge::Top, 0)),
-            Some(("Top", Edge::Top, 500)),
-            Some(("Top right", Edge::Top, 1000)),
-        ],
-        [
-            Some(("Left", Edge::Left, 500)),
-            None,
-            Some(("Right", Edge::Right, 500)),
-        ],
-        [
-            Some(("Bottom left", Edge::Bottom, 0)),
-            Some(("Bottom", Edge::Bottom, 500)),
-            Some(("Bottom right", Edge::Bottom, 1000)),
-        ],
+/// The edges and corners to pick from. Dragged somewhere along an edge, the tab counts as on
+/// that edge.
+fn tab_position(current: TabSpot) -> impl IntoElement {
+    const SPOTS: [(&str, Edge, u16); 8] = [
+        ("Top left", Edge::Top, 0),
+        ("Top", Edge::Top, 500),
+        ("Top right", Edge::Top, 1000),
+        ("Left", Edge::Left, 500),
+        ("Right", Edge::Right, 500),
+        ("Bottom left", Edge::Bottom, 0),
+        ("Bottom", Edge::Bottom, 500),
+        ("Bottom right", Edge::Bottom, 1000),
     ];
-    v_flex()
-        .w(em(148.))
-        .h(em(88.))
-        .p_1()
-        .justify_between()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.input)
-        .children(spots.map(|line| {
-            h_flex().justify_between().children(line.map(|spot| {
-                let size = div().w(em(40.)).h(em(22.));
-                let Some((name, edge, along)) = spot else {
-                    return size.into_any_element();
-                };
-                // Dragged somewhere along an edge, it's still on that edge.
-                let on = |along: u16| (along == 0, along == 1000);
-                let selected = current.edge == edge && on(current.along) == on(along);
-                size.id(name)
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .bg(if selected { theme.primary } else { theme.muted })
-                    .when(!selected, |d| d.hover(|d| d.bg(theme.primary.opacity(0.4))))
-                    .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
-                    .on_click(move |_, _, cx| {
-                        state::change_edge_tab(|s| s.set_tab_spot(TabSpot { edge, along }), cx)
-                    })
-                    .into_any_element()
-            }))
-        }))
+    let is_current = move |edge: Edge, along: u16| {
+        let corner = |along: u16| (along == 0, along == 1000);
+        current.edge == edge && corner(current.along) == corner(along)
+    };
+    let label = SPOTS
+        .iter()
+        .find(|&&(_, edge, along)| is_current(edge, along))
+        .map_or("Pick a spot", |&(name, ..)| name);
+    Button::new("tab-position")
+        .label(label)
+        .outline()
+        .small()
+        .dropdown_caret(true)
+        .dropdown_menu(move |menu, _, _| {
+            SPOTS.into_iter().fold(menu, |menu, (name, edge, along)| {
+                menu.item(
+                    PopupMenuItem::new(name)
+                        .checked(is_current(edge, along))
+                        .on_click(move |_, _, cx| {
+                            state::change_edge_tab(|s| s.set_tab_spot(TabSpot { edge, along }), cx)
+                        }),
+                )
+            })
+        })
 }
 
 fn tab_screen(settings: &Settings, screens: Vec<Screen>) -> impl IntoElement + use<> {
@@ -869,12 +901,12 @@ fn hotkey_apps(settings: &Settings, cx: &App) -> impl IntoElement + use<> {
         let (color, text) = if settings.hotkey_mode == HotkeyMode::Only {
             (
                 theme.danger,
-                "Add an app, or the hotkey only works in Yadda itself.",
+                "Add an app. Until you do, the hotkey only works in Yadda.",
             )
         } else {
             (
                 theme.muted_foreground,
-                "No apps yet, so it works everywhere.",
+                "No apps added yet, so it works everywhere.",
             )
         };
         div().text_xs().text_color(color).child(text)
@@ -1004,42 +1036,41 @@ fn theme_tile(
                 .px_1()
                 .truncate()
                 .text_xs()
-                .when(selected, |d| d.font_weight(gpui::FontWeight::MEDIUM))
+                .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
                 .when(!selected, |d| d.text_color(theme.muted_foreground))
                 .child(p.name),
         )
 }
 
-fn heading(title: &'static str, cx: &App) -> impl IntoElement + use<> {
-    div()
-        .px_1()
-        .text_sm()
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(cx.theme().muted_foreground)
-        .child(title)
+/// The name of a setting.
+fn label(text: &'static str) -> impl IntoElement {
+    div().text_sm().font_weight(FontWeight::MEDIUM).child(text)
 }
 
-/// A rounded group of rows with a small heading above it.
+/// A card of rows with a heading above it.
 fn section(title: &'static str, rows: Vec<AnyElement>, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    v_flex().gap_3().child(heading(title, cx)).child(
-        v_flex()
-            .rounded_xl()
-            .border_1()
-            .border_color(theme.border.opacity(0.6))
-            .children(rows.into_iter().enumerate().map(|(i, row)| {
-                div()
-                    .when(i > 0, |d| {
-                        d.border_t_1().border_color(theme.border.opacity(0.6))
-                    })
-                    .child(row)
-            })),
-    )
+    let heading = div().px_1().font_weight(FontWeight::SEMIBOLD).child(title);
+    v_flex().gap_3().child(heading).child(card(rows, cx))
 }
 
-/// One setting: label and description on the left, its control on the right.
+/// A rounded group of rows. On its own where a heading would only repeat what's in it.
+fn card(rows: Vec<AnyElement>, cx: &App) -> impl IntoElement + use<> {
+    let border = cx.theme().border.opacity(0.6);
+    v_flex()
+        .rounded_xl()
+        .border_1()
+        .border_color(border)
+        .children(rows.into_iter().enumerate().map(|(i, row)| {
+            div()
+                .when(i > 0, |d| d.border_t_1().border_color(border))
+                .child(row)
+        }))
+}
+
+/// One setting: name and description on the left, its control on the right, or below them where
+/// there's no room.
 fn row(
-    label: &'static str,
+    name: &'static str,
     description: impl Into<SharedString>,
     description_is_error: bool,
     control: impl IntoElement,
@@ -1049,18 +1080,15 @@ fn row(
     h_flex()
         .px_5()
         .py_4()
-        .gap_8()
+        .flex_wrap()
+        .gap_x_8()
+        .gap_y_3()
         .child(
             v_flex()
                 .flex_1()
-                .min_w_0()
+                .min_w(em(200.))
                 .gap_0p5()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child(label),
-                )
+                .child(label(name))
                 .child(
                     div()
                         .text_xs()
@@ -1119,49 +1147,55 @@ fn segmented<T: Copy + PartialEq + 'static>(
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.store.read(cx).settings().clone();
-        let (scroll_id, content) = match self.tab {
-            Tab::General => ("general", self.general(&settings, cx)),
-            Tab::Windows => (
-                "windows",
-                vec![
-                    self.search(&settings, cx),
-                    edge_tab(&settings, cx),
-                    self.forms(&settings, cx),
-                ],
+        let (scroll_id, sections) = match self.area {
+            Area::Shortcuts => (
+                "shortcuts",
+                vec![self.hotkey(&settings, cx), edge_tab(&settings, cx)],
             ),
-            Tab::Appearance => ("appearance", self.appearance(&settings, cx)),
-            Tab::Storage => ("storage", self.storage(cx)),
+            Area::Layout => ("layout", vec![self.layout(&settings, cx)]),
+            Area::Inserting => (
+                "inserting",
+                vec![self.forms(&settings, cx), self.inserting(&settings, cx)],
+            ),
+            Area::Appearance => ("appearance", self.appearance(&settings, cx)),
+            Area::System => ("system", vec![self.startup(&settings, cx), self.data(cx)]),
         };
-        div()
-            .relative()
-            .size_full()
+        let header = v_flex()
+            .px_1()
+            .gap_1()
             .child(
                 div()
-                    // Each tab scrolls on its own.
-                    .id(scroll_id)
-                    .size_full()
-                    .overflow_y_scroll()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(em(760.))
-                            .mx_auto()
-                            .px_8()
-                            // Starts below the tabs.
-                            .pt(em(84.))
-                            .pb_12()
-                            .gap_8()
-                            .children(content),
-                    ),
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.area.title()),
             )
             .child(
-                h_flex()
-                    .absolute()
-                    .top_5()
-                    .left_0()
-                    .right_0()
-                    .justify_center()
-                    .child(self.tab_bar(cx)),
-            )
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.area.description()),
+            );
+        // Not `h_flex`, which centers its children instead of stretching them.
+        div().flex().size_full().child(self.sidebar(cx)).child(
+            div()
+                // Each area scrolls on its own.
+                .id(scroll_id)
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_y_scroll()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .max_w(em(760.))
+                        .mx_auto()
+                        .px_8()
+                        .pt_8()
+                        .pb_12()
+                        .gap_8()
+                        .child(header)
+                        .children(sections),
+                ),
+        )
     }
 }
