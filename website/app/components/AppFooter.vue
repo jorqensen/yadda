@@ -1,7 +1,7 @@
 <template>
-  <UFooter :ui="{ root: 'border-t border-default' }">
+  <UFooter :ui="{ root: 'dark bg-contrast text-default py-6' }">
     <template #left>
-      <AppLogo class="h-6 w-auto" />
+      <AppLogo class="h-8 w-auto" />
     </template>
 
     <UNavigationMenu

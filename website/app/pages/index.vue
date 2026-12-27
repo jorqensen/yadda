@@ -1,15 +1,15 @@
 <script setup lang="ts">
 const promises = [{
-  title: 'It doesn’t watch you type.',
+  title: 'Watch you type',
   description: 'Yadda only reacts to its own hotkey. Everything else you press goes straight to your apps.'
 }, {
-  title: 'It doesn’t phone home.',
+  title: 'Phone home',
   description: 'No tracking, no usage statistics and no account.'
 }, {
-  title: 'It doesn’t keep your snippets from you.',
+  title: 'Lock up your snippets',
   description: 'They’re in a plain file on your own PC. Copy it, back it up or move it.'
 }, {
-  title: 'It doesn’t lose what you copied.',
+  title: 'Lose what you copied',
   description: 'If Yadda needs the clipboard to insert your text, it puts back what was there.'
 }]
 
@@ -31,9 +31,9 @@ const questions = [{
 <template>
   <div>
     <section class="light bg-yadda text-ink">
-      <UContainer class="pt-12 pb-6 sm:pt-20 sm:pb-8">
+      <UContainer class="pt-10 pb-4 sm:pt-14 sm:pb-6">
         <div class="grid lg:grid-cols-[1fr_24rem] gap-x-12 gap-y-6 items-end">
-          <h1 class="headline text-[clamp(3.5rem,11vw,8.5rem)] leading-[0.92] tracking-[-0.035em]">
+          <h1 class="headline text-[clamp(3.5rem,10vw,7.5rem)] leading-[0.92] tracking-[-0.035em]">
             Stop typing it again.
           </h1>
           <div>
@@ -55,8 +55,8 @@ const questions = [{
     </section>
 
     <!-- Half on the yellow, half on the page. -->
-    <section class="relative pt-6 sm:pt-8">
-      <div class="absolute inset-x-0 top-0 h-72 bg-yadda" />
+    <section class="relative pt-4">
+      <div class="absolute inset-x-0 top-0 h-112 bg-yadda" />
       <UContainer class="relative">
         <SearchDemo />
       </UContainer>
@@ -76,21 +76,20 @@ const questions = [{
       </UContainer>
     </section>
 
-    <section class="dark bg-default text-default py-20 sm:py-28">
+    <section class="dark bg-contrast text-default py-20 sm:py-28">
       <UContainer>
         <h2 class="headline text-4xl sm:text-6xl">
           What Yadda doesn’t do
         </h2>
-        <dl class="mt-12 sm:mt-16">
+        <dl class="mt-12 sm:mt-16 grid md:grid-cols-2 gap-x-16 gap-y-12 sm:gap-y-16">
           <div
             v-for="promise in promises"
             :key="promise.title"
-            class="grid md:grid-cols-2 gap-x-12 gap-y-2 py-6 border-t border-default"
           >
-            <dt class="text-xl font-semibold">
+            <dt class="headline text-3xl sm:text-[2.5rem] line-through decoration-yadda decoration-[0.08em]">
               {{ promise.title }}
             </dt>
-            <dd class="text-lg text-muted text-pretty">
+            <dd class="mt-4 max-w-md text-lg text-muted text-pretty">
               {{ promise.description }}
             </dd>
           </div>
@@ -112,16 +111,20 @@ const questions = [{
     </section>
 
     <section class="light bg-yadda text-ink py-16 sm:py-24">
-      <UContainer class="flex flex-wrap items-end justify-between gap-8">
-        <p class="headline text-4xl sm:text-6xl max-w-2xl">
-          For everything you’ve already typed.
-        </p>
-        <UButton
-          to="/download"
-          label="Download for Windows"
-          color="neutral"
-          size="xl"
-        />
+      <UContainer class="flex items-center justify-between gap-12">
+        <div>
+          <p class="headline text-5xl sm:text-7xl max-w-3xl">
+            For everything you’ve already typed.
+          </p>
+          <UButton
+            to="/download"
+            label="Download for Windows"
+            color="neutral"
+            size="xl"
+            class="mt-8"
+          />
+        </div>
+        <AppSymbol class="hidden md:block size-56 lg:size-72 shrink-0" />
       </UContainer>
     </section>
   </div>

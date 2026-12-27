@@ -22,9 +22,9 @@ export default defineAppConfig({
     },
     pageHeader: {
       slots: {
-        root: 'border-b-0 pt-16 pb-10 sm:pt-24',
-        title: 'headline text-5xl sm:text-6xl',
-        description: 'max-w-xl'
+        root: 'border-b-0 py-12 sm:py-16',
+        title: 'headline text-5xl sm:text-7xl',
+        description: 'max-w-xl text-ink'
       }
     },
     accordion: {
