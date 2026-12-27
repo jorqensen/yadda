@@ -16,6 +16,8 @@
   /* The brand's Yellow and Ink, for the places that keep them in light and dark. */
   --color-yadda: #FFC53D;
   --color-ink: #211A14;
+  /* The app’s paper and popups in light. Used instead of pure white, which glares. */
+  --color-paper: #FFFCF7;
 
   /* Shades for Nuxt UI: Yellow is 400, Amber is 700. */
   --color-brand-50: #FFF8E6;
@@ -32,12 +34,12 @@
 
   /* Cream is 50, Sand is 400, Ink is 950. The rest match the app's own theme. */
   --color-warm-50: #FBF6EE;
-  --color-warm-100: #F6EFE4;
-  --color-warm-200: #E6DCCB;
-  --color-warm-300: #D3C5B0;
+  --color-warm-100: #F1E7D8;
+  --color-warm-200: #E2D6C3;
+  --color-warm-300: #CEBFA8;
   --color-warm-400: #B8A896;
   --color-warm-500: #8C7D6D;
-  --color-warm-600: #75685A;
+  --color-warm-600: #6E6153;
   --color-warm-700: #4A3D31;
   --color-warm-800: #332A21;
   --color-warm-900: #2A221B;
@@ -68,7 +70,7 @@
 .light {
   --brand-bird: var(--color-ink);
   /* Windows and panels, on top of the Cream page. */
-  --panel: #FFFFFF;
+  --panel: var(--color-paper);
 
   --ui-radius: 0.375rem;
   --ui-container: 76rem;

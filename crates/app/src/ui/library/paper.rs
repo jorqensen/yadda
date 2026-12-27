@@ -108,6 +108,8 @@ pub struct Tones {
     back: Hsla,
     pocket: Hsla,
     pocket_edge: Hsla,
+    /// Of the pocket, on the sheets.
+    shadow: Hsla,
     /// A sheet of paper, the underside of its folded corner, and the writing on it.
     paper: Hsla,
     paper_edge: Hsla,
@@ -121,15 +123,23 @@ pub struct Tones {
 
 impl Tones {
     pub fn new(theme: &Theme) -> Self {
-        let tone = |light, dark| {
-            let amount = if theme.mode.is_dark() { dark } else { light };
-            theme.background.blend(theme.foreground.opacity(amount))
-        };
+        let tone = |light, dark| tone(theme, light, dark);
+        let is_dark = theme.mode.is_dark();
         Self {
             back: tone(0.15, 0.07),
             pocket: tone(0.08, 0.11),
             pocket_edge: tone(0.02, 0.19),
-            paper: tone(0., 0.16),
+            shadow: if is_dark {
+                black().opacity(0.1)
+            } else {
+                theme.muted_foreground.opacity(0.16)
+            },
+            // On light backgrounds, paper is the lightest thing there is.
+            paper: if is_dark {
+                tone(0., 0.16)
+            } else {
+                theme.popover
+            },
             paper_edge: tone(0.14, 0.08),
             fold: tone(0.14, 0.3),
             ink: tone(0.28, 0.42),
@@ -141,6 +151,18 @@ impl Tones {
 
     pub fn tile(&self, position: f32) -> Hsla {
         self.tile.blend(self.tile_lit.opacity(position))
+    }
+}
+
+/// The background, `light` or `dark` (by the theme's mode) of the way to the text in
+/// brightness, in the theme's own tint. Only mixing the two would come out gray, as text has
+/// next to no color.
+pub fn tone(theme: &Theme, light: f32, dark: f32) -> Hsla {
+    let amount = if theme.mode.is_dark() { dark } else { light };
+    Hsla {
+        h: theme.accent.h,
+        s: theme.accent.s,
+        ..theme.background.blend(theme.foreground.opacity(amount))
     }
 }
 
@@ -190,7 +212,7 @@ pub fn paint_pocket(bounds: Bounds<Pixels>, position: f32, tones: &Tones, window
         path
     };
     // Its shadow on the sheets, then a thin lit edge.
-    fill(pocket(px(3.)), black().opacity(0.10), window);
+    fill(pocket(px(3.)), tones.shadow, window);
     fill(pocket(px(1.)), tones.pocket_edge, window);
     fill(pocket(px(0.)), tones.pocket, window);
 }

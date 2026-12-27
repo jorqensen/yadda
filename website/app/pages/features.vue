@@ -36,7 +36,7 @@ const automatic = [
 
 // Background, text and accent of some of the app's themes.
 const themes = [
-  { name: 'Yadda', colors: ['#FFFFFF', '#211A14', '#FFC53D'] },
+  { name: 'Yadda', colors: ['#FBF6EE', '#211A14', '#FFC53D'] },
   { name: 'Solarized', colors: ['#FDF6E3', '#3F5259', '#268BD2'] },
   { name: 'Nord', colors: ['#2E3440', '#ECEFF4', '#88C0D0'] },
   { name: 'Dracula', colors: ['#282A36', '#F8F8F2', '#BD93F9'] },

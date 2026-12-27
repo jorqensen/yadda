@@ -409,20 +409,13 @@ pub fn chip(
         Family::Logic => Some(theme.magenta),
         Family::Automatic => None,
     };
-    let (bg, icon_bg, fg) = match (tint, selected) {
-        (Some(c), false) => (c.opacity(0.1), c.opacity(0.24), c),
-        (Some(c), true) => (c.opacity(0.28), c.opacity(0.42), c),
-        (None, false) => (
-            theme.foreground.opacity(0.07),
-            theme.foreground.opacity(0.15),
-            theme.foreground.opacity(0.75),
-        ),
-        (None, true) => (
-            theme.foreground.opacity(0.18),
-            theme.foreground.opacity(0.28),
-            theme.foreground.opacity(0.9),
-        ),
+    let fill = tint.unwrap_or(theme.muted_foreground);
+    let (bg, icon_bg) = if selected {
+        (fill.opacity(0.28), fill.opacity(0.42))
+    } else {
+        (fill.opacity(0.1), fill.opacity(0.24))
     };
+    let fg = tint.unwrap_or(theme.foreground.opacity(if selected { 0.9 } else { 0.75 }));
     if kind == ChipKind::EndIf {
         // Only marks where the tinted text ends.
         return div()

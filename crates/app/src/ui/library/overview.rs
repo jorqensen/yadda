@@ -707,17 +707,17 @@ fn move_menu(menu: PopupMenu, id: Id, library: &WeakEntity<Library>, cx: &App) -
 
 /// A round icon button, `size` pixels wide, that stands out on folders and tiles.
 fn round_button(id: impl Into<ElementId>, icon: impl Into<Icon>, size: f32, cx: &App) -> Button {
-    let tone = |amount| cx.theme().foreground.opacity(amount);
+    let tone = |light, dark| paper::tone(cx.theme(), light, dark);
     Button::new(id)
         .custom(
             ButtonCustomVariant::new(cx)
                 // Colors the border. As the fill it's shown at a fifth of its strength, so
                 // that's set apart.
-                .color(tone(0.16))
-                .hover(tone(0.18))
-                .active(tone(0.26)),
+                .color(tone(0.25, 0.3))
+                .hover(tone(0.21, 0.27))
+                .active(tone(0.26, 0.34)),
         )
-        .bg(tone(0.1))
+        .bg(tone(0.16, 0.21))
         .border_1()
         .size(px(size))
         .rounded(px(size / 2.))

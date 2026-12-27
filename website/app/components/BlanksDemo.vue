@@ -86,7 +86,7 @@ const pieces = computed(() => [
       >
         <mark
           v-if="piece.label"
-          class="rounded-md px-2 py-0.5 bg-white text-ink"
+          class="rounded-md px-2 py-0.5 bg-paper text-ink"
         >{{ piece.text || piece.label }}</mark><template v-else>
           {{ piece.text }}
         </template>

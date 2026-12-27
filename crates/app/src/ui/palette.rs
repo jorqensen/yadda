@@ -273,18 +273,18 @@ pub const DARK: &[Palette] = &[
 ];
 
 pub const LIGHT: &[Palette] = &[
-    // The brand's Cream, Ink and Yellow, with steps between.
+    // The brand's Cream, Ink and Yellow, with steps between. Nothing is pure white, which glares.
     Palette {
         id: DEFAULT,
         name: "Default",
-        chrome: 0xfbf6ee,
-        surface: 0xffffff,
-        raised: 0xffffff,
-        subtle: 0xf6efe4,
-        selected: 0xede3d3,
-        border: 0xe6dccb,
-        strong_border: 0xd3c5b0,
-        muted_text: 0x75685a,
+        chrome: 0xf3eadc,
+        surface: 0xfbf6ee,
+        raised: 0xfffcf7,
+        subtle: 0xf1e7d8,
+        selected: 0xe9ddca,
+        border: 0xe2d6c3,
+        strong_border: 0xcebfa8,
+        muted_text: 0x6e6153,
         text: 0x211a14,
         primary: YELLOW,
         red: 0xdc2626,
