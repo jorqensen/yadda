@@ -1,21 +1,26 @@
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-/// Beside the exe if a file named `portable` is there, else `%APPDATA%\Yadda`.
+/// The `data` folder beside the exe if a file named `portable` is there, else `%APPDATA%\Yadda`.
 /// Falls back to the current directory if neither can be determined.
 pub fn data_dir() -> PathBuf {
     let exe_dir = env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(PathBuf::from));
-    if let Some(dir) = &exe_dir
-        && dir.join("portable").is_file()
-    {
-        return dir.clone();
+    if let Some(dir) = exe_dir.as_deref().and_then(portable) {
+        return dir;
     }
     env::var_os("APPDATA")
         .map(|appdata| in_appdata(Path::new(&appdata)))
         .or(exe_dir)
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn portable(exe_dir: &Path) -> Option<PathBuf> {
+    exe_dir
+        .join("portable")
+        .is_file()
+        .then(|| exe_dir.join("data"))
 }
 
 /// Moves the data over from before the app was called Yadda. If that fails, e.g. because the
@@ -36,6 +41,16 @@ fn in_appdata(appdata: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_data_has_its_own_folder() {
+        let exe_dir = env::temp_dir().join(format!("yadda-portable-test-{}", std::process::id()));
+        fs::create_dir_all(&exe_dir).unwrap();
+        assert_eq!(portable(&exe_dir), None);
+        fs::write(exe_dir.join("portable"), "").unwrap();
+        assert_eq!(portable(&exe_dir), Some(exe_dir.join("data")));
+        fs::remove_dir_all(&exe_dir).unwrap();
+    }
 
     #[test]
     fn old_data_moves_over_once() {

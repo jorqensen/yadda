@@ -32,8 +32,10 @@ Module docs (`//!`) explain each part; read those first.
   clipboard) or types.
 - **Inserting.** The target window is remembered before any of ours is shown, and gets focus back before inserting.
 - **Edge tab.** Optional, off by default. Opens the search by mouse and never takes focus.
-- **Data.** `snippets.json` and `settings.json`, beside the exe if a file named `portable` is there, otherwise in
-  `%APPDATA%\Yadda`. Snippet bodies are stored as `{{…}}` text. Older files must keep loading.
+- **Data.** `snippets.json` and `settings.json`, in a `data` folder beside the exe if a file named `portable` is there,
+  otherwise in `%APPDATA%\Yadda`. Copies of them go in `backups`. Snippet bodies are stored as `{{…}}` text. Ids are
+  random UUIDs. The library's format stays version 1 until the first release; from then on, older files must keep
+  loading. A file that's newer or can't be read stops the start, so it's never saved over.
 
 ## Stack
 

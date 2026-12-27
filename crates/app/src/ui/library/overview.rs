@@ -14,6 +14,7 @@ use gpui_component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex
 
 use super::paper::{self, Emblem, Tones};
 use super::{Library, chips};
+use crate::id::Id;
 use crate::settings::LibraryView;
 use crate::store::{FolderRecord, SnippetRecord};
 use crate::ui::em;
@@ -44,7 +45,7 @@ impl Library {
     }
 
     /// Browses `folder` (`None`: the top level).
-    pub(super) fn browse(&mut self, folder: Option<u64>, cx: &mut Context<Self>) {
+    pub(super) fn browse(&mut self, folder: Option<Id>, cx: &mut Context<Self>) {
         self.folder = folder;
         self.list_scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
@@ -310,8 +311,12 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = folder.id;
-        let (open, on_hover) =
-            paper::hover(("folder-hover", id).into(), paper::FOLDER_TIME, window, cx);
+        let (open, on_hover) = paper::hover(
+            ("folder-hover", id.short()).into(),
+            paper::FOLDER_TIME,
+            window,
+            cx,
+        );
         let tones = Tones::new(theme);
         let library = cx.entity().downgrade();
         let inside: Vec<&SnippetRecord> = self
@@ -380,7 +385,7 @@ impl Library {
             )
             .child(folder_buttons(id, false, cx));
         div()
-            .id(ElementId::NamedInteger("folder".into(), id))
+            .id(ElementId::NamedInteger("folder".into(), id.short()))
             .relative()
             .min_w_0()
             .h(px(FOLDER_H))
@@ -423,7 +428,7 @@ impl Library {
     ) -> AnyElement {
         let id = folder.id;
         let (position, on_hover) = paper::hover(
-            ("folder-row-hover", id).into(),
+            ("folder-row-hover", id.short()).into(),
             paper::PAGE_TIME,
             window,
             cx,
@@ -432,7 +437,7 @@ impl Library {
         let snippets = self.store.read(cx).snippets().iter();
         let count = snippets.filter(|s| s.folder == Some(id)).count();
         row(position, theme)
-            .id(ElementId::NamedInteger("folder".into(), id))
+            .id(ElementId::NamedInteger("folder".into(), id.short()))
             .child(
                 h_flex()
                     .flex_none()
@@ -465,8 +470,12 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = record.id;
-        let (position, on_hover) =
-            paper::hover(("snippet-hover", id).into(), paper::PAGE_TIME, window, cx);
+        let (position, on_hover) = paper::hover(
+            ("snippet-hover", id.short()).into(),
+            paper::PAGE_TIME,
+            window,
+            cx,
+        );
         let tones = Tones::new(theme);
         let library = cx.entity().downgrade();
         let (line, labels) = chips::summary_line(&record.option_fields(), &record.body);
@@ -494,7 +503,7 @@ impl Library {
                 .into_any_element()
         };
         row(position, theme)
-            .id(ElementId::NamedInteger("snippet".into(), id))
+            .id(ElementId::NamedInteger("snippet".into(), id.short()))
             .when(!compact, |d| d.h(px(TILE_H)))
             .child(
                 canvas(
@@ -587,11 +596,11 @@ fn row_text(name: &str, detail: impl IntoElement, theme: &Theme) -> gpui::Div {
 }
 
 /// Folder `id`'s buttons: a new snippet in it, and its menu.
-fn folder_buttons(id: u64, compact: bool, cx: &mut Context<Library>) -> impl IntoElement + use<> {
+fn folder_buttons(id: Id, compact: bool, cx: &mut Context<Library>) -> impl IntoElement + use<> {
     let library = cx.entity().downgrade();
     let button = |name: &'static str, icon: Icon| {
         let size = if compact { 26. } else { 32. };
-        round_button((name, id), icon, size, cx).when(compact, |b| b.small())
+        round_button((name, id.short()), icon, size, cx).when(compact, |b| b.small())
     };
     h_flex()
         .flex_none()
@@ -613,14 +622,14 @@ fn folder_buttons(id: u64, compact: bool, cx: &mut Context<Library>) -> impl Int
 }
 
 /// The button with snippet `id`'s menu.
-fn snippet_options(id: u64, library: &WeakEntity<Library>, cx: &App) -> impl IntoElement + use<> {
+fn snippet_options(id: Id, library: &WeakEntity<Library>, cx: &App) -> impl IntoElement + use<> {
     let library = library.clone();
     div()
         .flex_none()
         // Pressing the button doesn't also open the snippet.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
-            round_button(("snippet-options", id), IconName::Ellipsis, 26., cx)
+            round_button(("snippet-options", id.short()), IconName::Ellipsis, 26., cx)
                 .small()
                 .tooltip("Snippet options")
                 .dropdown_menu(move |menu, window, cx| {
@@ -632,7 +641,7 @@ fn snippet_options(id: u64, library: &WeakEntity<Library>, cx: &App) -> impl Int
 /// What can be done with snippet `id` without opening it.
 fn snippet_menu(
     menu: PopupMenu,
-    id: u64,
+    id: Id,
     library: &WeakEntity<Library>,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
@@ -664,7 +673,7 @@ fn snippet_menu(
 }
 
 /// The folders snippet `id` can move to, with the one it's in checked.
-fn move_menu(menu: PopupMenu, id: u64, library: &WeakEntity<Library>, cx: &App) -> PopupMenu {
+fn move_menu(menu: PopupMenu, id: Id, library: &WeakEntity<Library>, cx: &App) -> PopupMenu {
     let Some(library) = library.upgrade() else {
         return menu;
     };
@@ -792,8 +801,8 @@ fn caption(text: &'static str, theme: &Theme) -> impl IntoElement + use<> {
 }
 
 /// Managing folder `id`. New snippets are made with the + buttons.
-fn folder_menu(menu: PopupMenu, id: u64, library: &WeakEntity<Library>) -> PopupMenu {
-    let action = |f: fn(&mut Library, u64, &mut Window, &mut Context<Library>)| {
+fn folder_menu(menu: PopupMenu, id: Id, library: &WeakEntity<Library>) -> PopupMenu {
+    let action = |f: fn(&mut Library, Id, &mut Window, &mut Context<Library>)| {
         let library = library.clone();
         move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
             let _ = library.update(cx, |lib, cx| f(lib, id, window, cx));

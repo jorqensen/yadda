@@ -33,6 +33,7 @@ use super::em;
 use super::icons::AppIcon;
 use super::settings_view::SettingsView;
 use super::tag_editor::{self, Built, TagEditor};
+use crate::id::Id;
 use crate::state::AppState;
 use crate::store::{SnippetRecord, Store, Version, same_language};
 
@@ -82,13 +83,13 @@ pub struct Library {
     /// Holds the focus on the settings page, so its keys work.
     settings_focus: FocusHandle,
     /// The folder browsed in the overview.
-    folder: Option<u64>,
+    folder: Option<Id>,
     /// Kept while a snippet is open, to come back to the same place.
     list_scroll: ScrollHandle,
     /// The open snippet; `None` shows the overview.
-    selected: Option<u64>,
+    selected: Option<Id>,
     /// The open snippet's folder as edited; saved with the name and body.
-    draft_folder: Option<u64>,
+    draft_folder: Option<Id>,
     filter: Entity<InputState>,
     name: Entity<InputState>,
     body: Entity<TextareaState>,
@@ -278,7 +279,7 @@ impl Library {
         }
     }
 
-    fn select(&mut self, id: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+    fn select(&mut self, id: Option<Id>, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = id;
         let record = id.and_then(|id| self.store.read(cx).get(id).cloned());
         self.versions = record.as_ref().map_or_else(
@@ -2024,7 +2025,7 @@ impl Library {
     }
 
     /// Leaves the open snippet or the settings for `folder` (`None`: the top level).
-    fn leave_to(&mut self, folder: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+    fn leave_to(&mut self, folder: Option<Id>, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_leave(
             move |lib, window, cx| {
                 lib.page = Page::Snippets;
@@ -2038,7 +2039,7 @@ impl Library {
     }
 
     /// Opens a new snippet in `folder`. Closing it shows that folder.
-    fn create_in(&mut self, folder: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+    fn create_in(&mut self, folder: Option<Id>, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.store.update(cx, |s, cx| {
             s.add("New snippet".into(), String::new(), folder, cx)
         });
@@ -2066,7 +2067,7 @@ impl Library {
     }
 
     /// Copies snippet `id` as saved. Returns the copy's id.
-    fn copy_snippet(&self, id: u64, cx: &mut Context<Self>) -> Option<u64> {
+    fn copy_snippet(&self, id: Id, cx: &mut Context<Self>) -> Option<Id> {
         let record = self.store.read(cx).get(id).cloned()?;
         Some(self.store.update(cx, |s, cx| {
             let id = s.add(
@@ -2081,7 +2082,7 @@ impl Library {
     }
 
     /// Deletes snippet `id` from the overview, after asking.
-    fn confirm_delete(&self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_delete(&self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store.clone();
         let Some(record) = store.read(cx).get(id) else {
             return;
@@ -2114,7 +2115,7 @@ impl Library {
     }
 
     /// Puts the open snippet in `folder` (`None`: the top level) once saved.
-    fn move_selected(&mut self, folder: Option<u64>, cx: &mut Context<Self>) {
+    fn move_selected(&mut self, folder: Option<Id>, cx: &mut Context<Self>) {
         if self.selected.is_some() {
             self.draft_folder = folder;
             cx.notify();
@@ -2266,7 +2267,7 @@ impl Library {
     /// selected snippet into it, if `move_selected`).
     fn folder_dialog(
         &mut self,
-        existing: Option<u64>,
+        existing: Option<Id>,
         move_selected: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2356,7 +2357,7 @@ impl Library {
     /// Deletes a folder. Deleting its snippets too asks first.
     fn delete_folder(
         &mut self,
-        id: u64,
+        id: Id,
         with_snippets: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2400,7 +2401,7 @@ impl Library {
         let label = current
             .and_then(|id| store.folder(id))
             .map_or_else(|| "No folder".to_owned(), |f| f.name.clone());
-        let folders: Vec<(u64, String)> = store
+        let folders: Vec<(Id, String)> = store
             .folders()
             .iter()
             .map(|f| (f.id, f.name.clone()))
@@ -2414,7 +2415,7 @@ impl Library {
             .dropdown_caret(true)
             .tooltip("Move to folder")
             .dropdown_menu(move |menu, _, _| {
-                let move_to = |folder: Option<u64>| {
+                let move_to = |folder: Option<Id>| {
                     let library = library.clone();
                     move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
                         let _ = library.update(cx, |lib, cx| lib.move_selected(folder, cx));

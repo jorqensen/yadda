@@ -7,6 +7,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Side, Sizable, h_flex};
 
 use super::{CloseSnippet, Library, Page};
+use crate::id::Id;
 use crate::settings::LibraryView;
 use crate::store::Store;
 use crate::ui::icons::AppIcon;
@@ -41,7 +42,7 @@ impl Library {
                 .xsmall()
                 .text_color(muted.opacity(0.7))
         };
-        let link = |id: &'static str, name: String, folder: Option<u64>| {
+        let link = |id: &'static str, name: String, folder: Option<Id>| {
             div()
                 .id(id)
                 .occlude()

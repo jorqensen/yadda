@@ -3,36 +3,69 @@
 //! Writes go to a `.tmp` file first, the previous file is kept as `.bak`, then the `.tmp`
 //! replaces it, so a crash mid-write never leaves a half-written library. A file that
 //! doesn't parse is renamed to `.corrupt` (never overwritten) and the `.bak` is tried.
+//! Both kinds of copies go in the `backups` folder.
+//!
+//! A file that can't be read, or that a newer Yadda wrote, stops Yadda from starting: going
+//! on without it would end in saving over it.
 
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{Context, Task};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use yadda_core::{Field, lift_options, option_fields, uses_option};
+use yadda_core::{Field, lift_options, option_fields};
 
+use crate::id::Id;
 use crate::settings::Settings;
 
 const LIBRARY_FILE: &str = "snippets.json";
 const SETTINGS_FILE: &str = "settings.json";
-/// 2: options are kept beside the text. In version 1 they were tags inside it.
-/// 3: each language has its own options. In version 2 they shared the snippet's.
-const LIBRARY_VERSION: u32 = 3;
+const BACKUPS_DIR: &str = "backups";
+/// Goes up when an older Yadda would misread the file. Stays 1 until the first release.
+const LIBRARY_VERSION: u32 = 1;
 /// Typing in the editor changes the library on every keystroke; batch the writes.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
+/// Virus scanners and sync apps lock files for a moment, so reading is tried again.
+const READ_TRIES: u32 = 10;
+const READ_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// Why Yadda can't start. Shown to the user.
+#[derive(Debug)]
+pub enum LoadError {
+    /// A newer Yadda wrote the library.
+    Newer,
+    Unreadable(PathBuf, io::Error),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Newer => f.write_str(
+                "Your snippets were saved by a newer version of Yadda. Update Yadda to open them.",
+            ),
+            Self::Unreadable(path, e) => write!(
+                f,
+                "Yadda couldn't read this file, so it didn't start:\n{}\n\nAnother app may be using it. Try again in a moment.\n\n{e}",
+                path.display()
+            ),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnippetRecord {
-    pub id: u64,
+    pub id: Id,
     pub name: String,
     pub body: String,
     /// The folder it's in; `None` for the top level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub folder: Option<u64>,
+    pub folder: Option<Id>,
     /// The language `body` is written in, e.g. "English". Optional, even with translations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
@@ -43,6 +76,10 @@ pub struct SnippetRecord {
     /// P.S. on: one field tag each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    /// When it was last changed, in Unix milliseconds. `None` if it never was, like
+    /// an untouched example.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,9 +124,8 @@ impl SnippetRecord {
         option_fields(&self.options)
     }
 
-    /// Moves options written as tags in the text (library version 1) beside it.
-    fn lift_options(&mut self) -> bool {
-        let mut changed = false;
+    /// Moves options written as tags in the text, as in the examples, beside it.
+    fn lift_options(&mut self) {
         let texts = std::iter::once((&mut self.body, &mut self.options)).chain(
             self.translations
                 .iter_mut()
@@ -99,26 +135,8 @@ impl SnippetRecord {
             if let Some((lifted, text)) = lift_options(body) {
                 options.extend(lifted);
                 *body = text;
-                changed = true;
             }
         }
-        changed
-    }
-
-    /// Gives each translation its own copy of the options it uses, which were shared in
-    /// library version 2.
-    fn split_options(&mut self) -> bool {
-        let shared = self.option_fields();
-        let mut changed = false;
-        for translation in &mut self.translations {
-            translation.options = shared
-                .iter()
-                .filter(|o| uses_option(&shared, &translation.body, &o.name))
-                .map(Field::to_tag)
-                .collect();
-            changed |= !translation.options.is_empty();
-        }
-        changed
     }
 
     /// The snippet in every language.
@@ -167,17 +185,24 @@ fn languages(snippets: &[SnippetRecord]) -> Vec<String> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderRecord {
-    pub id: u64,
+    pub id: Id,
     pub name: String,
+    /// The same as [`SnippetRecord::edited`], for the folder itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct LibraryFile {
     version: u32,
-    /// Added after version 1 shipped; older files have none.
-    #[serde(default)]
     folders: Vec<FolderRecord>,
     snippets: Vec<SnippetRecord>,
+}
+
+/// Only the version, which can be read from a library of any version.
+#[derive(Deserialize)]
+struct LibraryVersion {
+    version: u32,
 }
 
 /// The folder the starter snippets go in on first run.
@@ -189,81 +214,54 @@ pub struct Store {
     snippets: Vec<SnippetRecord>,
     folders: Vec<FolderRecord>,
     settings: Settings,
-    next_id: u64,
-    next_folder_id: u64,
     library_dirty: bool,
     save_task: Option<Task<()>>,
 }
 
 impl Store {
     /// Loads both files, seeding the starter snippets on first run.
-    pub fn load(dir: &Path) -> Self {
+    pub fn load(dir: &Path) -> Result<Self, LoadError> {
         let library_path = dir.join(LIBRARY_FILE);
         let mut first_run = false;
-        let (snippets, folders, changed) = match load_json::<LibraryFile>(&library_path) {
-            Some(mut lib) => {
-                if lib.version > LIBRARY_VERSION {
-                    log::warn!(
-                        "{LIBRARY_FILE} is version {}, newer than this build understands",
-                        lib.version
-                    );
-                }
-                let mut changed = false;
-                for snippet in &mut lib.snippets {
-                    changed |= match lib.version {
-                        ..2 => snippet.lift_options(),
-                        2 => snippet.split_options(),
-                        _ => false,
-                    };
-                }
-                if changed {
-                    // Kept for good, unlike the `.bak` that the next save replaces.
-                    let old = with_suffix(&library_path, &format!(".v{}", lib.version));
-                    if let Err(e) = fs::copy(&library_path, &old) {
-                        log::warn!("couldn't keep a copy of the old library: {e}");
-                    }
-                    log::info!("converted the library from version {}", lib.version);
-                }
-                (lib.snippets, lib.folders, changed)
-            }
+        // Checked first, as the rest of a newer library may not parse.
+        if load_json::<LibraryVersion>(&library_path)?.is_some_and(|l| l.version > LIBRARY_VERSION)
+        {
+            return Err(LoadError::Newer);
+        }
+        let (snippets, folders) = match load_json::<LibraryFile>(&library_path)? {
+            Some(lib) => (lib.snippets, lib.folders),
             None if library_path.exists() || backup(&library_path).exists() => {
                 // Unreadable files were set aside; start empty rather than seeding demo data
                 // over what the user may want to recover.
-                (Vec::new(), Vec::new(), false)
+                (Vec::new(), Vec::new())
             }
             None => {
                 log::info!("first run: adding the examples");
                 first_run = true;
-                (Vec::new(), Vec::new(), true)
+                (Vec::new(), Vec::new())
             }
         };
-        let settings = load_json::<Settings>(&dir.join(SETTINGS_FILE)).unwrap_or_default();
-        let next_id = snippets.iter().map(|s| s.id).max().unwrap_or(0) + 1;
-        let next_folder_id = folders.iter().map(|f| f.id).max().unwrap_or(0) + 1;
+        let settings = load_json::<Settings>(&dir.join(SETTINGS_FILE))?.unwrap_or_default();
         let mut store = Self {
             dir: dir.to_owned(),
             snippets,
             folders,
-            next_folder_id,
             settings,
-            next_id,
-            library_dirty: changed,
+            library_dirty: first_run,
             save_task: None,
         };
         if first_run {
             store.add_examples();
-        }
-        if changed {
             store.flush();
         }
-        store
+        Ok(store)
     }
 
     pub fn snippets(&self) -> &[SnippetRecord] {
         &self.snippets
     }
 
-    pub fn get(&self, id: u64) -> Option<&SnippetRecord> {
+    pub fn get(&self, id: Id) -> Option<&SnippetRecord> {
         self.snippets.iter().find(|s| s.id == id)
     }
 
@@ -284,7 +282,7 @@ impl Store {
         &self.folders
     }
 
-    pub fn folder(&self, id: u64) -> Option<&FolderRecord> {
+    pub fn folder(&self, id: Id) -> Option<&FolderRecord> {
         self.folders.iter().find(|f| f.id == id)
     }
 
@@ -293,11 +291,10 @@ impl Store {
         &mut self,
         name: String,
         body: String,
-        folder: Option<u64>,
+        folder: Option<Id>,
         cx: &mut Context<Self>,
-    ) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
+    ) -> Id {
+        let id = Id::random();
         let folder = folder.filter(|f| self.folder(*f).is_some());
         self.snippets.push(SnippetRecord {
             id,
@@ -307,13 +304,14 @@ impl Store {
             language: None,
             translations: Vec::new(),
             options: Vec::new(),
+            edited: now(),
         });
         self.library_changed(cx);
         id
     }
 
     /// Replaces a snippet's text and options in every language.
-    pub fn set_content(&mut self, id: u64, versions: Vec<Version>, cx: &mut Context<Self>) {
+    pub fn set_content(&mut self, id: Id, versions: Vec<Version>, cx: &mut Context<Self>) {
         let tags = |options: &[Field]| options.iter().map(Field::to_tag).collect::<Vec<_>>();
         let mut versions = versions.into_iter();
         let Some(first) = versions.next() else {
@@ -337,20 +335,22 @@ impl Store {
             s.language = first.language;
             s.translations = translations;
             s.options = options;
+            s.edited = now();
             self.library_changed(cx);
         }
     }
 
-    pub fn set_name(&mut self, id: u64, name: String, cx: &mut Context<Self>) {
+    pub fn set_name(&mut self, id: Id, name: String, cx: &mut Context<Self>) {
         if let Some(s) = self.snippets.iter_mut().find(|s| s.id == id)
             && s.name != name
         {
             s.name = name;
+            s.edited = now();
             self.library_changed(cx);
         }
     }
 
-    pub fn remove(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub fn remove(&mut self, id: Id, cx: &mut Context<Self>) {
         let before = self.snippets.len();
         self.snippets.retain(|s| s.id != id);
         if self.snippets.len() != before {
@@ -358,36 +358,41 @@ impl Store {
         }
     }
 
-    pub fn set_folder(&mut self, id: u64, folder: Option<u64>, cx: &mut Context<Self>) {
+    pub fn set_folder(&mut self, id: Id, folder: Option<Id>, cx: &mut Context<Self>) {
         let folder = folder.filter(|f| self.folder(*f).is_some());
         if let Some(s) = self.snippets.iter_mut().find(|s| s.id == id)
             && s.folder != folder
         {
             s.folder = folder;
+            s.edited = now();
             self.library_changed(cx);
         }
     }
 
     /// Adds an empty folder at the end and returns its id.
-    pub fn add_folder(&mut self, name: String, cx: &mut Context<Self>) -> u64 {
-        let id = self.next_folder_id;
-        self.next_folder_id += 1;
-        self.folders.push(FolderRecord { id, name });
+    pub fn add_folder(&mut self, name: String, cx: &mut Context<Self>) -> Id {
+        let id = Id::random();
+        self.folders.push(FolderRecord {
+            id,
+            name,
+            edited: now(),
+        });
         self.library_changed(cx);
         id
     }
 
-    pub fn rename_folder(&mut self, id: u64, name: String, cx: &mut Context<Self>) {
+    pub fn rename_folder(&mut self, id: Id, name: String, cx: &mut Context<Self>) {
         if let Some(f) = self.folders.iter_mut().find(|f| f.id == id)
             && f.name != name
         {
             f.name = name;
+            f.edited = now();
             self.library_changed(cx);
         }
     }
 
     /// Removes a folder. Its snippets are deleted with it, or moved to the top level.
-    pub fn remove_folder(&mut self, id: u64, delete_snippets: bool, cx: &mut Context<Self>) {
+    pub fn remove_folder(&mut self, id: Id, delete_snippets: bool, cx: &mut Context<Self>) {
         let before = self.folders.len();
         self.folders.retain(|f| f.id != id);
         if self.folders.len() == before {
@@ -398,6 +403,7 @@ impl Store {
         } else {
             for s in self.snippets.iter_mut().filter(|s| s.folder == Some(id)) {
                 s.folder = None;
+                s.edited = now();
             }
         }
         self.library_changed(cx);
@@ -441,23 +447,21 @@ impl Store {
             return;
         }
         let folder = self.examples_folder().unwrap_or_else(|| {
-            let id = self.next_folder_id;
-            self.next_folder_id += 1;
+            let id = Id::random();
             self.folders.push(FolderRecord {
                 id,
                 name: EXAMPLES_FOLDER.to_owned(),
+                edited: None,
             });
             id
         });
         for mut example in missing {
-            example.id = self.next_id;
             example.folder = Some(folder);
-            self.next_id += 1;
             self.snippets.push(example);
         }
     }
 
-    fn examples_folder(&self) -> Option<u64> {
+    fn examples_folder(&self) -> Option<Id> {
         self.folders
             .iter()
             .find(|f| f.name == EXAMPLES_FOLDER)
@@ -472,7 +476,6 @@ impl Store {
     }
 
     fn erase(&mut self) -> io::Result<()> {
-        // Ids aren't reused, so nothing that remembers one finds another snippet.
         self.snippets.clear();
         self.folders.clear();
         self.save_task = None;
@@ -516,7 +519,13 @@ impl Store {
     }
 }
 
-/// The starter snippets, without an id or folder yet.
+/// The time for `edited`.
+fn now() -> Option<u64> {
+    let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(since_epoch.as_millis()).ok()
+}
+
+/// The starter snippets, without a folder yet.
 fn examples() -> Vec<SnippetRecord> {
     let plain = crate::snippets::STARTER
         .iter()
@@ -528,7 +537,7 @@ fn examples() -> Vec<SnippetRecord> {
         .chain(translated)
         .map(|(name, language, body, translations)| {
             let mut record = SnippetRecord {
-                id: 0,
+                id: Id::random(),
                 name: name.to_owned(),
                 body: body.to_owned(),
                 folder: None,
@@ -542,6 +551,7 @@ fn examples() -> Vec<SnippetRecord> {
                     })
                     .collect(),
                 options: Vec::new(),
+                edited: None,
             };
             record.lift_options();
             record
@@ -555,17 +565,25 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-fn backup(path: &Path) -> PathBuf {
-    with_suffix(path, ".bak")
+/// Where a copy of `path` is kept: in the backups folder next to it.
+fn copy_path(path: &Path, suffix: &str) -> PathBuf {
+    let name = path.file_name().unwrap_or_default();
+    with_suffix(&path.with_file_name(BACKUPS_DIR).join(name), suffix)
 }
 
-/// Removes everything kept next to `path`: its backup, unreadable files that were set aside
-/// and libraries from before a conversion.
+fn backup(path: &Path) -> PathBuf {
+    copy_path(path, ".bak")
+}
+
+fn create_parent(path: &Path) -> io::Result<()> {
+    path.parent().map_or(Ok(()), fs::create_dir_all)
+}
+
+/// Removes every copy of `path`: its backup and unreadable files that were set aside.
 fn remove_copies(path: &Path) -> io::Result<()> {
-    let old_versions = (1..LIBRARY_VERSION).map(|v| format!(".v{v}"));
-    let suffixes = [".tmp", ".bak", ".corrupt", ".bak.corrupt"].map(str::to_owned);
-    for suffix in suffixes.into_iter().chain(old_versions) {
-        match fs::remove_file(with_suffix(path, &suffix)) {
+    let copies = [".bak", ".corrupt", ".bak.corrupt"].map(|suffix| copy_path(path, suffix));
+    for copy in copies.into_iter().chain([with_suffix(path, ".tmp")]) {
+        match fs::remove_file(copy) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
@@ -574,48 +592,65 @@ fn remove_copies(path: &Path) -> io::Result<()> {
 }
 
 /// Reads `path`, falling back to its `.bak`. A file that exists but doesn't parse is
-/// renamed to `.corrupt` so it's kept for recovery and never overwritten.
-fn load_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
-    for candidate in [path.to_owned(), backup(path)] {
-        let text = match fs::read_to_string(&candidate) {
-            Ok(text) => text,
+/// moved to the backups as `.corrupt` so it's kept for recovery and never overwritten. One that can't be
+/// read is an error, as it may be fine.
+fn load_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, LoadError> {
+    let candidates = [
+        (path.to_owned(), copy_path(path, ".corrupt")),
+        (backup(path), copy_path(path, ".bak.corrupt")),
+    ];
+    for (candidate, corrupt) in candidates {
+        let bytes = match read(&candidate) {
+            Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => {
-                log::error!("couldn't read {}: {e}", candidate.display());
-                continue;
-            }
+            Err(e) => return Err(LoadError::Unreadable(candidate, e)),
         };
-        match serde_json::from_str(&text) {
+        match serde_json::from_slice(&bytes) {
             Ok(value) => {
                 if candidate != path {
                     log::warn!("loaded {} from its backup", path.display());
                 }
-                return Some(value);
+                return Ok(Some(value));
             }
             Err(e) => {
-                let corrupt = with_suffix(&candidate, ".corrupt");
                 log::error!(
-                    "{} doesn't parse ({e}); moved to {}",
+                    "{} doesn't parse ({e}); moving it to {}",
                     candidate.display(),
                     corrupt.display()
                 );
-                if let Err(e) = fs::rename(&candidate, &corrupt) {
+                let moved = create_parent(&corrupt).and_then(|()| fs::rename(&candidate, &corrupt));
+                if let Err(e) = moved {
                     log::error!("couldn't move it aside: {e}");
                 }
             }
         }
     }
-    None
+    Ok(None)
+}
+
+/// Reads a file, waiting a little if another app has it locked.
+fn read(path: &Path) -> io::Result<Vec<u8>> {
+    let mut tries = 1;
+    loop {
+        match fs::read(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound && tries < READ_TRIES => {
+                tries += 1;
+                thread::sleep(READ_RETRY_DELAY);
+            }
+            result => return result,
+        }
+    }
 }
 
 fn save_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let json = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
     let tmp = with_suffix(path, ".tmp");
     fs::write(&tmp, json)?;
-    if path.exists()
-        && let Err(e) = fs::copy(path, backup(path))
-    {
-        log::warn!("couldn't back up {}: {e}", path.display());
+    if path.exists() {
+        let copy = backup(path);
+        if let Err(e) = create_parent(&copy).and_then(|()| fs::copy(path, &copy)) {
+            log::warn!("couldn't back up {}: {e}", path.display());
+        }
     }
     // Replaces the old file in one step (MoveFileEx with REPLACE_EXISTING).
     fs::rename(&tmp, path)
@@ -658,8 +693,11 @@ mod tests {
         let path = dir.join("x.json");
         save_json(&path, &vec![1, 2]).unwrap();
         save_json(&path, &vec![3]).unwrap();
-        assert_eq!(load_json::<Vec<i32>>(&path), Some(vec![3]));
-        assert_eq!(load_json::<Vec<i32>>(&backup(&path)), Some(vec![1, 2]));
+        assert_eq!(load_json::<Vec<i32>>(&path).unwrap(), Some(vec![3]));
+        assert_eq!(
+            load_json::<Vec<i32>>(&dir.join("backups/x.json.bak")).unwrap(),
+            Some(vec![1, 2])
+        );
         assert!(!with_suffix(&path, ".tmp").exists());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -671,23 +709,15 @@ mod tests {
         save_json(&path, &vec![1]).unwrap();
         save_json(&path, &vec![2]).unwrap();
         fs::write(&path, "{ not json").unwrap();
-        assert_eq!(load_json::<Vec<i32>>(&path), Some(vec![1]));
-        assert!(with_suffix(&path, ".corrupt").exists());
+        assert_eq!(load_json::<Vec<i32>>(&path).unwrap(), Some(vec![1]));
+        assert!(!path.exists());
+        assert!(dir.join("backups/x.json.corrupt").exists());
+        // With the backup broken too, both are kept.
+        fs::write(backup(&path), "{ not json").unwrap();
+        assert_eq!(load_json::<Vec<i32>>(&path).unwrap(), None);
+        assert!(dir.join("backups/x.json.corrupt").exists());
+        assert!(dir.join("backups/x.json.bak.corrupt").exists());
         fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn reads_libraries_without_folders() {
-        let old = r#"{"version":1,"snippets":[{"id":3,"name":"a","body":"b"}]}"#;
-        let lib: LibraryFile = serde_json::from_str(old).unwrap();
-        assert!(lib.folders.is_empty());
-        assert_eq!(lib.snippets[0].folder, None);
-        // Top-level snippets don't write a folder key.
-        assert!(
-            !serde_json::to_string(&lib.snippets[0])
-                .unwrap()
-                .contains("folder")
-        );
     }
 
     fn record(json: &str) -> SnippetRecord {
@@ -697,7 +727,7 @@ mod tests {
     #[test]
     fn only_languages_with_text_are_insertable() {
         let s = record(
-            r#"{"id":1,"name":"a","body":"Hi","language":"English","translations":[
+            r#"{"id":"00000000-0000-4000-8000-000000000001","name":"a","body":"Hi","language":"English","translations":[
                 {"language":"Dansk","body":"Hej"},{"language":"Deutsch","body":" \n"}]}"#,
         );
         let labels = |s: &SnippetRecord| -> Vec<String> {
@@ -709,7 +739,7 @@ mod tests {
         assert_eq!(labels(&s), ["English", "Dansk"]);
         // Nothing written yet: still one version, so the snippet can be picked.
         assert_eq!(
-            record(r#"{"id":1,"name":"a","body":""}"#)
+            record(r#"{"id":"00000000-0000-4000-8000-000000000001","name":"a","body":""}"#)
                 .insertable()
                 .len(),
             1
@@ -717,48 +747,43 @@ mod tests {
     }
 
     #[test]
-    fn old_options_move_out_of_the_text() {
-        let dir = temp_dir("lift");
-        let old = r#"{"version":1,"snippets":[
-            {"id":1,"name":"a","body":"Hi\n{{ps:toggle}}\n{{#if ps}}x{{/if}}"},
-            {"id":2,"name":"b","body":"Hi {{name}}"}]}"#;
-        fs::write(dir.join(LIBRARY_FILE), old).unwrap();
-        let store = Store::load(&dir);
-        assert_eq!(store.snippets[0].options, ["{{ps:toggle}}"]);
-        assert_eq!(store.snippets[0].body, "Hi\n{{#if ps}}x{{/if}}");
-        assert!(store.snippets[1].options.is_empty());
-        // The old file is kept, and the converted one is written.
-        let kept = fs::read_to_string(dir.join("snippets.json.v1")).unwrap();
-        assert_eq!(kept, old);
-        let again = Store::load(&dir);
-        assert_eq!(again.snippets, store.snippets);
+    fn newer_libraries_are_left_alone() {
+        let dir = temp_dir("newer");
+        let newer = r#"{"version":99,"snippets":"something else"}"#;
+        fs::write(dir.join(LIBRARY_FILE), newer).unwrap();
+        assert!(matches!(Store::load(&dir), Err(LoadError::Newer)));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(dir.join(LIBRARY_FILE)).unwrap(), newer);
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn shared_options_are_split_by_language() {
-        let dir = temp_dir("split");
-        let old = r#"{"version":2,"snippets":[
-            {"id":1,"name":"a","body":"{{#if ps}}x{{/if}}","language":"English",
-             "options":["{{ps:toggle}}","{{b:toggle}}"],
-             "translations":[{"language":"Dansk","body":"{{#if b}}y{{/if}}"},
-                             {"language":"Deutsch","body":"z"}]}]}"#;
-        fs::write(dir.join(LIBRARY_FILE), old).unwrap();
-        let store = Store::load(&dir);
-        let snippet = &store.snippets[0];
-        assert_eq!(snippet.options, ["{{ps:toggle}}", "{{b:toggle}}"]);
-        assert_eq!(snippet.translations[0].options, ["{{b:toggle}}"]);
-        assert!(snippet.translations[1].options.is_empty());
-        let kept = fs::read_to_string(dir.join("snippets.json.v2")).unwrap();
-        assert_eq!(kept, old);
-        assert_eq!(Store::load(&dir).snippets, store.snippets);
+    fn locked_libraries_are_left_alone() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = temp_dir("locked");
+        let path = dir.join(LIBRARY_FILE);
+        fs::write(&path, r#"{"version":1,"folders":[],"snippets":[]}"#).unwrap();
+        create_parent(&backup(&path)).unwrap();
+        fs::write(backup(&path), r#"{"version":1,"folders":[],"snippets":[]}"#).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(matches!(
+            Store::load(&dir),
+            Err(LoadError::Unreadable(p, _)) if p == path
+        ));
+        drop(lock);
+        assert!(Store::load(&dir).is_ok());
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn only_missing_examples_are_restored() {
         let dir = temp_dir("examples");
-        let mut store = Store::load(&dir);
+        let mut store = Store::load(&dir).unwrap();
         let all = examples().len();
         assert_eq!(store.snippets.len(), all);
         assert!(store.missing_examples().is_empty());
@@ -780,25 +805,31 @@ mod tests {
     #[test]
     fn erasing_leaves_no_copies_and_no_examples() {
         let dir = temp_dir("erase");
-        let mut store = Store::load(&dir);
+        let mut store = Store::load(&dir).unwrap();
+        let backups = dir.join(BACKUPS_DIR);
+        fs::create_dir_all(&backups).unwrap();
         for name in [
             "snippets.json.bak",
-            "snippets.json.v1",
             "snippets.json.corrupt",
-            SETTINGS_FILE,
+            "settings.json.bak",
         ] {
-            fs::write(dir.join(name), "old").unwrap();
+            fs::write(backups.join(name), "old").unwrap();
         }
+        fs::write(dir.join(SETTINGS_FILE), "old").unwrap();
         store.erase().unwrap();
 
-        let mut files: Vec<_> = fs::read_dir(&dir)
-            .unwrap()
-            .map(|f| f.unwrap().file_name().into_string().unwrap())
-            .collect();
-        files.sort();
-        assert_eq!(files, [SETTINGS_FILE, LIBRARY_FILE]);
+        let files = |dir: &Path| {
+            let mut files: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|f| f.unwrap().file_name().into_string().unwrap())
+                .collect();
+            files.sort();
+            files
+        };
+        assert_eq!(files(&dir), [BACKUPS_DIR, SETTINGS_FILE, LIBRARY_FILE]);
+        assert_eq!(files(&backups), ["settings.json.bak"]);
         assert_eq!(fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), "old");
-        let mut again = Store::load(&dir);
+        let mut again = Store::load(&dir).unwrap();
         assert!(again.snippets.is_empty() && again.folders.is_empty());
         // The examples can still be brought back.
         again.add_examples();
@@ -809,17 +840,19 @@ mod tests {
     #[test]
     fn languages_by_use() {
         let a = record(
-            r#"{"id":1,"name":"a","body":"","language":"English","translations":[{"language":"Dansk","body":""}]}"#,
+            r#"{"id":"00000000-0000-4000-8000-000000000001","name":"a","body":"","language":"English","translations":[{"language":"Dansk","body":""}]}"#,
         );
-        let b = record(r#"{"id":2,"name":"b","body":"","language":"dansk"}"#);
-        let c = record(r#"{"id":3,"name":"c","body":""}"#);
+        let b = record(
+            r#"{"id":"00000000-0000-4000-8000-000000000002","name":"b","body":"","language":"dansk"}"#,
+        );
+        let c = record(r#"{"id":"00000000-0000-4000-8000-000000000003","name":"c","body":""}"#);
         assert_eq!(languages(&[a, b, c]), ["Dansk", "English"]);
     }
 
     #[test]
     fn missing_file_is_none() {
         let dir = temp_dir("missing");
-        assert_eq!(load_json::<Vec<i32>>(&dir.join("nope.json")), None);
+        assert_eq!(load_json::<Vec<i32>>(&dir.join("nope.json")).unwrap(), None);
         fs::remove_dir_all(dir).unwrap();
     }
 }

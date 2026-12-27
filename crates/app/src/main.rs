@@ -2,6 +2,7 @@
 
 mod assets;
 mod engine;
+mod id;
 mod logger;
 mod paths;
 mod settings;
@@ -61,7 +62,14 @@ fn main() -> ExitCode {
         }
     };
 
-    let store = Store::load(&data_dir);
+    let store = match Store::load(&data_dir) {
+        Ok(store) => store,
+        Err(e) => {
+            log::error!("couldn't load the library or settings: {e}");
+            yadda_win::show_error("Yadda", &e.to_string());
+            return ExitCode::FAILURE;
+        }
+    };
     if store.settings().start_with_windows {
         // Refresh the entry in case the exe moved (portable mode).
         settings::apply_autostart(true);
