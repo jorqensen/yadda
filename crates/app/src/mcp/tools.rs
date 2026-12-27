@@ -1,7 +1,8 @@
 //! What an AI can do with the snippets.
 //!
 //! It sees and writes a snippet's text with its options in front, as one text. Yadda only takes
-//! texts that the user can edit without seeing any `{{…}}`. Nothing can be deleted.
+//! texts that the user can edit without seeing any `{{…}}`. It can't delete a snippet or a folder, only one of a snippet's
+//! languages.
 
 use gpui::App;
 use serde::Deserialize;
@@ -12,7 +13,7 @@ use yadda_core::{Field, Snippet, TagKind, lift_options, option_fields, parse, pl
 use super::Outcome;
 use crate::id::Id;
 use crate::state::{self, AppState};
-use crate::store::{SnippetRecord, Store, Version};
+use crate::store::{SnippetRecord, Store, Version, same_language};
 use crate::ui::body_edit::is_simple;
 use crate::ui::chips;
 
@@ -44,7 +45,7 @@ pub struct Tool {
 }
 
 /// Every tool, in the order of [`list`], which has the same ids and titles.
-pub const TOOLS: [Tool; 6] = [
+pub const TOOLS: [Tool; 8] = [
     Tool {
         id: "search_snippets",
         title: "Search snippets",
@@ -73,6 +74,18 @@ pub const TOOLS: [Tool; 6] = [
         id: "update_snippet",
         title: "Edit a snippet",
         description: "Changes a snippet's name, text or folder. You can't undo it.",
+        changes: true,
+    },
+    Tool {
+        id: "add_language",
+        title: "Add a language",
+        description: "Writes a snippet's text in one more language.",
+        changes: true,
+    },
+    Tool {
+        id: "remove_language",
+        title: "Remove a language",
+        description: "Removes a snippet's text in one language, never the last one. You can't undo it.",
         changes: true,
     },
     Tool {
@@ -153,6 +166,36 @@ pub fn list() -> Value {
             "annotations": change
         },
         {
+            "name": "add_language",
+            "title": "Add a language",
+            "description": "Adds a text in another language to a snippet. The user picks the language when inserting. Read the snippet with get_snippet first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "language": { "type": "string", "description": "The language to add, by its own name, such as Dansk." },
+                    "text": { "type": "string", "description": "The whole text in that language, in the same syntax as for create_snippet. It shares nothing with the other languages, so define its fields again, with translated labels." },
+                    "current_language": { "type": "string", "description": "The language of the text it already has. Needed when get_snippet shows null for it." }
+                },
+                "required": ["id", "language", "text"]
+            },
+            "annotations": add
+        },
+        {
+            "name": "remove_language",
+            "title": "Remove a language",
+            "description": "Removes a snippet's text in one language. The others stay as they are, and the last one can't be removed. The user can't undo it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "language": { "type": "string" }
+                },
+                "required": ["id", "language"]
+            },
+            "annotations": change
+        },
+        {
             "name": "create_folder",
             "title": "Add a folder",
             "description": "Adds a folder.",
@@ -198,6 +241,21 @@ struct Update {
     language: Option<String>,
     #[serde(default)]
     folder_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AddLanguage {
+    id: Id,
+    language: String,
+    text: String,
+    #[serde(default)]
+    current_language: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RemoveLanguage {
+    id: Id,
+    language: String,
 }
 
 #[derive(Deserialize)]
@@ -254,9 +312,7 @@ pub fn run(tool: &str, args: Value, cx: &mut App) -> Outcome {
                 Some(id) => Some(folder(Some(id), store.read(cx))?),
                 None => None,
             };
-            if state::is_being_edited(id, cx) {
-                return Err("The user has this snippet open in Yadda with changes they haven't saved. Ask them to save or discard those first.".to_owned());
-            }
+            check_not_edited(id, cx)?;
             store.update(cx, |store, cx| {
                 if let Some(name) = new_name {
                     store.set_name(id, name, cx);
@@ -271,6 +327,22 @@ pub fn run(tool: &str, args: Value, cx: &mut App) -> Outcome {
             state::reload_snippet(id, cx);
             id
         }
+        "add_language" => {
+            let args: AddLanguage = read(args)?;
+            let versions = with_language(record(args.id, store.read(cx))?, &args)?;
+            check_not_edited(args.id, cx)?;
+            store.update(cx, |store, cx| store.set_content(args.id, versions, cx));
+            state::reload_snippet(args.id, cx);
+            args.id
+        }
+        "remove_language" => {
+            let args: RemoveLanguage = read(args)?;
+            let versions = without_language(record(args.id, store.read(cx))?, &args.language)?;
+            check_not_edited(args.id, cx)?;
+            store.update(cx, |store, cx| store.set_content(args.id, versions, cx));
+            state::reload_snippet(args.id, cx);
+            args.id
+        }
         _ => {
             let args: CreateFolder = read(args)?;
             let name = name(&args.name)?;
@@ -279,6 +351,14 @@ pub fn run(tool: &str, args: Value, cx: &mut App) -> Outcome {
     };
     log::info!("an AI app used {tool}");
     Ok(json!({ "id": id }).to_string())
+}
+
+/// Changing a snippet would lose what the user hasn't saved.
+fn check_not_edited(id: Id, cx: &mut App) -> Result<(), String> {
+    if state::is_being_edited(id, cx) {
+        return Err("The user has this snippet open in Yadda with changes they haven't saved. Ask them to save or discard those first.".to_owned());
+    }
+    Ok(())
 }
 
 fn read<T: DeserializeOwned>(args: Value) -> Result<T, String> {
@@ -411,18 +491,77 @@ fn with_text(
         None => (versions.len() == 1).then_some(0),
     };
     let Some(version) = index.and_then(|i| versions.get_mut(i)) else {
-        let languages: Vec<&str> = versions
-            .iter()
-            .filter_map(|v| v.language.as_deref())
-            .collect();
-        return Err(if languages.is_empty() {
-            "This snippet has no languages. Leave `language` out.".to_owned()
-        } else {
-            format!("Set `language` to one of: {}.", languages.join(", "))
-        });
+        return Err(unknown_language(&versions));
     };
     (version.body, version.options) = split(text)?;
     Ok(versions)
+}
+
+/// The snippet with one more language.
+fn with_language(record: &SnippetRecord, args: &AddLanguage) -> Result<Vec<Version>, String> {
+    let language = name(&args.language)?;
+    let current = args.current_language.as_deref().map(name).transpose()?;
+    let mut versions = record.versions();
+    // Only the first can be without a language.
+    if let Some(first) = versions.first_mut() {
+        match (&first.language, current) {
+            (None, None) => {
+                return Err(
+                    "Set `current_language` to the language of the text it already has.".to_owned(),
+                );
+            }
+            (None, Some(current)) => {
+                if record
+                    .translations
+                    .iter()
+                    .any(|t| same_language(&t.language, &current))
+                {
+                    return Err(format!("There's already a {current} text."));
+                }
+                first.language = Some(current);
+            }
+            (Some(_), _) => {}
+        }
+    }
+    if versions.iter().any(|v| v.is_in(&language)) {
+        return Err(format!(
+            "There's already a {language} text. Use update_snippet to change it."
+        ));
+    }
+    let (body, options) = split(&args.text)?;
+    versions.push(Version {
+        language: Some(language),
+        body,
+        options,
+    });
+    Ok(versions)
+}
+
+/// The snippet without the text in `language`.
+fn without_language(record: &SnippetRecord, language: &str) -> Result<Vec<Version>, String> {
+    let mut versions = record.versions();
+    if versions.len() < 2 {
+        return Err("This is the snippet's only text, so it can't be removed.".to_owned());
+    }
+    let Some(index) = versions.iter().position(|v| v.is_in(language)) else {
+        return Err(unknown_language(&versions));
+    };
+    versions.remove(index);
+    Ok(versions)
+}
+
+/// What to say when `language` isn't one of `versions`.
+fn unknown_language(versions: &[Version]) -> String {
+    let languages: Vec<&str> = versions
+        .iter()
+        .filter_map(|v| v.language.as_deref())
+        .collect();
+    if languages.is_empty() {
+        "This snippet has no languages. Leave `language` out, or use add_language to add one."
+            .to_owned()
+    } else {
+        format!("Set `language` to one of: {}.", languages.join(", "))
+    }
 }
 
 #[cfg(test)]
@@ -507,6 +646,46 @@ mod tests {
         let one = named("Shrug");
         assert_eq!(with_text(one, "x", None).unwrap()[0].body, "x");
         assert!(with_text(one, "x", Some("English")).is_err());
+    }
+
+    #[test]
+    fn adds_and_removes_languages() {
+        let store = examples("languages");
+        let mut all = store.snippets().iter();
+        let mut record = all.find(|s| s.name == "Shrug").unwrap().clone();
+        let add = |record: &SnippetRecord, language: &str, current: Option<&str>| {
+            let args = AddLanguage {
+                id: record.id,
+                language: language.to_owned(),
+                text: "{{a:toggle}}\nHej{{#if a}}!{{/if}}".to_owned(),
+                current_language: current.map(str::to_owned),
+            };
+            with_language(record, &args)
+        };
+        assert!(without_language(&record, "English").is_err());
+        assert!(add(&record, "Dansk", None).is_err());
+        assert!(add(&record, " ", Some("English")).is_err());
+        assert!(add(&record, "dansk", Some("Dansk")).is_err());
+
+        let added = add(&record, "Dansk", Some("English")).unwrap();
+        assert_eq!(added.len(), 2);
+        assert_eq!(added[0].body, record.body);
+        assert!(added[0].is_in("English") && added[1].is_in("Dansk"));
+        assert_eq!(added[1].body, "Hej{{#if a}}!{{/if}}");
+        assert_eq!(added[1].options.len(), 1);
+
+        record.language = added[0].language.clone();
+        record.translations = vec![crate::store::Translation {
+            language: "Dansk".to_owned(),
+            body: "Hej".to_owned(),
+            options: Vec::new(),
+        }];
+        assert!(add(&record, "dansk", None).is_err());
+        assert_eq!(add(&record, "Deutsch", None).unwrap().len(), 3);
+        assert!(without_language(&record, "Deutsch").is_err());
+        let left = without_language(&record, "english").unwrap();
+        assert_eq!(left.len(), 1);
+        assert!(left[0].is_in("Dansk"));
     }
 
     #[test]

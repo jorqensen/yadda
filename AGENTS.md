@@ -45,7 +45,7 @@ Module docs (`//!`) explain each part; read those first.
 - **AI apps.** Optional, off by default. AI apps start `yadda-mcp.exe`, which connects to a pipe that Yadda only has
   open while this is on, and quits when the pipe closes. Yadda speaks the protocol (MCP) itself, in `mcp`, and uses the
   store on the UI thread. The user allows each tool on its own; those that change something start out
-  off. There are none to delete or insert.
+  off. None can insert a snippet, or delete one or a folder.
 
 ## Stack
 
