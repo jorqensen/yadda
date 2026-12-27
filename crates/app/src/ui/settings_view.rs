@@ -23,6 +23,7 @@ use super::em;
 use super::icons::AppIcon;
 use super::palette::{self, Palette, color};
 use super::share;
+use crate::logger;
 use crate::settings::{
     Accent, Animations, FormPosition, HotkeyMode, InsertMethod, SearchPosition, Settings, TabLook,
     TextSize, ThemePref, apply_autostart,
@@ -36,6 +37,7 @@ type Fonts = SelectState<SearchableVec<SharedString>>;
 /// The first choice of font: no font of its own.
 const WINDOWS_FONT: &str = "Windows default";
 const THEME_COLUMNS: u16 = 4;
+const SOURCE_URL: &str = "https://github.com/jorqensen/yadda";
 
 /// What a setting belongs to. The first three follow the use of a snippet, from the hotkey to
 /// the text in the other app; the rest is about Yadda itself.
@@ -50,7 +52,7 @@ enum Area {
     Appearance,
     /// The snippets on disk: moving them in and out, and where they are.
     Data,
-    /// How Yadda runs on this PC.
+    /// How Yadda runs on this PC, and about Yadda.
     System,
 }
 
@@ -92,7 +94,7 @@ impl Area {
             Self::Inserting => "How forms open, and how snippets get into your app.",
             Self::Appearance => "How Yadda looks in all its windows.",
             Self::Data => "Move, share and manage your snippets.",
-            Self::System => "How Yadda runs on this PC.",
+            Self::System => "How Yadda runs on this PC, and which version you have.",
         }
     }
 }
@@ -339,6 +341,39 @@ impl SettingsView {
             cx,
         );
         card(vec![autostart], cx).into_any_element()
+    }
+
+    fn about(&self, cx: &mut Context<Self>) -> AnyElement {
+        let source = Button::new("source-code")
+            .icon(IconName::ExternalLink)
+            .label("GitHub")
+            .outline()
+            .small()
+            .on_click(|_, _, cx| cx.open_url(SOURCE_URL));
+        let log_file = self.store.read(cx).data_dir().join(logger::FILE_NAME);
+        let log = Button::new("open-log")
+            .icon(AppIcon::FileText)
+            .label("Open")
+            .outline()
+            .small()
+            .on_click(move |_, _, cx| cx.open_with_system(&log_file));
+
+        let version = row("Version", env!("CARGO_PKG_VERSION"), false, div(), cx);
+        let source = row(
+            "Source code",
+            "Yadda is free and open source.",
+            false,
+            source,
+            cx,
+        );
+        let log = row(
+            "Log file",
+            "Shows what went wrong, for when you report a problem.",
+            false,
+            log,
+            cx,
+        );
+        section("About", vec![version, source, log], cx).into_any_element()
     }
 
     fn import_export(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1204,7 +1239,7 @@ impl Render for SettingsView {
             ),
             Area::Appearance => ("appearance", self.appearance(&settings, cx)),
             Area::Data => ("data", vec![self.import_export(cx), self.storage(cx)]),
-            Area::System => ("system", vec![self.startup(&settings, cx)]),
+            Area::System => ("system", vec![self.startup(&settings, cx), self.about(cx)]),
         };
         let header = v_flex()
             .px_1()

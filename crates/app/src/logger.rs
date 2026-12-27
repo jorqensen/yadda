@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 use log::{LevelFilter, Log, Metadata, Record};
 
+pub const FILE_NAME: &str = "yadda.log";
 const MAX_SIZE: u64 = 1024 * 1024;
 
 struct Logger {
@@ -60,7 +61,7 @@ impl Log for Logger {
 }
 
 pub fn init(dir: &Path) {
-    let path = dir.join("yadda.log");
+    let path = dir.join(FILE_NAME);
     if fs::metadata(&path).is_ok_and(|m| m.len() > MAX_SIZE) {
         let _ = fs::rename(&path, dir.join("yadda.old.log"));
     }
