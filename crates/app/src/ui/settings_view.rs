@@ -48,7 +48,9 @@ enum Area {
     /// From picking a snippet to its text being in the other app.
     Inserting,
     Appearance,
-    /// Starting with Windows, and what's on disk.
+    /// The snippets on disk: moving them in and out, and where they are.
+    Data,
+    /// How Yadda runs on this PC.
     System,
 }
 
@@ -58,7 +60,7 @@ impl Area {
             "Spotlight",
             &[Self::Shortcuts, Self::Layout, Self::Inserting],
         ),
-        ("General", &[Self::Appearance, Self::System]),
+        ("General", &[Self::Appearance, Self::Data, Self::System]),
     ];
 
     fn icon(self) -> AppIcon {
@@ -67,7 +69,8 @@ impl Area {
             Self::Layout => AppIcon::LayoutGrid,
             Self::Inserting => AppIcon::TextCursorInput,
             Self::Appearance => AppIcon::Palette,
-            Self::System => AppIcon::HardDrive,
+            Self::Data => AppIcon::HardDrive,
+            Self::System => AppIcon::Monitor,
         }
     }
 
@@ -77,6 +80,7 @@ impl Area {
             Self::Layout => "Layout",
             Self::Inserting => "Inserting",
             Self::Appearance => "Appearance",
+            Self::Data => "Data",
             Self::System => "System",
         }
     }
@@ -87,7 +91,8 @@ impl Area {
             Self::Layout => "Where Spotlight opens and what it shows.",
             Self::Inserting => "How forms open, and how snippets get into your app.",
             Self::Appearance => "How Yadda looks in all its windows.",
-            Self::System => "When Yadda starts, and the snippets saved on this PC.",
+            Self::Data => "Move, share and manage your snippets.",
+            Self::System => "How Yadda runs on this PC.",
         }
     }
 }
@@ -336,26 +341,9 @@ impl SettingsView {
         card(vec![autostart], cx).into_any_element()
     }
 
-    fn data(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn import_export(&self, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
-        let data_dir = store.data_dir().to_owned();
-        let data_dir_text = data_dir.display().to_string();
-        let missing = store.missing_examples().len();
         let empty = store.snippets().is_empty() && store.folders().is_empty();
-
-        let open_dir = Button::new("open-data-dir")
-            .icon(AppIcon::FolderOpen)
-            .label("Open")
-            .outline()
-            .small()
-            .on_click(move |_, _, _| {
-                if let Err(e) = std::process::Command::new("explorer")
-                    .arg(&data_dir)
-                    .spawn()
-                {
-                    log::warn!("couldn't open the data folder: {e}");
-                }
-            });
 
         let store = self.store.clone();
         let export = Button::new("export-all")
@@ -373,6 +361,43 @@ impl SettingsView {
             .outline()
             .small()
             .on_click(move |_, window, cx| share::import(&store, window, cx));
+
+        let export = row(
+            "Export all snippets",
+            "Saves your snippets and folders to one file, for another PC or as a backup.",
+            false,
+            export,
+            cx,
+        );
+        let import = row(
+            "Import snippets",
+            "Adds the snippets from a Yadda file. The ones you have won't change.",
+            false,
+            import,
+            cx,
+        );
+        section("Import and export", vec![export, import], cx).into_any_element()
+    }
+
+    fn storage(&self, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let data_dir = store.data_dir().to_owned();
+        let data_dir_text = data_dir.display().to_string();
+        let missing = store.missing_examples().len();
+
+        let open_dir = Button::new("open-data-dir")
+            .icon(AppIcon::FolderOpen)
+            .label("Open")
+            .outline()
+            .small()
+            .on_click(move |_, _, _| {
+                if let Err(e) = std::process::Command::new("explorer")
+                    .arg(&data_dir)
+                    .spawn()
+                {
+                    log::warn!("couldn't open the data folder: {e}");
+                }
+            });
 
         let store = self.store.clone();
         let restore = Button::new("restore-examples")
@@ -405,28 +430,9 @@ impl SettingsView {
         };
 
         let folder = row("Saved in", data_dir_text, false, open_dir, cx);
-        let export = row(
-            "Export all snippets",
-            "Saves your snippets and folders to one file, for another PC or as a backup.",
-            false,
-            export,
-            cx,
-        );
-        let import = row(
-            "Import snippets",
-            "Adds the snippets from a Yadda file. The ones you have won't change.",
-            false,
-            import,
-            cx,
-        );
         let examples = row("Example snippets", restore_text, false, restore, cx);
         let everything = row("Delete all snippets", erase_text, erase_failed, erase, cx);
-        section(
-            "Snippets",
-            vec![folder, export, import, examples, everything],
-            cx,
-        )
-        .into_any_element()
+        section("Storage", vec![folder, examples, everything], cx).into_any_element()
     }
 
     fn confirm_erase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1197,7 +1203,8 @@ impl Render for SettingsView {
                 vec![self.forms(&settings, cx), self.inserting(&settings, cx)],
             ),
             Area::Appearance => ("appearance", self.appearance(&settings, cx)),
-            Area::System => ("system", vec![self.startup(&settings, cx), self.data(cx)]),
+            Area::Data => ("data", vec![self.import_export(cx), self.storage(cx)]),
+            Area::System => ("system", vec![self.startup(&settings, cx)]),
         };
         let header = v_flex()
             .px_1()
