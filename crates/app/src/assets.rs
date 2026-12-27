@@ -143,12 +143,19 @@ const ICONS: &[(&str, &[u8])] = icons![
     "window-restore",
 ];
 
+/// The bird of the logo.
+const LOGO: &[(&str, &[u8])] = &[(
+    "logo/symbol.svg",
+    include_bytes!("../../../branding/kit/logo/yadda-symbol-black.svg"),
+)];
+
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         Ok(ICONS
             .iter()
+            .chain(LOGO)
             .find(|(p, _)| *p == path)
             .map(|(_, bytes)| Cow::Borrowed(*bytes)))
     }
@@ -156,6 +163,7 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         Ok(ICONS
             .iter()
+            .chain(LOGO)
             .filter(|(p, _)| p.starts_with(path))
             .map(|(p, _)| SharedString::from(*p))
             .collect())

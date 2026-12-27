@@ -1,11 +1,14 @@
 //! The settings page: its areas in a sidebar, and the settings of the open one. Every change
 //! applies right away.
+//!
+//! Pages are flat: headings and space hold them together, not boxes. What belongs to another
+//! setting is set in under it, and only what the user has added is in a box.
 
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FontWeight, IntoElement, KeystrokeEvent,
-    SharedString, Subscription, Window, div, prelude::*, relative,
+    SharedString, Subscription, Window, div, prelude::*, relative, svg,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -18,6 +21,7 @@ use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, IndexPath, Sizable, ThemeMode, WindowExt, h_flex,
     v_flex,
 };
+use yadda_core::DateTime;
 use yadda_win::{Edge, Hotkey, HotkeyError, Screen, Shell, TabSpot};
 
 use super::backup::{self as backup_ui, when};
@@ -42,71 +46,63 @@ type Fonts = SelectState<SearchableVec<SharedString>>;
 const WINDOWS_FONT: &str = "Windows default";
 const THEME_COLUMNS: u16 = 4;
 const SOURCE_URL: &str = "https://github.com/jorqensen/yadda";
+const WEBSITE_URL: &str = "https://yadda.jorqensen.cloud";
 
-/// What a setting belongs to. The first three follow the use of a snippet, from the hotkey to
-/// the text in the other app; the rest is about Yadda itself.
+/// The pages of the settings, each named after what someone would look for.
 #[derive(Clone, Copy, PartialEq)]
 enum Area {
-    /// The ways to open the search.
-    Shortcuts,
-    /// Where the search opens and what it lists.
-    Layout,
-    /// From picking a snippet to its text being in the other app.
-    Inserting,
+    /// Starting with Windows, forms and how snippets are inserted.
+    General,
     Appearance,
-    /// The snippets on disk: moving them in and out, and where they are.
+    /// The ways to open the search, where it opens and what it lists.
+    Spotlight,
+    /// The snippets on disk: backing them up, moving them in and out, and where they are.
     Data,
     /// What AI apps can do with the snippets.
     Ai,
-    /// How Yadda runs on this PC, and about Yadda.
-    System,
+    About,
 }
 
 impl Area {
-    const GROUPS: [(&'static str, &'static [Self]); 2] = [
-        (
-            "Spotlight",
-            &[Self::Shortcuts, Self::Layout, Self::Inserting],
-        ),
-        (
-            "General",
-            &[Self::Appearance, Self::Data, Self::Ai, Self::System],
-        ),
+    const ALL: [Self; 6] = [
+        Self::General,
+        Self::Appearance,
+        Self::Spotlight,
+        Self::Data,
+        Self::Ai,
+        Self::About,
     ];
 
     fn icon(self) -> AppIcon {
         match self {
-            Self::Shortcuts => AppIcon::Keyboard,
-            Self::Layout => AppIcon::LayoutGrid,
-            Self::Inserting => AppIcon::TextCursorInput,
+            Self::General => AppIcon::Sliders,
             Self::Appearance => AppIcon::Palette,
+            Self::Spotlight => AppIcon::Search,
             Self::Data => AppIcon::HardDrive,
             Self::Ai => AppIcon::Bot,
-            Self::System => AppIcon::Monitor,
+            Self::About => AppIcon::Info,
         }
     }
 
     fn title(self) -> &'static str {
         match self {
-            Self::Shortcuts => "Shortcuts",
-            Self::Layout => "Layout",
-            Self::Inserting => "Inserting",
+            Self::General => "General",
             Self::Appearance => "Appearance",
+            Self::Spotlight => "Spotlight",
             Self::Data => "Data",
             Self::Ai => "AI",
-            Self::System => "System",
+            Self::About => "About",
         }
     }
 
     fn description(self) -> &'static str {
         match self {
-            Self::Shortcuts => "Open Spotlight from any app, by keyboard or mouse.",
-            Self::Layout => "Where Spotlight opens and what it shows.",
-            Self::Inserting => "How forms open, and how snippets get into your app.",
+            Self::General => "How Yadda starts, asks for fields and inserts snippets.",
             Self::Appearance => "How Yadda looks in all its windows.",
-            Self::Data => "Move, share and back up your snippets.",
+            Self::Spotlight => "How you open Spotlight, where it opens and what it shows.",
+            Self::Data => "Back up, share and move your snippets.",
             Self::Ai => "Let AI apps like Claude find and write snippets for you.",
-            Self::System => "How Yadda runs on this PC, and which version you have.",
+            Self::About => concat!("Version ", env!("CARGO_PKG_VERSION")),
         }
     }
 }
@@ -156,7 +152,7 @@ impl SettingsView {
         Self {
             store,
             backups,
-            area: Area::Shortcuts,
+            area: Area::General,
             recording: None,
             hotkey_status: None,
             fonts: None,
@@ -266,7 +262,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// The areas, in their groups.
+    /// The list of areas.
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         v_flex()
@@ -277,23 +273,10 @@ impl SettingsView {
             .overflow_y_scroll()
             .px_3()
             .py_5()
-            .gap_6()
+            .gap_0p5()
             .border_r_1()
             .border_color(theme.border.opacity(0.6))
-            .children(Area::GROUPS.map(|(group, areas)| {
-                v_flex()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .px_2p5()
-                            .pb_1p5()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted_foreground)
-                            .child(group),
-                    )
-                    .children(areas.iter().map(|&area| self.area_link(area, cx)))
-            }))
+            .children(Area::ALL.map(|area| self.area_link(area, cx)))
     }
 
     fn area_link(&self, area: Area, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -334,14 +317,13 @@ impl SettingsView {
             move |method, cx| change(&store, |s| s.insert_method = method, cx),
             cx,
         );
-        let method = row(
-            "Method",
+        row(
+            "Insert method",
             "Paste is the fastest, and what you've copied stays on your clipboard. Type is for apps that block pasting. Auto types short snippets and pastes long ones.",
             false,
             insert_picker,
             cx,
-        );
-        section("Snippet text", vec![method], cx).into_any_element()
+        )
     }
 
     fn startup(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
@@ -352,23 +334,69 @@ impl SettingsView {
                 change(&store, |s| s.start_with_windows = checked, cx);
                 apply_autostart(checked);
             });
-        let autostart = row(
+        row(
             "Start with Windows",
             "Opens Yadda in the background when you sign in.",
             false,
             autostart,
             cx,
-        );
-        card(vec![autostart], cx).into_any_element()
+        )
     }
 
-    fn about(&self, cx: &mut Context<Self>) -> AnyElement {
-        let source = Button::new("source-code")
-            .icon(IconName::ExternalLink)
-            .label("GitHub")
-            .outline()
-            .small()
-            .on_click(|_, _, cx| cx.open_url(SOURCE_URL));
+    /// Starts like the other pages, with a title over a quiet line, but next to the app icon.
+    fn about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.theme();
+        let (muted, fill, border) = (theme.muted_foreground, theme.muted, theme.border);
+        let badge = || {
+            h_flex()
+                .h(em(28.))
+                .px_3()
+                .gap_1p5()
+                .rounded_full()
+                .border_1()
+                .text_sm()
+        };
+        // Filled, as it can't be clicked; the links are outlined.
+        let version = badge()
+            .border_color(fill)
+            .bg(fill)
+            .text_color(muted)
+            .child(Area::About.description());
+        let link = |icon: Icon, name: &'static str, url: &'static str| {
+            badge()
+                .id(name)
+                .border_color(border)
+                .cursor_pointer()
+                .hover(|d| d.bg(fill))
+                .child(icon.small().text_color(muted))
+                .child(name)
+                .on_click(move |_, _, cx| cx.open_url(url))
+        };
+        let details = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .child(version)
+            .child(link(Icon::new(IconName::Github), "GitHub", SOURCE_URL))
+            .child(link(Icon::new(AppIcon::Globe), "Website", WEBSITE_URL));
+        let line = cx.theme().border.opacity(0.6);
+        let top = h_flex()
+            .pb_8()
+            .border_b_1()
+            .border_color(line)
+            .gap_5()
+            .child(app_icon(80.))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_3xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Yadda"),
+                    )
+                    .child(details),
+            );
+
         let log_file = self.store.read(cx).data_dir().join(logger::FILE_NAME);
         let log = Button::new("open-log")
             .icon(AppIcon::FileText)
@@ -376,15 +404,6 @@ impl SettingsView {
             .outline()
             .small()
             .on_click(move |_, _, cx| cx.open_with_system(&log_file));
-
-        let version = row("Version", env!("CARGO_PKG_VERSION"), false, div(), cx);
-        let source = row(
-            "Source code",
-            "Yadda is free and open source.",
-            false,
-            source,
-            cx,
-        );
         let log = row(
             "Log file",
             "Shows what went wrong, for when you report a problem.",
@@ -392,7 +411,11 @@ impl SettingsView {
             log,
             cx,
         );
-        section("About", vec![version, source, log], cx).into_any_element()
+        let [check, automatic] = updates(cx);
+        vec![
+            top.into_any_element(),
+            group(vec![check, automatic, log]).into_any_element(),
+        ]
     }
 
     /// Whether AI apps can use the snippets; what they can do and how to connect one only while
@@ -411,17 +434,18 @@ impl SettingsView {
                 false,
             ),
         };
-        let mut rows = vec![row(
+        let enabled = row(
             "Let AI apps use my snippets",
             enabled_text,
             failed,
             enabled,
             cx,
-        )];
+        );
+        let mut rows = vec![enabled];
         if settings.ai {
             rows.push(connect_ai(cx));
         }
-        let mut sections = vec![card(rows, cx).into_any_element()];
+        let mut sections = vec![group(rows).into_any_element()];
         if settings.ai {
             sections.push(ai_tools(&self.store, settings, cx));
         }
@@ -466,60 +490,109 @@ impl SettingsView {
         section("Import and export", vec![export, import], cx).into_any_element()
     }
 
+    /// The folders backed up to. They're things the user added rather than settings, so they're
+    /// the only thing in a box.
     fn backup(&self, cx: &mut Context<Self>) -> AnyElement {
         let places = self.backups.update(cx, |b, cx| b.places(cx));
         let now = yadda_win::local_now();
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for (i, place) in places.into_iter().enumerate() {
-            let status = self.backups.read(cx).status(&place);
-            let (name, detail) = match &place {
-                Place::Folder { path } => ("Local folder", path.display().to_string()),
-            };
-            let state = match (&status.error, &status.last) {
-                _ if status.busy => "Backing up…".to_owned(),
-                (Some(error), _) => error.clone(),
-                (None, Some(last)) => format!("Last backup: {}", when(last.at, now)),
-                (None, None) => "Not backed up yet".to_owned(),
-            };
-            let failed = status.error.is_some() && !status.busy;
-            let controls = self.place_controls(i, place, status.busy);
-            let text = format!("{detail}\n{state}");
-            rows.push(row(name, text, failed, controls, cx));
-        }
+        let items: Vec<_> = places
+            .into_iter()
+            .enumerate()
+            .map(|(i, place)| self.backup_place(i, place, now, cx))
+            .collect();
 
         let backups = self.backups.clone();
-        let add = Button::new("add-backup-place")
+        let add = Button::new("add-backup-folder")
             .icon(AppIcon::Plus)
-            .label("Add")
+            .label("Add folder")
             .outline()
             .small()
-            .dropdown_menu(move |menu, _, _| {
-                let backups = backups.clone();
-                menu.item(
-                    PopupMenuItem::new("Local folder…")
-                        .icon(AppIcon::Folder)
-                        .on_click(move |_, window, cx| backup_ui::add_folder(&backups, window, cx)),
-                )
-            });
-        rows.push(row(
-            "Add a backup place",
-            format!(
-                "Yadda saves a copy of your snippets there shortly after you change them, and keeps the last {DAYS_KEPT} days."
-            ),
-            false,
-            add,
-            cx,
-        ));
-        section("Backup", rows, cx).into_any_element()
+            .on_click(move |_, window, cx| backup_ui::add_folder(&backups, window, cx));
+
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let intro = h_flex()
+            .gap_8()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_xs().text_color(muted).child(format!(
+                        "Copies your snippets to the folders you add, shortly after you change them. Keeps the last {DAYS_KEPT} days."
+                    ))),
+            )
+            .child(div().flex_none().child(add));
+        let list = v_flex()
+            .px_4()
+            .py_2()
+            .rounded_xl()
+            .bg(theme.muted.opacity(0.4))
+            .when(items.is_empty(), |d| {
+                d.py_4().child(div().text_xs().text_color(muted).child(
+                    "No folders yet. One on another drive or in OneDrive keeps your snippets safe if this PC breaks.",
+                ))
+            })
+            .children(items);
+        v_flex()
+            .gap_3()
+            .child(heading("Backup", cx))
+            .child(intro)
+            .child(list)
+            .into_any_element()
+    }
+
+    /// Where a backup goes, and when it last did.
+    fn backup_place(
+        &self,
+        i: usize,
+        place: Place,
+        now: Option<DateTime>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let status = self.backups.read(cx).status(&place);
+        let Place::Folder { path } = &place;
+        let path = path.display().to_string();
+        let state = match (&status.error, &status.last) {
+            _ if status.busy => "Backing up…".to_owned(),
+            (Some(error), _) => error.clone(),
+            (None, Some(last)) => format!("Last backup: {}", when(last.at, now)),
+            (None, None) => "Not backed up yet".to_owned(),
+        };
+        let color = if status.error.is_some() && !status.busy {
+            theme.danger
+        } else {
+            theme.muted_foreground
+        };
+        h_flex()
+            .py_2()
+            .gap_3()
+            .child(
+                Icon::new(AppIcon::Folder)
+                    .small()
+                    .flex_none()
+                    .text_color(color),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().child(path))
+                    .child(div().text_xs().text_color(color).child(state)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .child(self.place_controls(i, place, status.busy)),
+            )
     }
 
     /// The buttons for the backup place at `i`.
     fn place_controls(&self, i: usize, place: Place, busy: bool) -> impl IntoElement + use<> {
         let (backups, from) = (self.backups.clone(), place.clone());
         let restore = Button::new(("restore-backup", i))
-            .icon(IconName::Undo2)
             .label("Restore")
-            .outline()
+            .ghost()
             .small()
             .on_click(move |_, window, cx| backup_ui::restore(&backups, from.clone(), window, cx));
         let backups = self.backups.clone();
@@ -618,7 +691,7 @@ impl SettingsView {
         let description = if store.read(cx).settings().backup_places.is_empty() {
             "This deletes all your snippets and folders, and Yadda's own copies of them. You can't undo it."
         } else {
-            "This deletes all your snippets and folders, and Yadda's own copies of them. The backups in your backup places are kept."
+            "This deletes all your snippets and folders, and Yadda's own copies of them. The backups in your backup folders are kept."
         };
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, store) = (this.clone(), store.clone());
@@ -683,28 +756,20 @@ impl SettingsView {
             cx,
         );
 
-        let mut theme = vec![row(
+        let mode = row(
             "Mode",
             "System switches between light and dark along with Windows.",
             false,
             mode_picker,
             cx,
-        )];
-        // Only the themes that can be in use.
-        if settings.theme != ThemePref::Dark {
-            theme.push(self.themes(ThemeMode::Light, &settings.light_theme, cx));
-        }
-        if settings.theme != ThemePref::Light {
-            theme.push(self.themes(ThemeMode::Dark, &settings.dark_theme, cx));
-        }
-        theme.push(row(
+        );
+        let accent = row(
             "Accent color",
             "Used for buttons and highlights. The first color comes with your theme.",
             false,
             self.accents(settings.accent, cx),
             cx,
-        ));
-
+        );
         let animations = row(
             "Animations",
             "System uses your Windows setting.",
@@ -725,17 +790,23 @@ impl SettingsView {
             cx,
         );
         let size = row(
-            "Size",
+            "Text size",
             "Applies to every window, including Spotlight and forms.",
             false,
             size_picker,
             cx,
         );
-        vec![
-            section("Theme", theme, cx).into_any_element(),
-            section("Text", vec![font, size], cx).into_any_element(),
-            section("Effects", vec![animations], cx).into_any_element(),
-        ]
+        // The themes take the most room, so they come after everything else.
+        let mut sections =
+            vec![group(vec![mode, accent, font, size, animations]).into_any_element()];
+        // Only the themes that can be in use.
+        if settings.theme != ThemePref::Dark {
+            sections.push(self.themes(ThemeMode::Light, &settings.light_theme, cx));
+        }
+        if settings.theme != ThemePref::Light {
+            sections.push(self.themes(ThemeMode::Dark, &settings.dark_theme, cx));
+        }
+        sections
     }
 
     /// A grid of the themes for `mode` to pick from, each drawn in its own colors.
@@ -747,10 +818,8 @@ impl SettingsView {
         };
         let current = palette::find(themes, current).id;
         v_flex()
-            .px_5()
-            .py_4()
-            .gap_3()
-            .child(label(title))
+            .gap_4()
+            .child(heading(title, cx))
             .child(
                 div()
                     .grid()
@@ -844,13 +913,13 @@ impl SettingsView {
             }
         };
         let scope = row("Works in", scope_text, false, mode_picker, cx);
-        // The apps belong to the choice above them, so they share its row.
-        let scope = v_flex()
-            .child(scope)
-            .when(settings.hotkey_mode != HotkeyMode::Everywhere, |d| {
-                d.child(div().px_5().pb_4().child(hotkey_apps(settings, cx)))
-            })
-            .into_any_element();
+        let apps = (settings.hotkey_mode != HotkeyMode::Everywhere).then(|| {
+            div()
+                .py_2()
+                .child(hotkey_apps(settings, cx))
+                .into_any_element()
+        });
+        let scope = with_options(scope, apps.into_iter().collect());
 
         let rows = vec![
             row("Keys", hotkey_text, hotkey_error, hotkey_button, cx),
@@ -859,7 +928,7 @@ impl SettingsView {
         section("Hotkey", rows, cx).into_any_element()
     }
 
-    fn layout(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
+    fn spotlight_window(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.clone();
         let position_picker = segmented(
             "position",
@@ -912,7 +981,7 @@ impl SettingsView {
                 cx,
             ),
         ];
-        card(rows, cx).into_any_element()
+        section("Window", rows, cx).into_any_element()
     }
 
     fn forms(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
@@ -995,9 +1064,9 @@ fn ai_tools(store: &Entity<Store>, settings: &Settings, cx: &App) -> AnyElement 
             .on_click(move |&checked, _, cx| {
                 change(&store, |s| s.allow_ai_tool(tool.id, checked), cx)
             });
-        row(tool.title, tool.description, false, allowed, cx)
+        option_row(tool.title, tool.description, false, allowed, cx)
     });
-    section("What AI apps can do", rows.collect(), cx).into_any_element()
+    section("Tools", rows.collect(), cx).into_any_element()
 }
 
 /// Copies what the user gives an AI app to connect it.
@@ -1039,13 +1108,14 @@ fn edge_tab(settings: &Settings, cx: &App) -> AnyElement {
     let enabled = Switch::new("edge-tab")
         .checked(settings.edge_tab)
         .on_click(|&checked, _, cx| state::change_edge_tab(|s| s.edge_tab = checked, cx));
-    let mut rows = vec![row(
-        "Enable",
+    let enabled = row(
+        "Show the tab",
         "Adds a small tab at the edge of your screen. Click it to open Spotlight. It hides when an app is fullscreen.",
         false,
         enabled,
         cx,
-    )];
+    );
+    let mut options = Vec::new();
     if settings.edge_tab {
         let look = segmented(
             "tab-look",
@@ -1057,14 +1127,14 @@ fn edge_tab(settings: &Settings, cx: &App) -> AnyElement {
             |look, cx| state::change_edge_tab(|s| s.edge_tab_look = look, cx),
             cx,
         );
-        rows.push(row(
+        options.push(option_row(
             "Style",
             "Bookmark sits against the edge. Button sits just off it.",
             false,
             look,
             cx,
         ));
-        rows.push(row(
+        options.push(option_row(
             "Position",
             "Pick a spot, or drag the tab along any edge of the screen.",
             false,
@@ -1073,7 +1143,7 @@ fn edge_tab(settings: &Settings, cx: &App) -> AnyElement {
         ));
         let screens = yadda_win::screens();
         if screens.len() > 1 {
-            rows.push(row(
+            options.push(option_row(
                 "Screen",
                 "If this screen isn't connected, the tab moves to your main one.",
                 false,
@@ -1082,7 +1152,8 @@ fn edge_tab(settings: &Settings, cx: &App) -> AnyElement {
             ));
         }
     }
-    section("Edge tab", rows, cx).into_any_element()
+    let tab = with_options(enabled, options);
+    section("Edge tab", vec![tab], cx).into_any_element()
 }
 
 /// The edges and corners to pick from. Dragged somewhere along an edge, the tab counts as on
@@ -1315,33 +1386,91 @@ fn theme_tile(
         )
 }
 
+/// Checking for a newer version, now and by itself.
+// TODO: none of it works yet; the controls only say so.
+fn updates(cx: &App) -> [AnyElement; 2] {
+    let check = Button::new("check-for-updates")
+        .label("Check")
+        .outline()
+        .small()
+        .on_click(|_, window, cx| not_ready(window, cx));
+    let automatic = Switch::new("automatic-updates")
+        .checked(false)
+        .on_click(|_, window, cx| not_ready(window, cx));
+    [
+        row(
+            "Check for updates",
+            "You haven't checked for updates yet.",
+            false,
+            check,
+            cx,
+        ),
+        row(
+            "Check automatically",
+            "Tells you when there's a new version.",
+            false,
+            automatic,
+            cx,
+        ),
+    ]
+}
+
+fn not_ready(window: &mut Window, cx: &mut App) {
+    window.push_notification(Notification::info("This doesn't work yet."), cx);
+}
+
+/// The app icon, laid out as in `branding/kit/icons/app-icon.svg`.
+fn app_icon(size: f32) -> impl IntoElement {
+    // A length in that file, which is 256 by 256.
+    let at = |v: f32| em(v * size / 256.);
+    div()
+        .relative()
+        .flex_none()
+        .size(at(256.))
+        .rounded(at(56.))
+        .bg(color(palette::YELLOW))
+        .child(
+            // The bird, with the margin its own file has.
+            svg()
+                .path("logo/symbol.svg")
+                .absolute()
+                .left(at(39.3))
+                .top(at(39.3))
+                .size(at(177.4))
+                .text_color(color(palette::INK)),
+        )
+}
+
 /// The name of a setting.
 fn label(text: &'static str) -> impl IntoElement {
     div().text_sm().font_weight(FontWeight::MEDIUM).child(text)
 }
 
-/// A card of rows with a heading above it.
-fn section(title: &'static str, rows: Vec<AnyElement>, cx: &App) -> impl IntoElement {
-    let heading = div().px_1().font_weight(FontWeight::SEMIBOLD).child(title);
-    v_flex().gap_3().child(heading).child(card(rows, cx))
+/// The name of a part of a page, over a line.
+fn heading(title: &'static str, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .pb_2()
+        .border_b_1()
+        .border_color(cx.theme().border.opacity(0.6))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title)
 }
 
-/// A rounded group of rows. On its own where a heading would only repeat what's in it.
-fn card(rows: Vec<AnyElement>, cx: &App) -> impl IntoElement + use<> {
-    let border = cx.theme().border.opacity(0.6);
+/// Settings under a heading.
+fn section(title: &'static str, rows: Vec<AnyElement>, cx: &App) -> impl IntoElement + use<> {
     v_flex()
-        .rounded_xl()
-        .border_1()
-        .border_color(border)
-        .children(rows.into_iter().enumerate().map(|(i, row)| {
-            div()
-                .when(i > 0, |d| d.border_t_1().border_color(border))
-                .child(row)
-        }))
+        .gap_1()
+        .child(heading(title, cx))
+        .child(group(rows))
 }
 
-/// One setting: name and description on the left, its control on the right, or below them where
-/// there's no room.
+/// Settings that go together. On its own at the top of a page, where a heading would only repeat
+/// the page's title.
+fn group(rows: Vec<AnyElement>) -> impl IntoElement + use<> {
+    v_flex().children(rows)
+}
+
+/// One setting.
 fn row(
     name: &'static str,
     description: impl Into<SharedString>,
@@ -1349,10 +1478,47 @@ fn row(
     control: impl IntoElement,
     cx: &App,
 ) -> AnyElement {
+    setting(label(name), description, description_is_error, control, cx)
+        .py_3()
+        .into_any_element()
+}
+
+/// A smaller setting: one that belongs to another, or one of a list of the same kind.
+fn option_row(
+    name: &'static str,
+    description: impl Into<SharedString>,
+    description_is_error: bool,
+    control: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
+    let name = div().text_sm().child(name);
+    setting(name, description, description_is_error, control, cx)
+        .py_2()
+        .into_any_element()
+}
+
+/// A setting with those that belong to it set in below.
+fn with_options(setting: AnyElement, options: Vec<AnyElement>) -> AnyElement {
+    if options.is_empty() {
+        return setting;
+    }
+    v_flex()
+        .child(setting)
+        .child(v_flex().mb_3().pl_4().children(options))
+        .into_any_element()
+}
+
+/// Name and description on the left, the control on the right, or below them where there's no
+/// room.
+fn setting(
+    name: impl IntoElement,
+    description: impl Into<SharedString>,
+    description_is_error: bool,
+    control: impl IntoElement,
+    cx: &App,
+) -> gpui::Div {
     let theme = cx.theme();
     h_flex()
-        .px_5()
-        .py_4()
         .flex_wrap()
         .gap_x_8()
         .gap_y_3()
@@ -1361,7 +1527,7 @@ fn row(
                 .flex_1()
                 .min_w(em(200.))
                 .gap_0p5()
-                .child(label(name))
+                .child(name)
                 .child(
                     div()
                         .text_xs()
@@ -1374,7 +1540,6 @@ fn row(
                 ),
         )
         .child(div().flex_none().child(control))
-        .into_any_element()
 }
 
 /// A segmented control: one pill per option, the current one raised.
@@ -1421,25 +1586,34 @@ impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.store.read(cx).settings().clone();
         let (scroll_id, sections) = match self.area {
-            Area::Shortcuts => (
-                "shortcuts",
-                vec![self.hotkey(&settings, cx), edge_tab(&settings, cx)],
-            ),
-            Area::Layout => ("layout", vec![self.layout(&settings, cx)]),
-            Area::Inserting => (
-                "inserting",
-                vec![self.forms(&settings, cx), self.inserting(&settings, cx)],
+            Area::General => (
+                "general",
+                vec![
+                    group(vec![
+                        self.startup(&settings, cx),
+                        self.inserting(&settings, cx),
+                    ])
+                    .into_any_element(),
+                    self.forms(&settings, cx),
+                ],
             ),
             Area::Appearance => ("appearance", self.appearance(&settings, cx)),
+            Area::Spotlight => (
+                "spotlight",
+                vec![
+                    self.hotkey(&settings, cx),
+                    self.spotlight_window(&settings, cx),
+                    edge_tab(&settings, cx),
+                ],
+            ),
             Area::Data => (
                 "data",
-                vec![self.import_export(cx), self.backup(cx), self.storage(cx)],
+                vec![self.backup(cx), self.import_export(cx), self.storage(cx)],
             ),
             Area::Ai => ("ai", self.ai(&settings, cx)),
-            Area::System => ("system", vec![self.startup(&settings, cx), self.about(cx)]),
+            Area::About => ("about", self.about(cx)),
         };
         let header = v_flex()
-            .px_1()
             .gap_1()
             .child(
                 div()
@@ -1471,7 +1645,8 @@ impl Render for SettingsView {
                         .pt_8()
                         .pb_12()
                         .gap_8()
-                        .child(header)
+                        // This one has the app's icon and name instead.
+                        .when(self.area != Area::About, |d| d.child(header))
                         .children(sections),
                 ),
         )

@@ -50,7 +50,7 @@ pub fn back_up(
         .spawn(cx, async move |cx| {
             let note = match backing_up.await {
                 Ok(Done::Saved { had_backups: true }) if is_new => Notification::success(
-                    "Backed up. This place also has older backups, which you can restore.",
+                    "Backed up. This folder also has older backups, which you can restore.",
                 ),
                 Ok(Done::Saved { .. }) => Notification::success("Your snippets are backed up."),
                 Ok(Done::Unchanged) => {
@@ -78,7 +78,7 @@ pub fn restore(backups: &Entity<Backups>, place: Place, window: &mut Window, cx:
                         restore_dialog(backups, place, found, window, cx);
                         return;
                     }
-                    Ok(_) => Notification::info("There are no backups in this place yet."),
+                    Ok(_) => Notification::info("There are no backups in this folder yet."),
                     Err(e) => Notification::error(e),
                 };
                 window.push_notification(note, cx);

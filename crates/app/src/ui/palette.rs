@@ -12,7 +12,9 @@ use crate::settings::Accent;
 pub const DEFAULT: &str = "default";
 
 /// The brand's main color. Too pale for text and lines on light backgrounds; those are amber.
-const YELLOW: u32 = 0xffc53d;
+pub const YELLOW: u32 = 0xffc53d;
+/// The brand's near-black, for the bird on [`YELLOW`].
+pub const INK: u32 = 0x211a14;
 const AMBER: u32 = 0x8a5a00;
 
 /// A theme's colors, as 0xRRGGBB.
