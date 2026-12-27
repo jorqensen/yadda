@@ -36,6 +36,9 @@ Module docs (`//!`) explain each part; read those first.
   otherwise in `%APPDATA%\Yadda`. Copies of them go in `backups`. Snippet bodies are stored as `{{…}}` text. Ids are
   random UUIDs. The library's format stays version 1 until the first release; from then on, older files must keep
   loading. A file that's newer or can't be read stops the start, so it's never saved over.
+- **Sharing.** A snippet, a folder or everything is exported to a `.yadda` file, in the same format as the library.
+  Importing only adds copies, never into the user's own folders: names that clash get a number, and what's already
+  there in full is skipped.
 
 ## Stack
 
@@ -74,4 +77,4 @@ Module docs (`//!`) explain each part; read those first.
 
 ## Not done yet
 
-Installer and portable build, code signing, the final default hotkey, import/export, and scripting.
+Installer and portable build, code signing, the final default hotkey, syncing, and scripting.

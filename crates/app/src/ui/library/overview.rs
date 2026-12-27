@@ -16,9 +16,10 @@ use super::paper::{self, Emblem, Tones};
 use super::{Library, chips};
 use crate::id::Id;
 use crate::settings::LibraryView;
+use crate::store::share::Selection;
 use crate::store::{FolderRecord, SnippetRecord};
-use crate::ui::em;
 use crate::ui::icons::AppIcon;
+use crate::ui::{em, share};
 
 /// The list stays readable on a wide window.
 const MAX_W: f32 = 960.;
@@ -264,7 +265,7 @@ impl Library {
                 .into_any_element()
         } else {
             let library = cx.entity().downgrade();
-            new.tooltip("New snippet or folder")
+            new.tooltip("New snippet or folder, or import")
                 .dropdown_menu(move |menu, _, _| new_menu(menu, &library))
                 .into_any_element()
         };
@@ -646,7 +647,8 @@ fn snippet_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let (copy, target, delete) = (library.clone(), library.clone(), library.clone());
+    let (copy, target) = (library.clone(), library.clone());
+    let (export, delete) = (library.clone(), library.clone());
     menu.item(
         PopupMenuItem::new("Duplicate")
             .icon(AppIcon::Copy)
@@ -660,6 +662,15 @@ fn snippet_menu(
         window,
         cx,
         move |menu, _, cx| move_menu(menu, id, &target, cx),
+    )
+    .item(
+        PopupMenuItem::new("Export…")
+            .icon(AppIcon::Upload)
+            .on_click(move |_, window, cx| {
+                let _ = export.update(cx, |lib, cx| {
+                    share::export(&lib.store, Selection::Snippet(id), window, cx)
+                });
+            }),
     )
     .separator()
     .item(
@@ -773,9 +784,9 @@ fn count_label(count: usize) -> String {
     }
 }
 
-/// What can be made at the top level.
+/// What can be made or added at the top level.
 fn new_menu(menu: PopupMenu, library: &WeakEntity<Library>) -> PopupMenu {
-    let (snippet, folder) = (library.clone(), library.clone());
+    let (snippet, folder, import) = (library.clone(), library.clone(), library.clone());
     menu.item(
         PopupMenuItem::new("New snippet")
             .icon(AppIcon::FileText)
@@ -788,6 +799,14 @@ fn new_menu(menu: PopupMenu, library: &WeakEntity<Library>) -> PopupMenu {
             .icon(AppIcon::FolderPlus)
             .on_click(move |_, window, cx| {
                 let _ = folder.update(cx, |lib, cx| lib.folder_dialog(None, false, window, cx));
+            }),
+    )
+    .separator()
+    .item(
+        PopupMenuItem::new("Import…")
+            .icon(AppIcon::Download)
+            .on_click(move |_, window, cx| {
+                let _ = import.update(cx, |lib, cx| share::import(&lib.store, window, cx));
             }),
     )
 }
@@ -811,6 +830,11 @@ fn folder_menu(menu: PopupMenu, id: Id, library: &WeakEntity<Library>) -> PopupM
     menu.item(
         PopupMenuItem::new("Rename…").on_click(action(|lib, id, window, cx| {
             lib.folder_dialog(Some(id), false, window, cx)
+        })),
+    )
+    .item(
+        PopupMenuItem::new("Export…").on_click(action(|lib, id, window, cx| {
+            share::export(&lib.store, Selection::Folder(id), window, cx)
         })),
     )
     .separator()

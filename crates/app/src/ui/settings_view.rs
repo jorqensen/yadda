@@ -22,12 +22,14 @@ use yadda_win::{Edge, Hotkey, HotkeyError, Screen, Shell, TabSpot};
 use super::em;
 use super::icons::AppIcon;
 use super::palette::{self, Palette, color};
+use super::share;
 use crate::settings::{
     Accent, Animations, FormPosition, HotkeyMode, InsertMethod, SearchPosition, Settings, TabLook,
     TextSize, ThemePref, apply_autostart,
 };
 use crate::state::{self, AppState, SetHotkeyError};
 use crate::store::Store;
+use crate::store::share::Selection;
 
 type Fonts = SelectState<SearchableVec<SharedString>>;
 
@@ -339,6 +341,7 @@ impl SettingsView {
         let data_dir = store.data_dir().to_owned();
         let data_dir_text = data_dir.display().to_string();
         let missing = store.missing_examples().len();
+        let empty = store.snippets().is_empty() && store.folders().is_empty();
 
         let open_dir = Button::new("open-data-dir")
             .icon(AppIcon::FolderOpen)
@@ -353,6 +356,23 @@ impl SettingsView {
                     log::warn!("couldn't open the data folder: {e}");
                 }
             });
+
+        let store = self.store.clone();
+        let export = Button::new("export-all")
+            .icon(AppIcon::Upload)
+            .label("Export")
+            .outline()
+            .small()
+            .disabled(empty)
+            .on_click(move |_, window, cx| share::export(&store, Selection::All, window, cx));
+
+        let store = self.store.clone();
+        let import = Button::new("import")
+            .icon(AppIcon::Download)
+            .label("Import")
+            .outline()
+            .small()
+            .on_click(move |_, window, cx| share::import(&store, window, cx));
 
         let store = self.store.clone();
         let restore = Button::new("restore-examples")
@@ -385,9 +405,28 @@ impl SettingsView {
         };
 
         let folder = row("Saved in", data_dir_text, false, open_dir, cx);
+        let export = row(
+            "Export all snippets",
+            "Saves your snippets and folders to one file, for another PC or as a backup.",
+            false,
+            export,
+            cx,
+        );
+        let import = row(
+            "Import snippets",
+            "Adds the snippets from a Yadda file. The ones you have won't change.",
+            false,
+            import,
+            cx,
+        );
         let examples = row("Example snippets", restore_text, false, restore, cx);
         let everything = row("Delete all snippets", erase_text, erase_failed, erase, cx);
-        section("Snippets", vec![folder, examples, everything], cx).into_any_element()
+        section(
+            "Snippets",
+            vec![folder, export, import, examples, everything],
+            cx,
+        )
+        .into_any_element()
     }
 
     fn confirm_erase(&mut self, window: &mut Window, cx: &mut Context<Self>) {

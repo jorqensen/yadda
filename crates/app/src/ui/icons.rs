@@ -13,6 +13,7 @@ pub enum AppIcon {
     Copy,
     CornerDownLeft,
     CornerDownRight,
+    Download,
     FileText,
     Folder,
     FolderOpen,
@@ -36,6 +37,7 @@ pub enum AppIcon {
     TextCursorInput,
     Trash,
     Type,
+    Upload,
 }
 
 impl IconNamed for AppIcon {
@@ -49,6 +51,7 @@ impl IconNamed for AppIcon {
             AppIcon::Copy => "copy",
             AppIcon::CornerDownLeft => "corner-down-left",
             AppIcon::CornerDownRight => "corner-down-right",
+            AppIcon::Download => "download",
             AppIcon::FileText => "file-text",
             AppIcon::Folder => "folder",
             AppIcon::FolderOpen => "folder-open",
@@ -72,6 +75,7 @@ impl IconNamed for AppIcon {
             AppIcon::TextCursorInput => "text-cursor-input",
             AppIcon::Trash => "trash",
             AppIcon::Type => "type",
+            AppIcon::Upload => "upload",
         };
         format!("icons/{name}.svg").into()
     }

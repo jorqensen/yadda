@@ -8,6 +8,8 @@
 //! A file that can't be read, or that a newer Yadda wrote, stops Yadda from starting: going
 //! on without it would end in saving over it.
 
+pub mod share;
+
 use std::fmt;
 use std::fs;
 use std::io;
@@ -193,7 +195,7 @@ pub struct FolderRecord {
 }
 
 #[derive(Serialize, Deserialize)]
-struct LibraryFile {
+pub struct LibraryFile {
     version: u32,
     folders: Vec<FolderRecord>,
     snippets: Vec<SnippetRecord>,

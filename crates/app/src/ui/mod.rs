@@ -7,6 +7,7 @@ pub mod library;
 pub mod main_window;
 pub mod palette;
 pub mod settings_view;
+pub mod share;
 
 pub mod spotlight;
 pub mod tag_editor;
