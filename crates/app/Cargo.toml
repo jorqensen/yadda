@@ -3,6 +3,8 @@ name = "yadda-app"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+# `cargo run` in the workspace, which has more programs.
+default-run = "yadda"
 
 [[bin]]
 name = "yadda"

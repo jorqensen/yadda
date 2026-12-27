@@ -18,6 +18,7 @@ crates/
   core/   yadda-core   Pure Rust, no Windows dependencies: placeholder parser, rendering, fuzzy search.
                        The grammar is documented in lib.rs.
   win/    yadda-win    All Win32: injection, focus, caret, hotkey, tray, edge tab, screens, popups.
+  mcp/    yadda-mcp    `yadda-mcp.exe`, which AI apps start: passes messages between them and Yadda.
   app/    yadda-app    The binary: store, settings and the UI (`src/ui`).
 ```
 
@@ -41,6 +42,10 @@ Module docs (`//!`) explain each part; read those first.
   there in full is skipped.
 - **Backups.** One way, to any number of places the user adds. A kind of place is a `Driver` in `backup/`: list, read,
   write and delete a file. When to back up, what to keep and restoring are shared.
+- **AI apps.** Optional, off by default. AI apps start `yadda-mcp.exe`, which connects to a pipe that Yadda only has
+  open while this is on, and quits when the pipe closes. Yadda speaks the protocol (MCP) itself, in `mcp`, and uses the
+  store on the UI thread. The user allows each tool on its own; those that change something start out
+  off. There are none to delete or insert.
 
 ## Stack
 

@@ -4,11 +4,12 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, IntoElement, KeystrokeEvent, SharedString,
-    Subscription, Window, div, prelude::*, relative,
+    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, IntoElement, KeystrokeEvent,
+    SharedString, Subscription, Window, div, prelude::*, relative,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::notification::Notification;
 use gpui_component::searchable_list::SearchableVec;
 use gpui_component::select::{Select, SelectEvent, SelectState};
 use gpui_component::switch::Switch;
@@ -26,6 +27,7 @@ use super::palette::{self, Palette, color};
 use super::share;
 use crate::backup::{Backups, DAYS_KEPT, Place};
 use crate::logger;
+use crate::mcp;
 use crate::settings::{
     Accent, Animations, FormPosition, HotkeyMode, InsertMethod, SearchPosition, Settings, TabLook,
     TextSize, ThemePref, apply_autostart,
@@ -54,6 +56,8 @@ enum Area {
     Appearance,
     /// The snippets on disk: moving them in and out, and where they are.
     Data,
+    /// What AI apps can do with the snippets.
+    Ai,
     /// How Yadda runs on this PC, and about Yadda.
     System,
 }
@@ -64,7 +68,10 @@ impl Area {
             "Spotlight",
             &[Self::Shortcuts, Self::Layout, Self::Inserting],
         ),
-        ("General", &[Self::Appearance, Self::Data, Self::System]),
+        (
+            "General",
+            &[Self::Appearance, Self::Data, Self::Ai, Self::System],
+        ),
     ];
 
     fn icon(self) -> AppIcon {
@@ -74,6 +81,7 @@ impl Area {
             Self::Inserting => AppIcon::TextCursorInput,
             Self::Appearance => AppIcon::Palette,
             Self::Data => AppIcon::HardDrive,
+            Self::Ai => AppIcon::Bot,
             Self::System => AppIcon::Monitor,
         }
     }
@@ -85,6 +93,7 @@ impl Area {
             Self::Inserting => "Inserting",
             Self::Appearance => "Appearance",
             Self::Data => "Data",
+            Self::Ai => "AI",
             Self::System => "System",
         }
     }
@@ -96,6 +105,7 @@ impl Area {
             Self::Inserting => "How forms open, and how snippets get into your app.",
             Self::Appearance => "How Yadda looks in all its windows.",
             Self::Data => "Move, share and back up your snippets.",
+            Self::Ai => "Let AI apps like Claude find and write snippets for you.",
             Self::System => "How Yadda runs on this PC, and which version you have.",
         }
     }
@@ -383,6 +393,39 @@ impl SettingsView {
             cx,
         );
         section("About", vec![version, source, log], cx).into_any_element()
+    }
+
+    /// Whether AI apps can use the snippets; what they can do and how to connect one only while
+    /// they can.
+    fn ai(&self, settings: &Settings, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let enabled = Switch::new("ai")
+            .checked(settings.ai)
+            .on_click(|&checked, _, cx| state::set_ai(checked, cx));
+        let (enabled_text, failed) = match state::ai_error(cx) {
+            Some(error) => (
+                format!("AI apps can't connect. Turn this off and on to try again. {error}"),
+                true,
+            ),
+            None => (
+                "What they read is sent to the company behind the AI. They can never delete your snippets.".to_owned(),
+                false,
+            ),
+        };
+        let mut rows = vec![row(
+            "Let AI apps use my snippets",
+            enabled_text,
+            failed,
+            enabled,
+            cx,
+        )];
+        if settings.ai {
+            rows.push(connect_ai(cx));
+        }
+        let mut sections = vec![card(rows, cx).into_any_element()];
+        if settings.ai {
+            sections.push(ai_tools(&self.store, settings, cx));
+        }
+        sections
     }
 
     fn import_export(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -943,6 +986,54 @@ fn change(store: &Entity<Store>, f: impl FnOnce(&mut Settings), cx: &mut App) {
     store.update(cx, |store, cx| store.update_settings(f, cx));
 }
 
+/// Everything AI apps can do, each allowed on its own.
+fn ai_tools(store: &Entity<Store>, settings: &Settings, cx: &App) -> AnyElement {
+    let rows = mcp::TOOLS.iter().map(|tool| {
+        let store = store.clone();
+        let allowed = Switch::new(tool.id)
+            .checked(settings.ai_allows(tool.id))
+            .on_click(move |&checked, _, cx| {
+                change(&store, |s| s.allow_ai_tool(tool.id, checked), cx)
+            });
+        row(tool.title, tool.description, false, allowed, cx)
+    });
+    section("What AI apps can do", rows.collect(), cx).into_any_element()
+}
+
+/// Copies what the user gives an AI app to connect it.
+fn connect_ai(cx: &App) -> AnyElement {
+    let exe = mcp::exe();
+    let text = if exe.is_some() {
+        "Copy the setup and add it to the app's MCP settings, then restart the app. You only do this once for each app."
+    } else {
+        "yadda-mcp.exe is missing from the folder Yadda is in. Install Yadda again to get it back."
+    };
+    let missing = exe.is_none();
+    let copy = Button::new("copy-ai-setup")
+        .icon(AppIcon::Copy)
+        .label("Copy setup")
+        .outline()
+        .small()
+        .dropdown_caret(true)
+        .disabled(missing)
+        .dropdown_menu(move |menu, _, _| {
+            let Some(exe) = &exe else {
+                return menu;
+            };
+            let setups = [
+                ("For Claude Desktop, Cursor and similar", mcp::config(exe)),
+                ("For Claude Code", mcp::claude_code_command(exe)),
+            ];
+            setups.into_iter().fold(menu, |menu, (name, setup)| {
+                menu.item(PopupMenuItem::new(name).on_click(move |_, window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(setup.clone()));
+                    window.push_notification(Notification::success("Setup copied."), cx);
+                }))
+            })
+        });
+    row("Connect an app", text, missing, copy, cx)
+}
+
 /// The tab on the screen edge; how it looks and where it is only while it's on.
 fn edge_tab(settings: &Settings, cx: &App) -> AnyElement {
     let enabled = Switch::new("edge-tab")
@@ -1344,6 +1435,7 @@ impl Render for SettingsView {
                 "data",
                 vec![self.import_export(cx), self.backup(cx), self.storage(cx)],
             ),
+            Area::Ai => ("ai", self.ai(&settings, cx)),
             Area::System => ("system", vec![self.startup(&settings, cx), self.about(cx)]),
         };
         let header = v_flex()

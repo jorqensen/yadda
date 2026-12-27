@@ -1,11 +1,12 @@
 //! App-wide state on the UI thread, and the actions the tray and windows share.
 
+use std::io;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
 use gpui::{
-    App, AsyncApp, Bounds, Entity, Global, Hsla, Rgba, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowOptions, font, prelude::*, px, size,
+    App, AsyncApp, Bounds, Context, Entity, Global, Hsla, Rgba, TitlebarOptions, Window,
+    WindowBounds, WindowHandle, WindowOptions, font, prelude::*, px, size,
 };
 use gpui_component::{Root, Theme, ThemeMode, ThemeRegistry};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -13,10 +14,12 @@ use yadda_win::{EdgeTab, Hotkey, HotkeyError, Shell, ShellEvent, TabEvent, TabSt
 
 use crate::backup::Backups;
 use crate::engine::Command;
+use crate::id::Id;
+use crate::mcp;
 use crate::settings::{Animations, Settings, ThemePref};
 use crate::store::Store;
 use crate::ui::form::{self, Form};
-use crate::ui::library::Page;
+use crate::ui::library::{Library, Page};
 use crate::ui::main_window::MainWindow;
 use crate::ui::palette::{self, Palette};
 
@@ -30,6 +33,8 @@ pub struct AppState {
     /// Only while it's turned on and the app isn't paused.
     edge_tab: Option<EdgeTab>,
     paused: bool,
+    /// Only while AI apps are turned on. An error if that didn't work.
+    ai: Option<io::Result<mcp::Server>>,
     main_window: Option<WindowHandle<Root>>,
     /// The pre-created placeholder form; set once its window exists.
     pub form: Option<WindowHandle<Root>>,
@@ -56,6 +61,7 @@ impl AppState {
             toggle_search,
             edge_tab: None,
             paused: false,
+            ai: None,
             main_window: None,
             form: None,
             system_reduces_motion: cx.reduce_motion(),
@@ -83,6 +89,62 @@ pub fn change_edge_tab(f: impl FnOnce(&mut Settings), cx: &mut App) {
     let store = cx.global::<AppState>().store.clone();
     store.update(cx, |store, cx| store.update_settings(f, cx));
     sync_edge_tab(cx);
+}
+
+/// Turns AI apps on or off, and saves it.
+pub fn set_ai(enabled: bool, cx: &mut App) {
+    let store = cx.global::<AppState>().store.clone();
+    store.update(cx, |store, cx| {
+        store.update_settings(|s| s.ai = enabled, cx)
+    });
+    sync_ai(cx);
+}
+
+/// Starts or stops serving AI apps to match the settings.
+pub fn sync_ai(cx: &mut App) {
+    let enabled = cx.global::<AppState>().store.read(cx).settings().ai;
+    // Stopped before it's started again: there can only be one.
+    cx.global_mut::<AppState>().ai = None;
+    if enabled {
+        let server = mcp::Server::start(cx);
+        if let Err(e) = &server {
+            log::error!("couldn't start serving AI apps: {e}");
+        }
+        cx.global_mut::<AppState>().ai = Some(server);
+    }
+}
+
+/// Why AI apps can't connect though they're turned on.
+pub fn ai_error(cx: &App) -> Option<String> {
+    match &cx.global::<AppState>().ai {
+        Some(Err(e)) => Some(e.to_string()),
+        _ => None,
+    }
+}
+
+/// Whether the main window has changes to the snippet `id` that aren't saved.
+pub fn is_being_edited(id: Id, cx: &mut App) -> bool {
+    with_library(|library, _, cx| library.is_editing(id, cx), cx).unwrap_or(false)
+}
+
+/// Shows the snippet `id` as it's saved now, if it's open in the main window.
+pub fn reload_snippet(id: Id, cx: &mut App) {
+    with_library(|library, window, cx| library.reload(id, window, cx), cx);
+}
+
+/// Runs `f` if the main window is open.
+fn with_library<R>(
+    f: impl FnOnce(&mut Library, &mut Window, &mut Context<Library>) -> R,
+    cx: &mut App,
+) -> Option<R> {
+    let handle = cx.global::<AppState>().main_window?;
+    let done = handle.update(cx, |root, window, cx| {
+        let view = root.view().clone().downcast::<MainWindow>().ok()?;
+        let library = view.read(cx).library().clone();
+        Some(library.update(cx, |library, cx| f(library, window, cx)))
+    });
+    // Fails once the window was closed.
+    done.ok().flatten()
 }
 
 /// Creates, updates or removes the edge tab to match the settings and theme.

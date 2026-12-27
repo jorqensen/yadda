@@ -5,6 +5,7 @@ use gpui_component::IconNamed;
 
 #[derive(Debug, Clone, Copy)]
 pub enum AppIcon {
+    Bot,
     Braces,
     Calendar,
     ChevronDown,
@@ -43,6 +44,7 @@ pub enum AppIcon {
 impl IconNamed for AppIcon {
     fn path(self) -> SharedString {
         let name = match self {
+            AppIcon::Bot => "bot",
             AppIcon::Braces => "braces",
             AppIcon::Calendar => "calendar",
             AppIcon::ChevronDown => "chevron-down",

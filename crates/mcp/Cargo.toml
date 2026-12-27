@@ -1,0 +1,8 @@
+[package]
+name = "yadda-mcp"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+yadda-win = { version = "0.1.0", path = "../win" }

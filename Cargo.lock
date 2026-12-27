@@ -6627,6 +6627,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "yadda-mcp"
+version = "0.1.0"
+dependencies = [
+ "yadda-win",
+]
+
+[[package]]
 name = "yadda-win"
 version = "0.1.0"
 dependencies = [

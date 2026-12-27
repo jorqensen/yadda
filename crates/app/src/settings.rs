@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use yadda_win::{Edge, Hotkey, HotkeyScope, Options, Strategy, TabPlace, TabShape, TabSpot};
 
 use crate::backup::Place;
+use crate::mcp::TOOLS;
 use crate::ui::palette::DEFAULT;
 
 /// Deliberately obscure while in development; the real default is decided before release.
@@ -65,6 +66,10 @@ pub struct Settings {
     pub preferred_language: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub backup_places: Vec<Place>,
+    /// Whether AI apps can connect.
+    pub ai: bool,
+    /// The ids of the tools they may use, from `mcp::TOOLS`.
+    pub ai_tools: Vec<String>,
 }
 
 impl Default for Settings {
@@ -96,6 +101,12 @@ impl Default for Settings {
             start_with_windows: false,
             preferred_language: None,
             backup_places: Vec::new(),
+            ai: false,
+            ai_tools: TOOLS
+                .iter()
+                .filter(|t| !t.changes)
+                .map(|t| t.id.to_owned())
+                .collect(),
         }
     }
 }
@@ -275,6 +286,18 @@ impl Settings {
         }
     }
 
+    /// Whether AI apps may use the tool `id`.
+    pub fn ai_allows(&self, id: &str) -> bool {
+        self.ai_tools.iter().any(|t| t == id)
+    }
+
+    pub fn allow_ai_tool(&mut self, id: &str, allowed: bool) {
+        self.ai_tools.retain(|t| t != id);
+        if allowed {
+            self.ai_tools.push(id.to_owned());
+        }
+    }
+
     pub fn tab_spot(&self) -> TabSpot {
         TabSpot {
             edge: match self.edge_tab_edge {
@@ -366,6 +389,7 @@ mod tests {
         assert!(!s.form_always_on_top);
         assert_eq!(s.library_view, LibraryView::Grid);
         assert!(!s.edge_tab);
+        assert!(!s.ai);
     }
 
     #[test]
@@ -381,6 +405,16 @@ mod tests {
         s.hotkey_mode = HotkeyMode::Except;
         assert!(s.hotkey_apps().is_empty());
         assert_eq!(s.hotkey_scope(), HotkeyScope::Except(Vec::new()));
+    }
+
+    #[test]
+    fn ai_tools_are_allowed_one_by_one() {
+        let mut s = Settings::default();
+        assert!(s.ai_allows("get_snippet") && !s.ai_allows("update_snippet"));
+        s.allow_ai_tool("update_snippet", true);
+        s.allow_ai_tool("get_snippet", false);
+        assert!(!s.ai_allows("get_snippet") && s.ai_allows("update_snippet"));
+        assert!(!s.ai_allows("create_snippet"));
     }
 
     #[test]

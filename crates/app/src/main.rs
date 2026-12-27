@@ -5,6 +5,7 @@ mod backup;
 mod engine;
 mod id;
 mod logger;
+mod mcp;
 mod paths;
 mod settings;
 mod snippets;
@@ -151,6 +152,7 @@ fn main() -> ExitCode {
             let store = cx.new(|_| store);
             AppState::init(store.clone(), engine_tx, app_shell, toggle_search, cx);
             state::apply_appearance(cx);
+            state::sync_ai(cx);
             open_spotlight(cx, search, store);
             open_form(cx, form);
             *gpui_cx.borrow_mut() = Some(cx.to_async());

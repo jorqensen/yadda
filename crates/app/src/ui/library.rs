@@ -2142,6 +2142,19 @@ impl Library {
             || folder != record.folder
     }
 
+    /// Whether the snippet `id` is open with changes that aren't saved, or a field open in the
+    /// side panel.
+    pub fn is_editing(&self, id: Id, cx: &App) -> bool {
+        self.selected == Some(id) && (!self.panels.is_empty() || self.is_dirty(cx))
+    }
+
+    /// Shows the snippet `id` as it's saved now, if it's open.
+    pub fn reload(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected == Some(id) {
+            self.select(self.selected, window, cx);
+        }
+    }
+
     /// Saves the open snippet's name, body and folder.
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected else {
