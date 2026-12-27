@@ -7,6 +7,13 @@ edition = "2024"
 version = "0.1.0"
 license = "GPL-3.0-or-later"
 
+# Less debug info, to save disk space: backtraces keep our line numbers, but debuggers can't show variables.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "fat"
 codegen-units = 1
