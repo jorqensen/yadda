@@ -201,9 +201,7 @@ impl Library {
                 1 => "1 folder \u{b7} ".to_owned(),
                 n => format!("{n} folders \u{b7} "),
             };
-            let hotkey = store.settings().hotkey();
-            let detail = format!("{folders}{total} \u{b7} {hotkey} to insert anywhere");
-            (Emblem::Pages, detail)
+            (Emblem::Pages, format!("{folders}{total}"))
         };
         let in_folder = folder.is_some();
         let folder_id = folder.as_ref().map(|f| f.id);
