@@ -93,8 +93,20 @@ fn push_style(out: &mut String, style: &Style, with_format: bool) {
     if let Some(format) = style.format.as_ref().filter(|_| with_format) {
         push_attr(out, "format", &format.to_source());
     }
+    if style.trim {
+        push_attr(out, "trim", "yes");
+    }
+    if style.one_line {
+        push_attr(out, "oneline", "yes");
+    }
+    if let Some(max) = style.max {
+        push_attr(out, "max", &max.to_string());
+    }
     if let Some(case) = style.case {
         push_attr(out, "case", case.key());
+    }
+    if style.bullets {
+        push_attr(out, "bullets", "yes");
     }
     if let Some(add) = style.add {
         push_attr(out, "add", &add.to_source());
@@ -107,8 +119,8 @@ impl TagKind {
         let builtin = |name: &str, format: &DateFormat, default: DateFormat, add| {
             let style = Style {
                 format: (*format != default).then(|| format.clone()),
-                case: None,
                 add,
+                ..Style::default()
             };
             let mut out = format!("{{{{@{name}");
             push_style(&mut out, &style, true);
@@ -127,7 +139,11 @@ impl TagKind {
             }
             Self::Date { format, add } => builtin("date", format, DateFormat::default_date(), *add),
             Self::Time(f) => builtin("time", f, DateFormat::default_time(), None),
-            Self::Clipboard => "{{@clipboard}}".to_owned(),
+            Self::Clipboard(style) => {
+                let mut out = "{{@clipboard".to_owned();
+                push_style(&mut out, style, false);
+                out + "}}"
+            }
             Self::Cursor => "{{@cursor}}".to_owned(),
             Self::Formula(source) => format!("{{{{= {source}}}}}"),
             Self::If(source) => format!("{{{{#if {source}}}}}"),

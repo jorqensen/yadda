@@ -12,12 +12,13 @@ use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuIte
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex};
 
+use super::Library;
 use super::paper::{self, Emblem, Tones};
-use super::{Library, chips};
 use crate::id::Id;
 use crate::settings::LibraryView;
 use crate::store::share::Selection;
 use crate::store::{FolderRecord, SnippetRecord};
+use crate::ui::chips;
 use crate::ui::icons::AppIcon;
 use crate::ui::{em, share};
 

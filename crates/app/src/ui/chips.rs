@@ -5,22 +5,16 @@ use std::ops::Range;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement, Pixels, SharedString, Styled, Window,
-    div, px,
+    AnyElement, App, FontWeight, Hsla, IntoElement, ParentElement, Pixels, ShapedLine, Styled,
+    Window, div, px,
 };
 use gpui_component::input::InlineTokenContext;
-use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
-use yadda_core::expr::Rule;
-use yadda_core::{
-    Field, FieldKind, Inserts, Optional, Shift, ShiftUnit, Style, Tag, TagKind, TextCase, Texts,
-    tags_with,
-};
+use gpui_component::{ActiveTheme, Icon, Sizable, Theme, h_flex};
+use yadda_core::expr::{Condition, Rule};
+use yadda_core::{Field, FieldKind, Shift, ShiftUnit, Tag, TagKind, TextCase, tags_with};
 
-use super::body_edit;
+use super::body_edit::{self, Parts};
 use super::icons::AppIcon;
-
-/// Between a chip's name and what it says about its texts, which is shown lighter.
-const DETAIL: char = '\u{2002}';
 
 /// The kinds of chip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,8 +29,7 @@ pub enum ChipKind {
     Time,
     Clipboard,
     Cursor,
-    /// A formula or a condition that's edited as its source.
-    Advanced,
+    Formula,
     If,
     ElseIf,
     Else,
@@ -50,8 +43,22 @@ pub enum Family {
     Field,
     /// Filled in when inserting.
     Automatic,
-    /// Conditions and formulas.
+    /// Decides whether text is inserted.
     Logic,
+    /// Inserts nothing.
+    Mark,
+}
+
+impl Family {
+    /// The color of its chips, and of its icons elsewhere.
+    pub fn color(self, theme: &Theme) -> Hsla {
+        match self {
+            Self::Field => theme.blue,
+            Self::Automatic => theme.green,
+            Self::Logic => theme.magenta,
+            Self::Mark => theme.muted_foreground,
+        }
+    }
 }
 
 impl ChipKind {
@@ -64,10 +71,10 @@ impl ChipKind {
         Self::Multi,
         Self::Toggle,
     ];
-    /// What's inserted without asking, as the editor offers it.
-    pub const VALUES: [Self; 4] = [Self::Today, Self::Time, Self::Clipboard, Self::Cursor];
-    /// The fields the editor offers. A checkbox isn't one: it only decides about optional
-    /// text, so it's made and listed with that.
+    /// What's inserted without asking.
+    pub const VALUES: [Self; 3] = [Self::Clipboard, Self::Today, Self::Time];
+    /// What the form can ask for that has an answer to insert. A checkbox only decides about
+    /// other text.
     pub const FIELDS: [Self; 5] = [
         Self::Text,
         Self::Multiline,
@@ -75,17 +82,15 @@ impl ChipKind {
         Self::Select,
         Self::Multi,
     ];
-    /// Kinds filled in automatically when inserting.
-    pub const AUTOMATIC: [Self; 4] = [Self::Today, Self::Time, Self::Clipboard, Self::Cursor];
 
     pub fn of(tag: &TagKind) -> Self {
         match tag {
             TagKind::Field { field, .. } => Self::of_field(&field.kind),
             TagKind::Date { .. } => Self::Today,
             TagKind::Time(_) => Self::Time,
-            TagKind::Clipboard => Self::Clipboard,
+            TagKind::Clipboard(_) => Self::Clipboard,
             TagKind::Cursor => Self::Cursor,
-            TagKind::Formula(_) => Self::Advanced,
+            TagKind::Formula(_) => Self::Formula,
             TagKind::If(_) => Self::If,
             TagKind::ElseIf(_) => Self::ElseIf,
             TagKind::Else => Self::Else,
@@ -107,11 +112,18 @@ impl ChipKind {
     pub fn family(self) -> Family {
         if Self::FORM.contains(&self) {
             Family::Field
-        } else if Self::AUTOMATIC.contains(&self) {
+        } else if Self::VALUES.contains(&self) || self == Self::Formula {
             Family::Automatic
+        } else if self == Self::Cursor {
+            Family::Mark
         } else {
             Family::Logic
         }
+    }
+
+    /// Its icon, in its color.
+    pub fn tinted_icon(self, theme: &Theme) -> Icon {
+        Icon::new(self.icon()).text_color(self.family().color(theme))
     }
 
     pub fn is_field(self) -> bool {
@@ -135,7 +147,7 @@ impl ChipKind {
             Self::Time => AppIcon::Clock,
             Self::Clipboard => AppIcon::Clipboard,
             Self::Cursor => AppIcon::TextCursorInput,
-            Self::Advanced => AppIcon::Braces,
+            Self::Formula => AppIcon::Braces,
             Self::If => AppIcon::GitBranch,
             Self::ElseIf | Self::Else => AppIcon::CornerDownRight,
             Self::EndIf => AppIcon::CornerDownLeft,
@@ -155,11 +167,10 @@ impl ChipKind {
             Self::Time => "Current time",
             Self::Clipboard => "Clipboard",
             Self::Cursor => "Cursor position",
-            Self::Advanced => "Advanced",
-            Self::If => "Optional text",
-            Self::ElseIf => "Otherwise if",
+            Self::Formula => "Formula",
+            Self::If | Self::ElseIf => "Conditional text",
             Self::Else => "Otherwise",
-            Self::EndIf => "End of optional text",
+            Self::EndIf => "End",
         }
     }
 
@@ -176,7 +187,7 @@ impl ChipKind {
             Self::Time => "time",
             Self::Clipboard => "clipboard",
             Self::Cursor => "cursor",
-            Self::Advanced => "advanced",
+            Self::Formula => "formula",
             Self::If => "if",
             Self::ElseIf => "elif",
             Self::Else => "else",
@@ -187,9 +198,10 @@ impl ChipKind {
     fn from_key(key: &str) -> Option<Self> {
         Self::FORM
             .into_iter()
-            .chain(Self::AUTOMATIC)
+            .chain(Self::VALUES)
             .chain([
-                Self::Advanced,
+                Self::Cursor,
+                Self::Formula,
                 Self::If,
                 Self::ElseIf,
                 Self::Else,
@@ -212,25 +224,6 @@ pub fn fields(options: &[Field], tags: &[Tag]) -> Vec<Field> {
     options.iter().cloned().chain(inline).collect()
 }
 
-/// The label of the field called `name`.
-fn field_label(name: &str, fields: &[Field]) -> String {
-    fields
-        .iter()
-        .find(|f| f.name == name)
-        .map_or(name, Field::label)
-        .to_owned()
-}
-
-/// What decides about optional text, in words, e.g. `Tone is Formal`.
-fn describe_rule(rule: &Rule, fields: &[Field]) -> String {
-    let (field, op) = (field_label(&rule.field, fields), rule.op.label());
-    if rule.op.takes_value() {
-        format!("{field} {op} {}", rule.value)
-    } else {
-        format!("{field} {op}")
-    }
-}
-
 fn shorten(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_owned();
@@ -239,47 +232,65 @@ fn shorten(s: &str, max: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
-/// What a chip says: the field's label, the built-in's name, the condition in words.
-pub fn label(tag: &TagKind) -> String {
+/// What a chip says: the field's label, the built-in's name, the condition in words. `fields`
+/// are the snippet's.
+pub fn label(tag: &TagKind, fields: &[Field]) -> String {
     match tag {
         TagKind::Field { field, .. } => field.label().to_owned(),
         TagKind::Cursor => "Cursor".to_owned(),
-        TagKind::If(source) => format!("If {}", shorten(source, 40)),
-        TagKind::ElseIf(source) => format!("Otherwise if {}", shorten(source, 32)),
-        TagKind::Else => "Otherwise".to_owned(),
-        TagKind::EndIf => "End".to_owned(),
+        TagKind::If(source) => format!("If {}", in_words(source, fields)),
+        TagKind::ElseIf(source) => format!("Or if {}", in_words(source, fields)),
         other => ChipKind::of(other).name().to_owned(),
     }
 }
 
-/// [`label`], with how the answer is written there if that's not as it was given.
-pub fn chip_label(tag: &TagKind) -> String {
-    let style = match tag {
-        TagKind::Field { style, .. } if !is_silent(tag) => style.clone(),
-        TagKind::Date { add, .. } => Style {
-            add: *add,
-            ..Default::default()
-        },
-        _ => Style::default(),
+/// A condition as a sentence, e.g. `Paid is ticked`; one that's too complicated as its formula.
+fn in_words(source: &str, fields: &[Field]) -> String {
+    let Some(condition) = Condition::from_source(source) else {
+        return shorten(source, 40);
     };
-    let detail = style
-        .case
-        .map(|c| case_name(Some(c)).to_owned())
-        .or(style.add.map(describe_shift));
-    match detail {
-        Some(detail) => format!("{}{DETAIL}{detail}", label(tag)),
-        None => label(tag),
-    }
+    let say = |rule: &Rule| {
+        let field = fields.iter().find(|f| f.name == rule.field);
+        let name = shorten(field.map_or(rule.field.as_str(), Field::label), 32);
+        let value = if rule.op.takes_value() {
+            format!(" {}", shorten(&rule.value, 32))
+        } else {
+            String::new()
+        };
+        format!("{name} {}{value}", rule.op.label())
+    };
+    let join = if condition.any { " or " } else { " and " };
+    let said: Vec<String> = condition.rules.iter().map(say).collect();
+    said.join(join)
+}
+
+/// What's changed about the answer or value on the way in, e.g. `Trimmed, Uppercase`.
+pub fn describe_style(tag: &TagKind) -> Option<String> {
+    let style = match tag {
+        TagKind::Field { style, .. } if !is_silent(tag) => style,
+        TagKind::Clipboard(style) => style,
+        TagKind::Date { add, .. } => return add.map(describe_shift),
+        _ => return None,
+    };
+    let parts = [
+        style.trim.then(|| "Trimmed".to_owned()),
+        style.one_line.then(|| "One line".to_owned()),
+        style.max.map(|n| format!("Max {n}")),
+        style.case.map(|c| case_name(c).to_owned()),
+        style.bullets.then(|| "Bullets".to_owned()),
+        style.add.map(describe_shift),
+    ];
+    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 /// What a case is called.
-pub fn case_name(case: Option<TextCase>) -> &'static str {
+pub fn case_name(case: TextCase) -> &'static str {
     match case {
-        None => "As typed",
-        Some(TextCase::Upper) => "Uppercase",
-        Some(TextCase::Lower) => "Lowercase",
-        Some(TextCase::Title) => "Capitalize words",
-        Some(TextCase::Sentence) => "Capitalize first letter",
+        TextCase::Upper => "Uppercase",
+        TextCase::Lower => "Lowercase",
+        TextCase::Title => "Capitalize words",
+        TextCase::Sentence => "Capitalize first",
     }
 }
 
@@ -304,58 +315,136 @@ fn describe_shift(shift: Shift) -> String {
     format!("{sign} {} {unit}", shift.amount())
 }
 
-/// How many texts a dropdown inserts.
-pub fn describe_texts(texts: &Texts) -> String {
-    let count = texts.choices.len() + usize::from(!texts.other.is_empty());
-    format!("{count} texts")
+/// The start of `range` of `text` on one line, with its fields as their labels.
+pub fn quote(text: &str, all: &[Tag], fields: &[Field], range: Range<usize>, max: usize) -> String {
+    let (words, _) = summarize(text, all, fields, range);
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    shorten(&words, max)
 }
 
-/// The start of a formula's or block's source, on one line.
-pub fn describe_source(source: &str) -> String {
-    let source = body_edit::unpack(source);
-    shorten(&source.split_whitespace().collect::<Vec<_>>().join(" "), 60)
-}
-
-/// The start of optional text, quoted.
-pub fn optional_excerpt(optional: &Optional, fields: &[Field]) -> String {
-    let quote = |text: &str| {
-        let text = body_edit::unpack(text);
-        let all = tags_with(fields, &text);
-        let words = body_edit::excerpt(&text, &all, 0..text.len());
-        format!("\u{201c}{}\u{201d}", shorten(&words, 28))
-    };
-    match (optional.text.as_str(), optional.otherwise.as_str()) {
-        ("", "") => "no text yet".to_owned(),
-        (text, "") => quote(text),
-        ("", otherwise) => format!("otherwise {}", quote(otherwise)),
-        (text, otherwise) => format!("{} or {}", quote(text), quote(otherwise)),
+/// What the pill of a condition says: the start of each of its texts.
+pub fn condition_label(text: &str, all: &[Tag], fields: &[Field], parts: &Parts) -> String {
+    let max = label_length(parts);
+    let texts: Vec<String> = parts
+        .spots
+        .iter()
+        .map(|spot| match quote(text, all, fields, spot.clone(), max) {
+            words if words.is_empty() => "…".to_owned(),
+            words => words,
+        })
+        .collect();
+    if parts.texts.iter().all(|t| t.trim().is_empty()) {
+        return "No text yet".to_owned();
     }
+    texts.join(" / ")
 }
 
-/// The kind and label of the one chip that stands for a whole if-block. `options` are the
-/// snippet's, `fields` those and the ones in its text.
-pub fn block_label(inserts: &Inserts, options: &[Field], fields: &[Field]) -> (ChipKind, String) {
-    let advanced = (ChipKind::Advanced, ChipKind::Advanced.name().to_owned());
-    if !body_edit::is_simple(inserts, fields) {
-        return advanced;
-    }
-    let (kind, name, detail) = match inserts {
-        Inserts::Texts(name, texts) => {
-            let label = field_label(name, fields);
-            (ChipKind::Select, label, describe_texts(texts))
-        }
-        Inserts::Optional(optional) => {
-            let (kind, label) = match body_edit::checkbox_of(optional, options) {
-                Some(checkbox) => (ChipKind::Toggle, checkbox.label().to_owned()),
-                None => match body_edit::rule_of(optional, fields) {
-                    Some(rule) => (ChipKind::If, describe_rule(&rule, fields)),
-                    None => return advanced,
+/// A bit of a text shown on one line: words, or something that isn't plain text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Piece {
+    Words(String),
+    Chip(ChipKind, String),
+}
+
+/// The start of `range` of `text` on one line, about `max` characters, with what isn't plain
+/// text as chips. A condition in it is one chip.
+pub fn pieces(
+    text: &str,
+    all: &[Tag],
+    fields: &[Field],
+    range: Range<usize>,
+    max: usize,
+) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
+    let mut left = max;
+    let words = |out: &mut Vec<Piece>, range: Range<usize>, left: &mut usize| {
+        let mut line = String::new();
+        for c in text[range].chars() {
+            let c = if c.is_whitespace() { ' ' } else { c };
+            // Line breaks and indents are one space, and none at the start.
+            let is_double = match line.chars().next_back() {
+                Some(last) => last == ' ',
+                None => match out.last() {
+                    Some(Piece::Words(before)) => before.ends_with(' '),
+                    Some(Piece::Chip(..)) => false,
+                    None => true,
                 },
             };
-            (kind, label, optional_excerpt(optional, fields))
+            if c == ' ' && is_double {
+                continue;
+            }
+            if *left == 0 {
+                line.truncate(line.trim_end().len());
+                line.push('…');
+                break;
+            }
+            *left -= 1;
+            line.push(c);
+        }
+        if !line.is_empty() {
+            out.push(Piece::Words(line));
         }
     };
-    (kind, format!("{}{DETAIL}{detail}", shorten(&name, 40)))
+    let mut pos = range.start;
+    for (i, tag) in all.iter().enumerate() {
+        if tag.range.start < pos || tag.range.end > range.end {
+            continue;
+        }
+        words(&mut out, pos..tag.range.start, &mut left);
+        pos = tag.range.end;
+        let condition = body_edit::block_of(all, i)
+            .filter(|b| b.open == i)
+            .and_then(|b| Parts::of(text, all, &b))
+            .filter(|parts| parts.range.end <= range.end);
+        let said = match condition {
+            Some(parts) => {
+                pos = parts.range.end;
+                condition_label(text, all, fields, &parts)
+            }
+            None if tag.kind == TagKind::Cursor || is_silent(&tag.kind) => continue,
+            None => label(&tag.kind, fields),
+        };
+        if left == 0 {
+            break;
+        }
+        let said = shorten(&said, 24);
+        left = left.saturating_sub(said.chars().count());
+        out.push(Piece::Chip(ChipKind::of(&tag.kind), said));
+    }
+    if left > 0 {
+        words(&mut out, pos..range.end, &mut left);
+    }
+    if let Some(Piece::Words(last)) = out.last_mut() {
+        last.truncate(last.trim_end().len());
+        if last.is_empty() {
+            out.pop();
+        }
+    }
+    out
+}
+
+/// The pieces of each text of a condition.
+pub fn condition_pieces(
+    text: &str,
+    all: &[Tag],
+    fields: &[Field],
+    parts: &Parts,
+) -> Vec<Vec<Piece>> {
+    let max = label_length(parts);
+    let spots = parts.spots.iter();
+    spots
+        .map(|spot| pieces(text, all, fields, spot.clone(), max))
+        .collect()
+}
+
+/// How much of each text the pill of a condition says.
+fn label_length(parts: &Parts) -> usize {
+    // On lines of its own there's room for more; the pill cuts off what doesn't fit.
+    if parts.own_lines {
+        (160 / parts.spots.len().max(1)).max(20)
+    } else {
+        28
+    }
 }
 
 /// Whether a tag inserts nothing where it stands: a checkbox, a block marker, or a field
@@ -377,11 +466,6 @@ pub fn token_id(tag: &TagKind, index: usize) -> String {
     format!("{}{}:{index}", kind.key(), if hidden { "~" } else { "" })
 }
 
-/// The [`token_id`] of a field with its texts.
-pub fn kind_id(kind: ChipKind, index: usize) -> String {
-    format!("{}:{index}", kind.key())
-}
-
 /// The kind encoded in a [`token_id`], and whether it's marked as not inserted.
 pub fn kind_of_token(id: &str) -> Option<(ChipKind, bool)> {
     let key = id.split(':').next()?;
@@ -389,12 +473,11 @@ pub fn kind_of_token(id: &str) -> Option<(ChipKind, bool)> {
     Some((ChipKind::from_key(key.trim_end_matches('~'))?, hidden))
 }
 
-/// A chip: the kind's icon in a box of its own, joined to `label`. `height` matches the surrounding line. `hidden`
-/// draws a field that isn't inserted where it stands as an outline. Past `max_width` the
-/// text ends in an ellipsis, the detail's first.
-pub fn chip(
+/// A chip: the kind's icon in a box of its own, joined to `content`. `height` matches the
+/// surrounding line. `hidden` draws a field that isn't inserted where it stands as an outline.
+fn chip(
     kind: ChipKind,
-    label: SharedString,
+    content: AnyElement,
     selected: bool,
     hidden: bool,
     height: Pixels,
@@ -402,32 +485,12 @@ pub fn chip(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    // Fields (asked for) are blue, logic magenta, automatic values neutral. Selected (e.g. by
-    // Shift+arrows) shows as a stronger tint.
-    let tint = match kind.family() {
-        Family::Field => Some(theme.blue),
-        Family::Logic => Some(theme.magenta),
-        Family::Automatic => None,
-    };
-    let fill = tint.unwrap_or(theme.muted_foreground);
+    // Selected (e.g. by Shift+arrows) shows as a stronger tint.
+    let fg = kind.family().color(theme);
     let (bg, icon_bg) = if selected {
-        (fill.opacity(0.28), fill.opacity(0.42))
+        (fg.opacity(0.28), fg.opacity(0.42))
     } else {
-        (fill.opacity(0.1), fill.opacity(0.24))
-    };
-    let fg = tint.unwrap_or(theme.foreground.opacity(if selected { 0.9 } else { 0.75 }));
-    if kind == ChipKind::EndIf {
-        // Only marks where the tinted text ends.
-        return div()
-            .h(height - px(4.))
-            .w(px(4.))
-            .rounded(px(2.))
-            .bg(fg.opacity(if selected { 0.8 } else { 0.3 }))
-            .into_any_element();
-    }
-    let (name, detail) = match label.split_once(DETAIL) {
-        Some((name, detail)) => (SharedString::from(name.to_owned()), Some(detail.to_owned())),
-        None => (label, None),
+        (fg.opacity(0.1), fg.opacity(0.24))
     };
     let radius = px(4.);
     h_flex()
@@ -454,55 +517,182 @@ pub fn chip(
                 .h_full()
                 .min_w_0()
                 .px(px(6.))
-                .gap(px(8.))
                 .rounded_r(radius)
                 .when(!hidden, |d| d.bg(bg))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(theme.mono_font_family.clone())
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(name),
-                )
-                // The snippet's own words, so in the text's font.
-                .children(detail.map(|detail| {
-                    let mut d = div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(fg.opacity(0.75))
-                        .child(detail);
-                    d.style().flex_shrink = Some(1000.);
-                    d
-                })),
+                .overflow_hidden()
+                .child(content),
         )
         .into_any_element()
 }
 
-/// Draws an editor's inline token as its chip.
-pub fn render_token(token: &InlineTokenContext, _: &mut Window, cx: &mut App) -> AnyElement {
+/// Width of a chip around its content, of a chip among [`Piece`]s, and of the line between two
+/// texts.
+const CHIP_EXTRA: f32 = 36.;
+const PIECE_EXTRA: f32 = 28.;
+const DIVIDER: f32 = 17.;
+
+/// How wide `text` is on one line.
+fn shape(text: &str, size: Pixels, window: &Window) -> ShapedLine {
+    let style = window.text_style();
+    let mut run = style.to_run(text.len());
+    run.font.weight = FontWeight::MEDIUM;
+    let system = window.text_system();
+    system.shape_line(text.to_owned().into(), size, &[run], None)
+}
+
+/// `pieces` on one line of at most `width`, ending in "…" if there's more.
+pub fn piece_line(
+    pieces: &[Piece],
+    width: Pixels,
+    height: Pixels,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (size, small) = (window.rem_size() * 0.875, window.rem_size() * 0.75);
+    let more = shape("…", size, window).width();
+    let mut left = width;
+    let mut line = h_flex().h_full().flex_none().whitespace_nowrap();
+    // Room for the "…", if it doesn't all fit.
+    let kept = if pieces_width(pieces, window) > width {
+        more
+    } else {
+        px(0.)
+    };
+    for piece in pieces {
+        let room = left - kept;
+        match piece {
+            Piece::Words(words) => {
+                let shaped = shape(words, size, window);
+                if shaped.width() > room {
+                    let end = shaped.index_for_x(room.max(px(0.))).unwrap_or(0);
+                    let cut = words.get(..end).unwrap_or_default().trim_end();
+                    let cut = cut.trim_end_matches('…');
+                    return line.child(format!("{cut}…")).into_any_element();
+                }
+                left -= shaped.width();
+                line = line.child(words.clone());
+            }
+            Piece::Chip(kind, label) => {
+                let wide = shape(label, small, window).width() + px(PIECE_EXTRA);
+                if wide > room {
+                    return line.child("…").into_any_element();
+                }
+                left -= wide;
+                let color = kind.family().color(theme);
+                line = line.child(
+                    h_flex()
+                        .h(height)
+                        .flex_none()
+                        .px(px(5.))
+                        .gap(px(4.))
+                        .rounded(px(3.))
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(color.opacity(0.45))
+                        .text_color(color)
+                        .text_xs()
+                        .child(Icon::new(kind.icon()).size(px(11.)))
+                        .child(label.clone()),
+                );
+            }
+        }
+    }
+    line.into_any_element()
+}
+
+/// How wide `pieces` are on one line.
+fn pieces_width(pieces: &[Piece], window: &Window) -> Pixels {
+    let (size, small) = (window.rem_size() * 0.875, window.rem_size() * 0.75);
+    let widths = pieces.iter().map(|piece| match piece {
+        Piece::Words(words) => shape(words, size, window).width(),
+        Piece::Chip(_, label) => shape(label, small, window).width() + px(PIECE_EXTRA),
+    });
+    // Rounding shouldn't cut anything off.
+    widths.fold(px(1.), |sum, width| sum + width)
+}
+
+/// Splits `room` between texts that want `widths`: those that need less than their share leave
+/// the rest to the others.
+fn share(widths: &[Pixels], room: Pixels) -> Vec<Pixels> {
+    let mut order: Vec<usize> = (0..widths.len()).collect();
+    order.sort_by(|a, b| f32::from(widths[*a]).total_cmp(&f32::from(widths[*b])));
+    let mut shares = widths.to_vec();
+    let mut left = room.max(px(0.));
+    for (n, i) in order.into_iter().enumerate() {
+        shares[i] = widths[i].min(left / (widths.len() - n) as f32);
+        left -= shares[i];
+    }
+    shares
+}
+
+/// Draws an editor's inline token as its chip. A condition's shows `texts`, the pieces of each
+/// of its texts, with a line between them. `is_open` is for what the side panel shows.
+pub fn render_token(
+    token: &InlineTokenContext,
+    texts: Option<&[Vec<Piece>]>,
+    is_open: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let (kind, hidden) = kind_of_token(token.token().id()).unwrap_or((ChipKind::Text, false));
+    let label = token.token().label().clone();
+    let height = token.line_height();
+    let texts = texts.filter(|texts| texts.iter().any(|t| !t.is_empty()));
+    let content = match texts {
+        Some(texts) => {
+            let color = kind.family().color(cx.theme());
+            let widths: Vec<Pixels> = texts.iter().map(|t| pieces_width(t, window)).collect();
+            let gaps = CHIP_EXTRA + DIVIDER * (texts.len() - 1) as f32;
+            let shares = share(&widths, token.available_width() - px(gaps));
+            let mut line = h_flex().h_full().font_weight(FontWeight::MEDIUM);
+            for (i, (text, width)) in texts.iter().zip(shares).enumerate() {
+                if i > 0 {
+                    let divider = div().w(px(1.)).h_full().mx(px(8.)).flex_none();
+                    line = line.child(divider.bg(color.opacity(0.35)));
+                }
+                line = if text.is_empty() {
+                    line.child("…")
+                } else {
+                    line.child(piece_line(text, width, height - px(6.), window, cx))
+                };
+            }
+            line.into_any_element()
+        }
+        None => div()
+            .min_w_0()
+            .truncate()
+            .font_weight(FontWeight::MEDIUM)
+            .child(label)
+            .into_any_element(),
+    };
     chip(
         kind,
-        token.token().label().clone(),
-        token.is_selected(),
+        content,
+        token.is_selected() || is_open,
         hidden,
-        token.line_height(),
+        height,
         token.available_width(),
         cx,
     )
 }
 
-/// A line of `body` for a one-line summary, with each tag replaced by its chip label.
+/// The first line of `body` with text, for a one-line summary, with each tag replaced by its chip label.
 /// Tags that insert nothing are left out. Returns the text and the ranges of the labels,
 /// for highlighting.
 pub fn summary_line(options: &[Field], body: &str) -> (String, Vec<Range<usize>>) {
-    let line_start = body
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .map_or(0, |l| l.as_ptr() as usize - body.as_ptr() as usize);
-    let line = body[line_start..].lines().next().unwrap_or("");
-    summarize(options, body, line_start..line_start + line.len())
+    let all = tags_with(options, body);
+    let mut start = 0;
+    for line in body.split_inclusive('\n') {
+        let end = start + line.trim_end_matches(['\n', '\r']).len();
+        // A line can hold nothing but the start of a condition.
+        let found = summarize(body, &all, options, start..end);
+        if !found.0.trim().is_empty() {
+            return found;
+        }
+        start += line.len();
+    }
+    Default::default()
 }
 
 /// The start of `body`, at most `lines` lines, written like [`summary_line`].
@@ -514,12 +704,16 @@ pub fn excerpt(options: &[Field], body: &str, lines: usize) -> (String, Vec<Rang
             .take(lines)
             .map(str::len)
             .sum::<usize>();
-    summarize(options, body, start..end)
+    summarize(body, &tags_with(options, body), options, start..end)
 }
 
 /// `range` of `body`, with the tags in it replaced by their labels.
-fn summarize(options: &[Field], body: &str, range: Range<usize>) -> (String, Vec<Range<usize>>) {
-    let all = tags_with(options, body);
+fn summarize(
+    body: &str,
+    all: &[Tag],
+    fields: &[Field],
+    range: Range<usize>,
+) -> (String, Vec<Range<usize>>) {
     let mut text = String::new();
     let mut labels = Vec::new();
     let mut pos = range.start;
@@ -532,7 +726,7 @@ fn summarize(options: &[Field], body: &str, range: Range<usize>) -> (String, Vec
             let start = text.len();
             match tag.kind {
                 TagKind::Formula(_) => text.push('…'),
-                _ => text.push_str(&label(&tag.kind)),
+                _ => text.push_str(&label(&tag.kind, fields)),
             }
             labels.push(start..text.len());
         }
@@ -568,6 +762,7 @@ mod tests {
 
     #[test]
     fn summary_skips_silent_tags() {
+        assert_eq!(summary_line(&[], "{{#if a}}\n\nb\n{{/if}}").0, "b");
         let (text, _) = summary_line(
             &[],
             "{{u:toggle}}{{#if u}}Urgent: {{= upper(\"x\")}}{{/if}}",
@@ -576,76 +771,93 @@ mod tests {
     }
 
     #[test]
-    fn blocks_in_words() {
-        let fields = fields(
-            &[],
-            &tags(
-                "{{t:select label=\"Tone\" options=\"A|B|C\"}}{{ps:toggle label=\"Add a P.S.\"}}",
-            ),
+    fn conditions_in_words() {
+        let options = yadda_core::option_fields(&[
+            "{{t:select label=\"Tone\" options=\"A|B\"}}".to_owned(),
+            "{{ps:toggle label=\"P.S.\"}}".to_owned(),
+        ]);
+        let say = |src: &str| label(&tags_with(&options, src)[0].kind, &options);
+        assert_eq!(say("{{#if ps}}"), "If P.S. is ticked");
+        assert_eq!(say("{{#elif t = \"A\"}}"), "Or if Tone is A");
+        assert_eq!(
+            say("{{#if not ps and isempty(n)}}"),
+            "If P.S. is not ticked and n is left empty"
         );
-        let texts = Texts {
-            choices: vec![("A".into(), "x".into()), ("B".into(), "y".into())],
-            other: "z".into(),
+        assert_eq!(say("{{#if len(n) > 2}}"), "If len(n) > 2");
+        assert_eq!(say("{{#else}}"), "Otherwise");
+    }
+
+    #[test]
+    fn conditions_show_their_texts() {
+        let say = |src: &str| {
+            let all = tags(src);
+            let parts = crate::ui::body_edit::parts_of(src, &all, 0).unwrap();
+            condition_label(src, &all, &[], &parts)
         };
+        assert_eq!(say("a {{#if x}}b{{/if}}"), "b");
+        assert_eq!(say("a {{#if x}}b {{n}}{{#else}}{{/if}}"), "b n / …");
+        assert_eq!(say("{{#if x}}\nb\nc\n{{#else}}\nd\n{{/if}}"), "b c / d");
+        assert_eq!(say("{{#if x}}{{/if}}"), "No text yet");
         assert_eq!(
-            block_label(&Inserts::Texts("t".into(), texts), &fields, &fields),
-            (ChipKind::Select, "Tone\u{2002}3 texts".to_owned())
-        );
-        let say = |condition: &str, text: &str, otherwise: &str| {
-            let optional = Optional {
-                condition: condition.to_owned(),
-                text: text.to_owned(),
-                otherwise: otherwise.to_owned(),
-            };
-            let (kind, label) = block_label(&Inserts::Optional(optional), &fields, &fields);
-            (kind, label.replace(DETAIL, "|"))
-        };
-        assert_eq!(
-            say("ps", "\nHi\u{10F00A}{{t}}", ""),
-            (
-                ChipKind::Toggle,
-                "Add a P.S.|\u{201c}Hi Tone\u{201d}".to_owned()
-            )
-        );
-        assert_eq!(
-            say("ps", "a", "b").1,
-            "Add a P.S.|\u{201c}a\u{201d} or \u{201c}b\u{201d}"
-        );
-        assert_eq!(
-            say("t = \"A\"", "a", "b"),
-            (
-                ChipKind::If,
-                "Tone is A|\u{201c}a\u{201d} or \u{201c}b\u{201d}".to_owned()
-            )
-        );
-        assert_eq!(
-            say("ps and t = \"A\"", "a", "b"),
-            (ChipKind::Advanced, "Advanced".to_owned())
-        );
-        assert_eq!(say("ps", "", "").1, "Add a P.S.|no text yet");
-        assert_eq!(
-            say("ps", "", "b").1,
-            "Add a P.S.|otherwise \u{201c}b\u{201d}"
+            say("a {{#if x}}one two three four five six seven{{/if}}"),
+            "one two three four five six…"
         );
     }
 
     #[test]
-    fn chips_say_how_answers_are_written() {
+    fn what_is_in_a_text_shows_as_chips() {
+        let say = |src: &str, max| pieces(src, &tags(src), &[], 0..src.len(), max);
+        let words = |s: &str| Piece::Words(s.to_owned());
+        let chip = |kind, s: &str| Piece::Chip(kind, s.to_owned());
+        assert_eq!(
+            say("\n Paid\n  on {{d:date}}, {{@cursor}}ok ", 40),
+            [
+                words("Paid on "),
+                chip(ChipKind::Date, "d"),
+                words(", "),
+                words("ok")
+            ]
+        );
+        assert_eq!(
+            say("a {{#if x}}b {{n}}{{/if}} c", 40),
+            [words("a "), chip(ChipKind::If, "b n"), words(" c")]
+        );
+        assert_eq!(say("one two three", 7), [words("one two…")]);
+        assert_eq!(say(" {{@cursor}} ", 40), []);
+    }
+
+    #[test]
+    fn long_texts_share_the_room() {
+        let share = |widths: &[f32], room: f32| -> Vec<f32> {
+            let widths: Vec<Pixels> = widths.iter().map(|w| px(*w)).collect();
+            super::share(&widths, px(room))
+                .into_iter()
+                .map(f32::from)
+                .collect()
+        };
+        assert_eq!(share(&[10., 20.], 100.), [10., 20.]);
+        assert_eq!(share(&[200., 20.], 100.), [80., 20.]);
+        assert_eq!(share(&[200., 90.], 100.), [50., 50.]);
+    }
+
+    #[test]
+    fn says_what_is_changed_on_the_way_in() {
         let said = |src: &str| {
             let found = tags(src);
-            chip_label(&found[found.len() - 1].kind).replace(DETAIL, "|")
+            describe_style(&found[found.len() - 1].kind).unwrap_or_default()
         };
-        assert_eq!(said("{{n label=\"Name\"}}"), "Name");
+        assert_eq!(said("{{n label=\"Name\"}}"), "");
+        assert_eq!(said("{{n}}{{n case=upper}}"), "Uppercase");
         assert_eq!(
-            said("{{n label=\"Name\"}}{{n case=upper}}"),
-            "Name|Uppercase"
+            said("{{@clipboard trim=yes oneline=yes max=9 bullets=yes}}"),
+            "Trimmed, One line, Max 9, Bullets"
         );
-        assert_eq!(said("{{@date add=\"7 days\"}}"), "Today's date|+ 7 days");
+        assert_eq!(said("{{@date add=\"7 days\"}}"), "+ 7 days");
         assert_eq!(
             said("{{d:date add=\"-1 workday\"}}"),
-            "d|\u{2212} 1 working day"
+            "\u{2212} 1 working day"
         );
-        assert_eq!(said("{{n case=upper insert=no}}"), "n");
+        assert_eq!(said("{{n case=upper insert=no}}"), "");
     }
 
     #[test]
@@ -669,7 +881,7 @@ mod tests {
                 (ChipKind::ElseIf, false),
                 (ChipKind::Else, false),
                 (ChipKind::EndIf, false),
-                (ChipKind::Advanced, false),
+                (ChipKind::Formula, false),
             ]
         );
         assert_eq!(kind_of_token("nope:1"), None);

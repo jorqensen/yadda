@@ -1,74 +1,11 @@
-//! Pure edits of a snippet body for the editor: packing a field with its texts into one
-//! chip, keeping fields defined, and working with the parts of a condition.
+//! Pure edits of a snippet body for the editor: keeping fields defined, renaming them,
+//! folding a condition into one pill, and working with its texts.
 
-use std::cmp::Reverse;
 use std::ops::Range;
 
 use super::chips;
 use yadda_core::expr::{Condition, Expr, Rule, RuleOp};
-use yadda_core::{
-    Block, Field, FieldKind, Inserts, Optional, Tag, TagKind, blocks, defines_field, placed, reads,
-    tags_with,
-};
-
-/// A chip can't hold line breaks or tabs, so inside one the editor's text has these
-/// (private use) characters instead.
-const PACKED: [(char, char); 2] = [('\n', '\u{10F00A}'), ('\t', '\u{10F009}')];
-/// Stands for a removed choice in a condition, until its text is dropped.
-const REMOVED: &str = "\u{10F0FF}";
-
-/// The snippet's own text, from the editor's.
-pub fn unpack(text: &str) -> String {
-    PACKED.iter().fold(text.to_owned(), |s, (plain, packed)| {
-        s.replace(*packed, &plain.to_string())
-    })
-}
-
-/// The editor's text for `body`: every if-block on one line, to show as one chip. Also gives where `at` in `body` is in it; inside a chip, that's its end.
-pub fn pack(options: &[Field], body: &str, at: usize) -> (String, usize) {
-    let mut out = String::with_capacity(body.len());
-    let mut copied = 0;
-    let mut place = None;
-    for range in outermost(options, body) {
-        if place.is_none() && at <= range.start {
-            place = Some(out.len() + at - copied);
-        }
-        out.push_str(&body[copied..range.start]);
-        for c in body[range.clone()].chars().filter(|c| *c != '\r') {
-            out.push(PACKED.iter().find(|(p, _)| *p == c).map_or(c, |(_, p)| *p));
-        }
-        copied = range.end;
-        if place.is_none() && at <= range.end {
-            place = Some(out.len());
-        }
-    }
-    let place = place.unwrap_or(out.len() + at.saturating_sub(copied));
-    out.push_str(&body[copied..]);
-    (out, place)
-}
-
-/// Where the if-blocks are that aren't inside another's.
-pub fn outermost(options: &[Field], text: &str) -> Vec<Range<usize>> {
-    let mut out: Vec<Range<usize>> = Vec::new();
-    for p in placed(options, text) {
-        if out.last().is_none_or(|last| p.range.start >= last.end) {
-            out.push(p.range);
-        }
-    }
-    out
-}
-
-/// Every tag, and every whole if-block, in order: what a panel can edit. It doesn't depend on
-/// the options, so places can be compared across a change of them.
-pub fn items(text: &str) -> Vec<Range<usize>> {
-    let all = tags_with(&[], text);
-    let whole = blocks(&all)
-        .into_iter()
-        .filter_map(|b| Some(all.get(b.open)?.range.start..all.get(b.end?)?.range.end));
-    let mut out: Vec<Range<usize>> = all.iter().map(|t| t.range.clone()).chain(whole).collect();
-    out.sort_by_key(|r| (r.start, Reverse(r.end)));
-    out
-}
+use yadda_core::{Block, Field, FieldKind, Tag, TagKind, blocks, defines_field, reads, tags_with};
 
 /// The one edit that turns `old` into `new`: the range to replace and its replacement. It
 /// never starts or ends inside one of `chips` (ranges in `old`).
@@ -107,6 +44,22 @@ pub fn difference<'a>(
     Some((start..end, &new[start..new_end]))
 }
 
+/// Where the tag number `at` of `old` is in `new`, by number. `None` if it was removed.
+pub fn moved_tag(old: &str, was: &[Tag], new: &str, is: &[Tag], at: usize) -> Option<usize> {
+    let same = |(a, b): &(&Tag, &Tag)| old[a.range.clone()] == new[b.range.clone()];
+    let before = was.iter().zip(is).take_while(same).count();
+    let left = was.len().min(is.len()) - before;
+    let pairs = was.iter().rev().zip(is.iter().rev()).take(left);
+    let after = pairs.take_while(same).count();
+    if at < before || was.len() == is.len() {
+        Some(at)
+    } else if at >= was.len() - after {
+        Some(at + is.len() - was.len())
+    } else {
+        None
+    }
+}
+
 /// The fields `text` uses without `options`, each with whether it's defined there: not just
 /// used as `{{name}}` or `{{name case=upper}}`.
 pub fn definitions(text: &str) -> Vec<(Field, bool)> {
@@ -126,21 +79,19 @@ pub fn definitions(text: &str) -> Vec<(Field, bool)> {
         .collect()
 }
 
-/// The fields that `texts` use without defining them, and that aren't in `options` either.
-pub fn undefined(options: &[Field], texts: &[String]) -> Vec<String> {
+/// The fields that `text` uses without defining them, and that aren't in `options` either.
+pub fn undefined(options: &[Field], text: &str) -> Vec<String> {
     let mut known: Vec<String> = options.iter().map(|o| o.name.clone()).collect();
     let mut used: Vec<String> = Vec::new();
-    for text in texts {
-        for (field, defined) in definitions(text) {
-            let names = if defined { &mut known } else { &mut used };
-            names.push(field.name);
-        }
-        for tag in tags_with(&[], text) {
-            if let TagKind::If(s) | TagKind::ElseIf(s) | TagKind::Formula(s) = &tag.kind
-                && let Ok(formula) = Expr::parse(s)
-            {
-                used.extend(formula.variables().iter().map(|(n, _)| (*n).to_owned()));
-            }
+    for (field, defined) in definitions(text) {
+        let names = if defined { &mut known } else { &mut used };
+        names.push(field.name);
+    }
+    for tag in tags_with(&[], text) {
+        if let TagKind::If(s) | TagKind::ElseIf(s) | TagKind::Formula(s) = &tag.kind
+            && let Ok(formula) = Expr::parse(s)
+        {
+            used.extend(formula.variables().iter().map(|(n, _)| (*n).to_owned()));
         }
     }
     used.sort();
@@ -163,10 +114,8 @@ pub fn without_silent_definition(text: &str, name: &str) -> String {
     out
 }
 
-/// `text` with the choices of the field `name` renamed (`Some`) or removed (`None`) in every
-/// condition on them. The texts of removed ones stay until [`drop_removed`], so the tags
-/// stay as many.
-pub fn rename_choices(text: &str, name: &str, changes: &[(String, Option<String>)]) -> String {
+/// `text` with every rule of its conditions changed by `change`, which says whether it did.
+fn edit_rules(text: &str, change: impl Fn(&mut Rule) -> bool) -> String {
     let mut out = text.to_owned();
     for tag in tags_with(&[], text).into_iter().rev() {
         let (TagKind::If(source) | TagKind::ElseIf(source)) = &tag.kind else {
@@ -175,67 +124,386 @@ pub fn rename_choices(text: &str, name: &str, changes: &[(String, Option<String>
         let Some(mut condition) = Condition::from_source(source) else {
             continue;
         };
-        let single = condition.rules.len() == 1;
         let mut changed = false;
         for rule in &mut condition.rules {
-            if rule.field != name || !rule.op.takes_value() {
-                continue;
-            }
-            match changes.iter().find(|(old, _)| *old == rule.value) {
-                Some((_, Some(new))) => rule.value = new.clone(),
-                Some((_, None)) if single && rule.op == RuleOp::Is => {
-                    rule.value = REMOVED.to_owned()
-                }
-                _ => continue,
-            }
-            changed = true;
+            changed |= change(rule);
         }
         if changed {
             let source = condition.to_source();
-            let tag_text = match tag.kind {
+            let new = match tag.kind {
                 TagKind::If(_) => TagKind::If(source),
                 _ => TagKind::ElseIf(source),
             };
-            out.replace_range(tag.range, &tag_text.to_tag());
+            out.replace_range(tag.range, &new.to_tag());
         }
     }
     out
 }
 
-/// Drops the texts of choices that [`rename_choices`] removed.
-pub fn drop_removed(text: &str) -> String {
+/// `text` with the choices of the field `name` renamed, from the first to the second, in every
+/// condition on them.
+pub fn rename_choices(text: &str, name: &str, renames: &[(String, String)]) -> String {
+    edit_rules(text, |rule| {
+        if rule.field != name || !rule.op.takes_value() {
+            return false;
+        }
+        let new = renames.iter().find(|(old, _)| *old == rule.value);
+        if let Some((_, new)) = new {
+            rule.value = new.clone();
+        }
+        new.is_some()
+    })
+}
+
+/// The choices of the field `name` that a condition in `text` depends on.
+pub fn used_choices(text: &str, name: &str) -> Vec<String> {
+    tags_with(&[], text)
+        .iter()
+        .filter_map(|t| match &t.kind {
+            TagKind::If(source) | TagKind::ElseIf(source) => Condition::from_source(source),
+            _ => None,
+        })
+        .flat_map(|condition| condition.rules)
+        .filter(|rule| rule.field == name && rule.op.takes_value())
+        .map(|rule| rule.value)
+        .collect()
+}
+
+/// `text` with the field `old` called `new`, where it's used and in conditions.
+pub fn rename_field(text: &str, old: &str, new: &str) -> String {
     let mut out = text.to_owned();
-    while let Some((range, replacement)) = first_removed(&out) {
-        out.replace_range(range, &replacement);
+    for tag in tags_with(&[], text).into_iter().rev() {
+        if let TagKind::Field { field, .. } = &tag.kind
+            && field.name == old
+        {
+            let start = tag.range.start + 2;
+            let inside = &text[start..tag.range.end];
+            let start = start + inside.len() - inside.trim_start().len();
+            out.replace_range(start..start + old.len(), new);
+        }
+    }
+    edit_rules(&out, |rule| {
+        let is_it = rule.field == old;
+        if is_it {
+            rule.field = new.to_owned();
+        }
+        is_it
+    })
+}
+
+/// The one rule a condition consists of, if the editor has settings for it: something that can
+/// be asked about one of `fields`. Any other is edited as its formula.
+pub fn simple_rule(source: &str, fields: &[Field]) -> Option<Rule> {
+    let rules = Condition::from_source(source)?.rules;
+    let [rule] = <[Rule; 1]>::try_from(rules).ok()?;
+    let kind = &fields.iter().find(|f| f.name == rule.field)?.kind;
+    if !RuleOp::for_field(kind).contains(&rule.op) {
+        return None;
+    }
+    let known = match kind {
+        FieldKind::Select { options, .. } | FieldKind::Multi { options, .. } => {
+            !rule.op.takes_value() || options.contains(&rule.value)
+        }
+        _ => true,
+    };
+    known.then_some(rule)
+}
+
+/// The condition that's just `rule`.
+pub fn condition(rule: Rule) -> String {
+    Condition {
+        any: false,
+        rules: vec![rule],
+    }
+    .to_source()
+}
+
+/// The first thing to ask about a field: whether it's ticked, filled in, or its first choice.
+pub fn first_rule(field: &Field) -> Option<Rule> {
+    let op = *RuleOp::for_field(&field.kind).first()?;
+    let value = match &field.kind {
+        FieldKind::Select { options, .. } | FieldKind::Multi { options, .. } => {
+            options.first()?.clone()
+        }
+        _ => String::new(),
+    };
+    Some(Rule {
+        field: field.name.clone(),
+        op,
+        value,
+    })
+}
+
+/// Whether the editor has settings for everything in `body`: no formulas, conditions that
+/// depend on one field each, and none inside another.
+pub fn is_simple(options: &[Field], body: &str) -> bool {
+    let all = tags_with(options, body);
+    let fields = chips::fields(options, &all);
+    all.iter()
+        .zip(depths(&all))
+        .all(|(tag, depth)| match &tag.kind {
+            TagKind::If(source) => depth == 0 && simple_rule(source, &fields).is_some(),
+            TagKind::ElseIf(source) => simple_rule(source, &fields).is_some(),
+            TagKind::Formula(_) => false,
+            _ => true,
+        })
+}
+
+/// Whether text at `range` can be made to depend on something: it has no condition in it, and
+/// isn't in the text of one.
+pub fn can_depend(all: &[Tag], range: &Range<usize>) -> bool {
+    !all.iter()
+        .any(|t| is_block_tag(t) && t.range.start < range.end && range.start < t.range.end)
+        && !blocks(all).iter().any(|b| {
+            let end = b.end.and_then(|end| all.get(end));
+            all.get(b.open).is_some_and(|open| {
+                open.range.end <= range.end && end.is_none_or(|end| range.start <= end.range.start)
+            })
+        })
+}
+
+/// The line that `range` is on, with its line break, if nothing else is on it.
+fn own_line(text: &str, range: &Range<usize>) -> Option<Range<usize>> {
+    let start = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[range.end..]
+        .find('\n')
+        .map_or(text.len(), |i| range.end + i + 1);
+    let is_blank = |s: &str| s.trim().is_empty();
+    (is_blank(&text[start..range.start]) && is_blank(&text[range.end..end])).then_some(start..end)
+}
+
+/// A condition taken apart: its tags, and the texts it picks from as they're inserted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parts {
+    /// All of it, `{{#if}}` to `{{/if}}`.
+    pub range: Range<usize>,
+    /// Where each tag is, except the `{{/if}}`.
+    pub marks: Vec<Range<usize>>,
+    /// Where each of those tags' text is.
+    pub spots: Vec<Range<usize>>,
+    /// Those tags, and their texts.
+    pub sources: Vec<String>,
+    pub texts: Vec<String>,
+    /// Nothing else is on its lines.
+    pub own_lines: bool,
+    /// Its tags have lines of their own.
+    tag_lines: bool,
+}
+
+impl Parts {
+    pub fn of(text: &str, all: &[Tag], block: &Block) -> Option<Self> {
+        let marks: Vec<Range<usize>> = std::iter::once(block.open)
+            .chain(block.branches.iter().copied())
+            .chain([block.end?])
+            .map(|i| all.get(i).map(|t| t.range.clone()))
+            .collect::<Option<_>>()?;
+        let spots: Vec<Range<usize>> = marks
+            .windows(2)
+            .map(|pair| Self::spot(text, &pair[0], &pair[1]))
+            .collect();
+        let (first, last) = (marks.first()?.clone(), marks.last()?.clone());
+        let range = first.start..last.end;
+        let own = |ranges: &[Range<usize>]| -> Vec<String> {
+            ranges.iter().map(|r| text[r.clone()].to_owned()).collect()
+        };
+        let marks = marks[..spots.len()].to_vec();
+        Some(Self {
+            sources: own(&marks),
+            texts: own(&spots),
+            own_lines: own_line(text, &range).is_some(),
+            tag_lines: own_line(text, &first).is_some(),
+            range,
+            marks,
+            spots,
+        })
+    }
+
+    /// The text between two tags, without the line breaks that only give those a line.
+    fn spot(text: &str, tag: &Range<usize>, next: &Range<usize>) -> Range<usize> {
+        let start = own_line(text, tag).map_or(tag.end, |line| line.end.min(next.start));
+        let end = match own_line(text, next) {
+            Some(line) if line.start > start => line.start - 1,
+            Some(_) => start,
+            None => next.start,
+        };
+        start..end
+    }
+
+    /// `text` with this instead of what it was made from.
+    pub fn put_in(&self, text: &str) -> String {
+        let is_edge = |t: &String| t.starts_with('\n') || t.ends_with('\n');
+        // A tag next to a line break would take that with it.
+        let lines = self.own_lines && (self.tag_lines || self.texts.iter().any(is_edge));
+        let mut out = text[..self.range.start].to_owned();
+        for (source, text) in self.sources.iter().zip(&self.texts) {
+            out.push_str(source);
+            if lines {
+                out.push('\n');
+            }
+            out.push_str(text);
+            if lines && !text.is_empty() {
+                out.push('\n');
+            }
+        }
+        out.push_str(&TagKind::EndIf.to_tag());
+        out.push_str(&text[self.range.end..]);
+        out
+    }
+
+    /// `text` with only this condition's text number `keep` left of it, or nothing.
+    pub fn without(&self, text: &str, keep: Option<usize>) -> String {
+        let kept = keep.and_then(|i| self.texts.get(i));
+        let kept = kept.map_or("", String::as_str);
+        let range = match own_line(text, &self.range) {
+            Some(line) if kept.is_empty() => line,
+            _ => self.range.clone(),
+        };
+        let mut out = text.to_owned();
+        out.replace_range(range, kept);
+        out
+    }
+
+    /// Adds `tag`, an `{{#elif}}` or `{{#else}}`, without a text yet: at the end, or before the
+    /// `{{#else}}`. Returns its number.
+    pub fn add(&mut self, tag: &TagKind) -> usize {
+        let last = self.sources.len();
+        let has_else = self.sources.last() == Some(&TagKind::Else.to_tag());
+        let at = if has_else { last - 1 } else { last };
+        self.sources.insert(at, tag.to_tag());
+        self.texts.insert(at, String::new());
+        at
+    }
+
+    /// Removes the tag number `index` with its text.
+    pub fn remove(&mut self, index: usize) {
+        if index > 0 && index < self.sources.len() {
+            self.sources.remove(index);
+            self.texts.remove(index);
+        }
+    }
+}
+
+/// Where the condition number `index` of the text is, counting every `{{#if}}`.
+pub fn parts_of(text: &str, all: &[Tag], index: usize) -> Option<Parts> {
+    let is_if = |(_, t): &(usize, &Tag)| matches!(t.kind, TagKind::If(_));
+    let (open, _) = all.iter().enumerate().filter(is_if).nth(index)?;
+    Parts::of(text, all, &block_of(all, open)?)
+}
+
+/// `new`, an edit of `old`, with the texts of the conditions that weren't changed as they were:
+/// something added next to a condition on lines of its own, or removed there, changes which
+/// line breaks belong to its texts.
+pub fn keep_texts(options: &[Field], old: &str, new: &str) -> String {
+    let find = |text: &str| -> Vec<Parts> {
+        let all = tags_with(options, text);
+        let found = blocks(&all);
+        found
+            .iter()
+            .filter_map(|b| Parts::of(text, &all, b))
+            .collect()
+    };
+    let before = find(old);
+    let mut out = new.to_owned();
+    // From the end, so those before stay where they are.
+    for mut parts in find(new).into_iter().rev() {
+        let source = &new[parts.range.clone()];
+        let was = before.iter().find(|p| old[p.range.clone()] == *source);
+        if let Some(was) = was.filter(|was| was.texts != parts.texts)
+            && out.get(parts.range.clone()) == Some(source)
+        {
+            parts.texts.clone_from(&was.texts);
+            out = parts.put_in(&out);
+        }
     }
     out
 }
 
-fn first_removed(text: &str) -> Option<(Range<usize>, String)> {
-    let all = tags_with(&[], text);
-    let i = all.iter().position(
-        |t| matches!(&t.kind, TagKind::If(s) | TagKind::ElseIf(s) if s.contains(REMOVED)),
-    )?;
-    let start = all[i].range.start;
-    let next = block_of(&all, i).and_then(|b| {
-        let next = b.branches.iter().copied().find(|&j| j > i).or(b.end)?;
-        Some((all.get(next)?, all.get(b.end?)?))
-    });
-    let Some((next, end)) = next else {
-        return Some((all[i].range.clone(), String::new()));
+/// Stands in for the control characters in a pill, which is on one line. In a private use area
+/// that nothing else uses.
+const STAND_IN: u32 = 0x10_F700;
+/// Stands in for U+2028 and U+2029.
+const STAND_IN_BREAK: u32 = 0x10_F800;
+const LINE_SEPARATOR: u32 = 0x2028;
+
+fn hide(c: char) -> char {
+    let code = u32::from(c);
+    let stand_in = match code {
+        _ if c.is_control() => STAND_IN + code,
+        0x2028 | 0x2029 => code - LINE_SEPARATOR + STAND_IN_BREAK,
+        _ => return c,
     };
-    if matches!(all[i].kind, TagKind::ElseIf(_)) {
-        return Some((start..next.range.start, String::new()));
+    char::from_u32(stand_in).unwrap_or(c)
+}
+
+fn show(c: char) -> char {
+    let code = u32::from(c);
+    let shown = match code {
+        STAND_IN..=0x10_F79F => code - STAND_IN,
+        STAND_IN_BREAK..=0x10_F801 => code - STAND_IN_BREAK + LINE_SEPARATOR,
+        _ => return c,
+    };
+    char::from_u32(shown).unwrap_or(c)
+}
+
+/// A pill in packed text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pill {
+    /// Where it is in the packed text.
+    pub range: Range<usize>,
+    /// Its tag, or the `{{#if}}` of the condition it stands for.
+    pub tag: usize,
+}
+
+/// `range` of `text` as an input holds it: each condition is one pill, so without line breaks.
+/// Also gives the pills.
+pub fn pack(text: &str, all: &[Tag], range: Range<usize>) -> (String, Vec<Pill>) {
+    let blocks = blocks(all);
+    let mut out = String::with_capacity(range.len());
+    let mut pills = Vec::new();
+    let mut at = range.start;
+    for (i, tag) in all.iter().enumerate() {
+        if tag.range.start < at || tag.range.end > range.end {
+            continue;
+        }
+        let end = blocks.iter().find(|b| b.open == i).and_then(|b| b.end);
+        let end = end.and_then(|end| all.get(end)).map(|t| t.range.end);
+        out.push_str(&text[at..tag.range.start]);
+        let start = out.len();
+        match end.filter(|end| *end <= range.end) {
+            Some(end) => {
+                out.extend(text[tag.range.start..end].chars().map(hide));
+                at = end;
+            }
+            None => {
+                out.push_str(&text[tag.range.clone()]);
+                at = tag.range.end;
+            }
+        }
+        pills.push(Pill {
+            range: start..out.len(),
+            tag: i,
+        });
     }
-    Some(match &next.kind {
-        TagKind::ElseIf(source) => (start..next.range.end, TagKind::If(source.clone()).to_tag()),
-        // Only the text for every other choice is left.
-        TagKind::Else => (
-            start..end.range.end,
-            text[next.range.end..end.range.start].to_owned(),
-        ),
-        _ => (start..end.range.end, String::new()),
-    })
+    out.push_str(&text[at..range.end]);
+    (out, pills)
+}
+
+/// The text that was packed.
+pub fn unpack(packed: &str) -> String {
+    packed.chars().map(show).collect()
+}
+
+/// Where `at` of the unpacked text is in `packed`; the end of the pill if it's in one.
+pub fn packed_at(packed: &str, pills: &[Pill], at: usize) -> usize {
+    let mut unpacked = 0;
+    let found = packed.char_indices().find_map(|(i, c)| {
+        let here = unpacked;
+        unpacked += show(c).len_utf8();
+        (here >= at).then_some(i)
+    });
+    let found = found.unwrap_or(packed.len());
+    let inside = |p: &&Pill| p.range.start < found && found < p.range.end;
+    pills.iter().find(inside).map_or(found, |p| p.range.end)
 }
 
 fn contains(block: &Block, index: usize) -> bool {
@@ -280,8 +548,8 @@ pub fn remove_block(body: &str, all: &[Tag], block: &Block) -> Option<(Range<usi
     Some((open.start..end.end, kept.to_owned()))
 }
 
-/// The range of `selection` to make optional: without line breaks at its ends, so the
-/// marks stay on the lines of the text itself.
+/// The range of `selection` to turn into something: without line breaks at its ends, so
+/// those stay in the text.
 pub fn trim_selection(body: &str, selection: Range<usize>) -> Range<usize> {
     let Some(text) = body.get(selection.clone()) else {
         return selection;
@@ -295,86 +563,11 @@ pub fn trim_selection(body: &str, selection: Range<usize>) -> Range<usize> {
     start..start + trimmed.len()
 }
 
-/// Block tags that lost their counterpart, in order: an `{{/if}}` without its `{{#if}}`, or
-/// the other way around.
-pub fn orphans(all: &[Tag]) -> Vec<Range<usize>> {
-    let whole: Vec<Block> = blocks(all)
-        .into_iter()
-        .filter(|b| b.end.is_some())
-        .collect();
-    all.iter()
-        .enumerate()
-        .filter(|(i, t)| is_block_tag(t) && !whole.iter().any(|b| contains(b, *i)))
-        .map(|(_, t)| t.range.clone())
-        .collect()
-}
-
 pub fn is_block_tag(tag: &Tag) -> bool {
     matches!(
         tag.kind,
         TagKind::If(_) | TagKind::ElseIf(_) | TagKind::Else | TagKind::EndIf
     )
-}
-
-/// A one-line summary of `range`, with tags as their labels.
-pub fn excerpt(body: &str, all: &[Tag], range: Range<usize>) -> String {
-    let mut out = String::new();
-    let mut at = range.start;
-    for tag in all
-        .iter()
-        .filter(|t| t.range.start >= range.start && t.range.end <= range.end)
-    {
-        out.push_str(body.get(at..tag.range.start).unwrap_or(""));
-        if !chips::is_silent(&tag.kind) {
-            out.push_str(&chips::label(&tag.kind));
-        }
-        at = tag.range.end;
-    }
-    out.push_str(body.get(at..range.end).unwrap_or(""));
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Whether `text` holds no conditions or formulas: what a text that's inserted only
-/// sometimes can hold in the editor, so they're never inside each other.
-pub fn is_plain(text: &str) -> bool {
-    !tags_with(&[], text)
-        .iter()
-        .any(|t| is_block_tag(t) || matches!(t.kind, TagKind::Formula(_)))
-}
-
-/// Whether the editor has settings for an if-block: optional text that one answer among
-/// `fields` decides about, or a dropdown's texts. Any other is edited as source.
-pub fn is_simple(inserts: &Inserts, fields: &[Field]) -> bool {
-    match inserts {
-        Inserts::Texts(_, texts) => {
-            texts.choices.iter().all(|(_, text)| is_plain(text)) && is_plain(&texts.other)
-        }
-        Inserts::Optional(optional) => {
-            rule_of(optional, fields).is_some()
-                && is_plain(&optional.text)
-                && is_plain(&optional.otherwise)
-        }
-    }
-}
-
-/// The one answer that decides about optional text, if the editor can offer it.
-pub fn rule_of(optional: &Optional, fields: &[Field]) -> Option<Rule> {
-    let rules = Condition::from_source(&optional.condition)?.rules;
-    let [rule] = <[Rule; 1]>::try_from(rules).ok()?;
-    let field = fields.iter().find(|f| f.name == rule.field)?;
-    let known = match &field.kind {
-        FieldKind::Select { options, .. } | FieldKind::Multi { options, .. } => {
-            !rule.op.takes_value() || options.contains(&rule.value)
-        }
-        _ => true,
-    };
-    (known && RuleOp::for_field(&field.kind).contains(&rule.op)).then_some(rule)
-}
-
-/// The checkbox among `options` that decides about optional text by being ticked.
-pub fn checkbox_of<'a>(optional: &Optional, options: &'a [Field]) -> Option<&'a Field> {
-    let rule = rule_of(optional, options).filter(|r| r.op == RuleOp::IsOn)?;
-    options.iter().find(|f| f.name == rule.field)
 }
 
 /// `body` without the option `name`: conditions on it go but keep their text, and so do
@@ -430,18 +623,17 @@ mod tests {
     }
 
     #[test]
-    fn packs_fields_with_texts_onto_one_line() {
-        let body = "a\n{{#if t = \"A\"}}b\n\t{{#if o}}\nc{{/if}}{{#elif t = \"B\"}}x{{/if}}\nd \ne";
-        let (packed, at) = pack(&options(), body, body.len() - 1);
-        assert_eq!(unpack(&packed), body);
-        assert_eq!(packed.matches('\n').count(), 3);
-        assert_eq!(at, packed.len() - 1);
-        let chip = outermost(&options(), &packed).remove(0);
-        assert!(!packed[chip.clone()].contains(['\n', '\t']));
-        // The same place before the chip; its end from inside it.
-        assert_eq!(pack(&options(), body, 1).1, 1);
-        assert_eq!(pack(&options(), body, 15).1, chip.end);
-        assert_eq!(pack(&options(), "ab", 1), ("ab".to_owned(), 1));
+    fn finds_tags_again_after_an_edit() {
+        let moved = |old: &str, new: &str, at| {
+            moved_tag(old, &tags_with(&[], old), new, &tags_with(&[], new), at)
+        };
+        assert_eq!(moved("{{a}} {{b}}", "x {{a}} {{b}}", 1), Some(1));
+        assert_eq!(moved("{{a}} {{b}}", "{{@date}} {{a}} {{b}}", 1), Some(2));
+        assert_eq!(moved("{{a}} {{b}}", "{{b}}", 1), Some(0));
+        assert_eq!(moved("{{a}} {{b}}", "{{b}}", 0), None);
+        assert_eq!(moved("{{a}} {{b}}", "{{a}}", 1), None);
+        // Changed where it stands, by an undo.
+        assert_eq!(moved("{{a}} {{b}}", "{{a case=upper}} {{b}}", 0), Some(0));
     }
 
     #[test]
@@ -468,32 +660,151 @@ mod tests {
     }
 
     #[test]
-    fn renames_and_removes_choices_everywhere() {
-        let change = |body: &str, changes: &[(&str, Option<&str>)]| {
-            let changes: Vec<_> = changes
-                .iter()
-                .map(|(a, b)| ((*a).to_owned(), b.map(str::to_owned)))
-                .collect();
-            drop_removed(&rename_choices(body, "t", &changes))
-        };
-        let body = "{{#if t = \"A\"}}a{{#elif t = \"B\"}}b{{#else}}c{{/if}}";
+    fn renames_choices_in_conditions() {
+        let renames = [("A", "B"), ("B", "A")].map(|(a, b)| (a.to_owned(), b.to_owned()));
+        let body =
+            "{{#if t = \"A\"}}a{{#elif t = \"B\"}}b{{#else}}c{{/if}}{{#if x = \"A\"}}{{/if}}";
         assert_eq!(
-            change(body, &[("A", Some("B")), ("B", Some("A"))]),
-            "{{#if t = \"B\"}}a{{#elif t = \"A\"}}b{{#else}}c{{/if}}"
+            rename_choices(body, "t", &renames),
+            "{{#if t = \"B\"}}a{{#elif t = \"A\"}}b{{#else}}c{{/if}}{{#if x = \"A\"}}{{/if}}"
         );
+        assert_eq!(used_choices(body, "t"), ["A", "B"]);
+        assert_eq!(used_choices(body, "x"), ["A"]);
+    }
+
+    #[test]
+    fn renames_a_field_everywhere() {
         assert_eq!(
-            change(body, &[("A", None)]),
-            "{{#if t = \"B\"}}b{{#else}}c{{/if}}"
+            rename_field(
+                "{{a label=\"a\"}} {{ a case=upper}} {{ab}}{{#if a and not b}}a{{/if}}\\{{a}}",
+                "a",
+                "new"
+            ),
+            "{{new label=\"a\"}} {{ new case=upper}} {{ab}}{{#if new and not b}}a{{/if}}\\{{a}}"
         );
+    }
+
+    #[test]
+    fn knows_where_text_can_depend_on_something() {
+        let body = "ab{{#if x}}cd{{/if}}ef";
+        let all = tags(body);
+        let can = |range| can_depend(&all, &range);
+        assert!(can(0..2) && can(2..2) && can(20..20) && can(20..22));
+        assert!(!can(11..11) && !can(11..13) && !can(13..13) && !can(0..22) && !can(0..12));
+    }
+
+    const INLINE: &str = "a {{#if x}}b{{#else}}c{{/if}} d";
+    const LINES: &str = "a\n{{#if x}}\nb\n{{#else}}\nc\n{{/if}}\nd";
+
+    fn parts(body: &str) -> Parts {
+        parts_of(body, &tags(body), 0).unwrap()
+    }
+
+    #[test]
+    fn takes_conditions_apart() {
+        for body in [INLINE, LINES] {
+            let parts = parts(body);
+            assert_eq!(parts.texts, ["b", "c"]);
+            assert_eq!(parts.sources, ["{{#if x}}", "{{#else}}"]);
+            assert_eq!(parts.put_in(body), body);
+        }
+        assert!(parts(LINES).own_lines && !parts(INLINE).own_lines);
+        for (body, text) in [
+            ("{{#if x}}\n{{/if}}", ""),
+            ("{{#if x}}\n\n{{/if}}", ""),
+            ("{{#if x}}\nb\n\n{{/if}}\nc", "b\n"),
+            ("a{{#if x}}\nb{{/if}}", "\nb"),
+            ("{{#if x}}{{/if}}", ""),
+        ] {
+            assert_eq!(parts(body).texts, [text], "{body:?}");
+        }
+    }
+
+    #[test]
+    fn keeps_line_breaks_that_are_written() {
+        let body = "a\n{{#if x}}b{{#else}}c{{/if}}\nd";
+        for text in ["b\n", "\nb", "\n", "b\n\nc", "", "b"] {
+            let mut edited = parts(body);
+            edited.texts[0] = text.to_owned();
+            let new = edited.put_in(body);
+            assert_eq!(parts(&new).texts, [text, "c"], "{new:?}");
+            let shown = |x| {
+                let values = [("x".to_owned(), yadda_core::Value::Toggle(x))].into();
+                let field = yadda_core::option_fields(&["{{x:toggle}}".to_owned()]);
+                let now =
+                    yadda_core::DateTime::new(yadda_core::Date::new(2026, 1, 1).unwrap(), 0, 0, 0);
+                let context = yadda_core::Context {
+                    now: now.unwrap(),
+                    clipboard: None,
+                };
+                let template = yadda_core::parse_with(&field, &new).unwrap();
+                template.render(&values, &context).text
+            };
+            assert_eq!(shown(false), "a\nc\nd");
+            let expected = if text.is_empty() {
+                "a\nd".to_owned()
+            } else {
+                format!("a\n{text}\nd")
+            };
+            assert_eq!(shown(true), expected, "{new:?}");
+        }
+    }
+
+    #[test]
+    fn removes_conditions_and_their_texts() {
+        assert_eq!(parts(INLINE).without(INLINE, Some(0)), "a b d");
+        assert_eq!(parts(INLINE).without(INLINE, Some(1)), "a c d");
+        assert_eq!(parts(INLINE).without(INLINE, None), "a  d");
+        assert_eq!(parts(LINES).without(LINES, Some(1)), "a\nc\nd");
+        assert_eq!(parts(LINES).without(LINES, None), "a\nd");
+        let mut edited = parts(INLINE);
+        edited.remove(1);
+        assert_eq!(edited.put_in(INLINE), "a {{#if x}}b{{/if}} d");
+        assert_eq!(edited.add(&TagKind::Else), 1);
+        assert_eq!(edited.add(&TagKind::ElseIf("y".to_owned())), 1);
         assert_eq!(
-            change(body, &[("B", None)]),
-            "{{#if t = \"A\"}}a{{#else}}c{{/if}}"
+            edited.put_in(INLINE),
+            "a {{#if x}}b{{#elif y}}{{#else}}{{/if}} d"
         );
-        assert_eq!(change(body, &[("A", None), ("B", None)]), "c");
-        assert_eq!(change("{{#if t = \"A\"}}a{{/if}}b", &[("A", None)]), "b");
-        // Other fields and combined conditions aren't dropped.
-        let other = "{{#if x = \"A\"}}a{{/if}}{{#if t = \"A\" and o}}b{{/if}}";
-        assert_eq!(change(other, &[("A", None)]), other);
+    }
+
+    #[test]
+    fn keeps_texts_when_something_is_added_next_to_them() {
+        let keep = |old: &str, new: &str| keep_texts(&[], old, new);
+        let own = "a\n{{#if x}}\nb\n{{/if}}";
+        assert_eq!(
+            keep(own, "a\n{{#if x}}\nb\n{{/if}}c"),
+            "a\n{{#if x}}b{{/if}}c"
+        );
+        assert_eq!(keep(own, "a{{#if x}}\nb\n{{/if}}"), "a{{#if x}}b{{/if}}");
+        assert_eq!(keep(own, &format!("{own}\nc")), format!("{own}\nc"));
+        // Onto a line of its own.
+        assert_eq!(
+            keep("a{{#if x}}\nb{{/if}}", "a\n{{#if x}}\nb{{/if}}"),
+            "a\n{{#if x}}\n\nb\n{{/if}}"
+        );
+    }
+
+    #[test]
+    fn packs_conditions_into_pills() {
+        let body = "a {{n}}\n{{#if x}}\n\tb {{n}}\n{{#if y}}c{{/if}}\n{{/if}}\nd{{/if}}";
+        let all = tags(body);
+        let (packed, pills) = pack(body, &all, 0..body.len());
+        assert_eq!(packed.lines().count(), 3);
+        assert_eq!(unpack(&packed), body);
+        let of: Vec<usize> = pills.iter().map(|p| p.tag).collect();
+        assert_eq!(of, [0, 1, 6]);
+        assert!(!packed[pills[1].range.clone()].chars().any(char::is_control));
+        for (i, _) in body.char_indices() {
+            let at = packed_at(&packed, &pills, i);
+            let is_in_pill = pills.iter().any(|p| p.range.end == at);
+            assert!(is_in_pill || unpack(&packed[..at]).len() == i, "{i}");
+        }
+        // Inside a condition.
+        let inner = parts_of(body, &all, 0).unwrap().spots[0].clone();
+        let (packed, pills) = pack(body, &all, inner.clone());
+        assert_eq!(unpack(&packed), body[inner]);
+        assert_eq!(pills.len(), 2);
     }
 
     #[test]
@@ -516,12 +827,9 @@ mod tests {
 
     #[test]
     fn finds_undefined_fields() {
-        let texts = [
-            "{{#if o and x}}{{b label=\"B\"}}{{c}}{{/if}}".to_owned(),
-            "{{#if b}}{{= len(x) & d}}{{/if}}".to_owned(),
-        ];
-        assert_eq!(undefined(&options(), &texts), ["c", "d", "x"]);
-        assert!(undefined(&[], &["plain {{@date}}".to_owned()]).is_empty());
+        let text = "{{#if o and x}}{{b label=\"B\"}}{{c}}{{/if}}{{#if b}}{{= len(x) & d}}{{/if}}";
+        assert_eq!(undefined(&options(), text), ["c", "d", "x"]);
+        assert!(undefined(&[], "plain {{@date}}").is_empty());
     }
 
     const NESTED: &str = "{{t:toggle}}{{#if t}}a{{#if t}}b{{#else}}c{{/if}}{{#elif not t}}d{{/if}}";
@@ -562,46 +870,18 @@ mod tests {
     }
 
     #[test]
-    fn finds_tags_that_lost_their_counterpart() {
-        let found = |body: &str| -> Vec<String> {
-            orphans(&tags(body))
-                .into_iter()
-                .map(|r| body[r].to_owned())
-                .collect()
-        };
-        assert!(found("{{#if x}}a{{#else}}b{{/if}}").is_empty());
-        assert_eq!(found("a{{/if}}"), ["{{/if}}"]);
-        assert_eq!(found("a{{#else}}b{{/if}}"), ["{{#else}}", "{{/if}}"]);
-        assert_eq!(found("{{#if x}}a{{#if y}}b{{/if}}"), ["{{#if x}}"]);
-    }
-
-    #[test]
-    fn excerpts_read_as_text() {
-        let body = "a\n{{n label=\"Name\"}} {{#if n}}b{{/if}}";
-        let all = tags(body);
-        assert_eq!(excerpt(body, &all, 0..body.len()), "a Name b");
-    }
-
-    #[test]
-    fn tells_simple_blocks_from_advanced_ones() {
+    fn tells_simple_conditions_from_others() {
         let options = yadda_core::option_fields(&[
             "{{ps:toggle}}".to_owned(),
             "{{t:select options=\"A|B\"}}".to_owned(),
         ]);
-        let simple = |body: &str| {
-            let fields = chips::fields(&options, &tags_with(&options, body));
-            is_simple(&placed(&options, body)[0].inserts, &fields)
-        };
-        assert!(simple("{{#if ps}}a {{name}} {{@date}}{{#else}}b{{/if}}"));
-        assert!(simple(
-            "{{#if t = \"A\"}}a{{#elif t = \"B\"}}{{x}}{{#else}}c{{/if}}"
-        ));
         for body in [
+            "{{#if ps}}a {{name}} {{@date}}{{#else}}b{{/if}}",
+            "{{#if t = \"A\"}}a{{#elif t = \"B\"}}{{x}}{{#else}}c{{/if}}",
             "{{#if not ps}}a{{/if}}",
-            "{{#if t = \"A\"}}a{{/if}}",
             "{{#if not isempty(phone)}}Call {{phone}}{{/if}}",
         ] {
-            assert!(simple(body), "{body}");
+            assert!(is_simple(&options, body), "{body}");
         }
         for body in [
             "{{#if t = \"gone\"}}a{{/if}}",
@@ -610,7 +890,11 @@ mod tests {
             "{{#if ps}}{{= upper(\"a\")}}{{/if}}",
             "{{#if ps}}a{{#else}}{{#if t = \"A\"}}b{{/if}}{{/if}}",
         ] {
-            assert!(!simple(body), "{body}");
+            assert!(!is_simple(&options, body), "{body}");
+        }
+        for option in &options {
+            let source = condition(first_rule(option).unwrap());
+            assert!(simple_rule(&source, &options).is_some(), "{source}");
         }
     }
 

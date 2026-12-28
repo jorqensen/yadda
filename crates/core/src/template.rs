@@ -27,7 +27,7 @@ pub(crate) enum Segment {
         format: DateFormat,
         add: Option<Shift>,
     },
-    Clipboard,
+    Clipboard(Style),
     Cursor,
     /// `{{= …}}`
     Formula(Expr),
@@ -112,7 +112,8 @@ pub enum TagKind {
     },
     /// `{{@time}}`
     Time(DateFormat),
-    Clipboard,
+    /// `{{@clipboard}}`, with how it's written.
+    Clipboard(Style),
     Cursor,
     /// `{{= formula}}`, with the formula's trimmed source.
     Formula(String),
@@ -286,9 +287,10 @@ impl<'a> Walk<'a> {
                     };
                     format.write(&mut self.text, now);
                 }
-                Segment::Clipboard => self
-                    .text
-                    .push_str(self.ctx.clipboard.as_deref().unwrap_or("")),
+                Segment::Clipboard(style) => {
+                    let text = self.ctx.clipboard.as_deref().unwrap_or("");
+                    self.text.push_str(&style.apply(text));
+                }
                 Segment::Cursor => self.cursor = Some(self.text.len()),
                 Segment::Formula(expr) => {
                     if let Some(value) = self.eval(expr) {
@@ -503,11 +505,9 @@ fn render_field(
             out.push_str(&chosen.join(separator));
         }
     }
-    if let Some(case) = style.case {
-        let text = case.apply(&out[start..]);
-        out.truncate(start);
-        out.push_str(&text);
-    }
+    let text = style.apply(&out[start..]);
+    out.truncate(start);
+    out.push_str(&text);
 }
 
 impl FromStr for Template {

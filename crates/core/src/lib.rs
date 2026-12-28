@@ -15,6 +15,7 @@
 //! {{@date add="7 days"}}                        a week from now
 //! {{@time}}                                     current time (default %H:%M)
 //! {{@clipboard}}                                clipboard text
+//! {{@clipboard trim=yes case=upper}}            the same, changed on the way in
 //! {{@cursor}}                                   caret position after inserting (at most one)
 //! {{= upper(name)}}                             a formula's result (see [`expr`])
 //! {{#if tone = "Formal"}}…{{#elif …}}…{{#else}}…{{/if}}
@@ -43,13 +44,17 @@
 //! - A tag that inserts nothing (`#if`, `#elif`, `#else`, `/if`, a toggle) alone on its
 //!   line removes that line, line break included.
 //! - A field's tag can say how the answer is written there, without affecting other places:
-//!   `case` (`upper`, `lower`, `title` or `sentence`) for text and choices, `add` for dates
-//!   (`"7 days"`, `"-2 weeks"`; also `workdays`, `months` and `years`), and `format` for a
-//!   later use of a date: `{{name}} … {{name case=upper}}`. Formulas read the plain answer.
+//!   `case` (`upper`, `lower`, `title` or `sentence`) for text and choices, `trim=yes` and
+//!   `max=10` (characters) for text, `oneline=yes` and `bullets=yes` (each line starts with
+//!   `- `) for multi-line text, `add` for dates (`"7 days"`, `"-2 weeks"`; also `workdays`,
+//!   `months` and `years`), and `format` for a later use of a date:
+//!   `{{name}} … {{name case=upper}}`. The clipboard takes the same as multi-line text.
+//!   They're applied in the order trim, oneline, max, case, bullets, however they're written.
+//!   Formulas read the plain answer.
 //! - Unknown types, built-ins, attributes, fields and functions are errors.
 //! - Date formats are strftime-style: `%Y %y %m %d %e %H %I %M %S %p %A %a %B %b %j %%`.
 
-mod choice;
+mod blocks;
 mod date;
 mod error;
 pub mod expr;
@@ -61,7 +66,7 @@ mod template;
 mod text;
 mod write;
 
-pub use choice::{Block, Inserts, Optional, Placed, Texts, blocks, placed};
+pub use blocks::{Block, blocks};
 pub use date::{Date, DateFormat, DateTime};
 pub use error::{ParseError, ParseErrorKind};
 pub use fuzzy::{Match, Snippet, search};

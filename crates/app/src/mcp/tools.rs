@@ -8,16 +8,15 @@ use gpui::App;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use yadda_core::{Field, Snippet, TagKind, lift_options, option_fields, parse, placed, tags_with};
+use yadda_core::{Field, Snippet, TagKind, lift_options, option_fields, parse, tags_with};
 
 use super::Outcome;
 use crate::id::Id;
 use crate::state::{self, AppState};
 use crate::store::{SnippetRecord, Store, Version, same_language};
 use crate::ui::body_edit::is_simple;
-use crate::ui::chips;
 
-pub const INSTRUCTIONS: &str = "Yadda is a snippet manager: the user presses a hotkey, picks a snippet and its text is inserted in the app they're in. Snippets can have fields that a small form asks for first. The user never sees the {{...}} syntax: talk about fields, dates and optional text instead.";
+pub const INSTRUCTIONS: &str = "Yadda is a snippet manager: the user presses a hotkey, picks a snippet and its text is inserted in the app they're in. Snippets can have fields that a small form asks for first. The user never sees the {{...}} syntax: talk about fields, dates and text that depends on an answer instead.";
 
 /// Only what the editor has settings for.
 const TEXT_SYNTAX: &str = r#"The snippet's text, as plain text. It can hold these tags, each on one line:
@@ -29,9 +28,10 @@ const TEXT_SYNTAX: &str = r#"The snippet's text, as plain text. It can hold thes
 {{name}} - the same answer again, once the field is defined earlier in the text
 {{@date format="%d/%m/%Y"}}, {{@date add="7 days"}}, {{@time}} - the date or time when inserting
 {{@clipboard}} - what the user has copied
+{{name case=upper}}, {{name trim=yes max=20}} - an answer changed on the way in: case is upper, lower, title or sentence. {{@clipboard}} and long texts also take oneline=yes (line breaks become spaces) and bullets=yes (each line starts with "- ")
 {{@cursor}} - where the text cursor ends up; at most one
 {{ps:toggle label="Add a P.S."}} - a checkbox that inserts nothing itself. Put it on its own line at the top, and use it as {{#if ps}}...{{#else}}...{{/if}}
-{{#if size = "Large"}}...{{/if}} - text that depends on a choice
+{{#if size = "Large"}}...{{/if}} - text that depends on a choice. Also {{#if not isempty(name)}} for a text that's filled in, and {{#if contains(extras, "A")}} for several choices
 Field names are letters, digits and _. Don't put an if inside another, and don't use formulas. Write \{{ for a literal {{."#;
 
 /// A tool as the user sees it.
@@ -469,11 +469,7 @@ fn split(text: &str) -> Result<(String, Vec<Field>), String> {
             "The user can't edit formulas in Yadda. Write the text without them.".to_owned(),
         );
     }
-    let fields = chips::fields(&options, &tags);
-    if !placed(&options, &body)
-        .iter()
-        .all(|p| is_simple(&p.inserts, &fields))
-    {
+    if !is_simple(&options, &body) {
         return Err("The user can't edit an if like that in Yadda. Make each depend on one field, and don't put one inside another.".to_owned());
     }
     Ok((body, options))

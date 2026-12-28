@@ -347,8 +347,8 @@ impl<'a> Parser<'a> {
                         TagKind::Time(attrs.format()?.unwrap_or_else(DateFormat::default_time))
                     }
                     "clipboard" => {
-                        Attrs::check(&tag, &[])?;
-                        TagKind::Clipboard
+                        let attrs = Attrs::check(&tag, Style::LINES)?;
+                        TagKind::Clipboard(attrs.style(Style::LINES)?)
                     }
                     "cursor" => {
                         Attrs::check(&tag, &[])?;
@@ -374,7 +374,7 @@ impl<'a> Parser<'a> {
                         format: format.clone(),
                         add: None,
                     },
-                    TagKind::Clipboard => Segment::Clipboard,
+                    TagKind::Clipboard(style) => Segment::Clipboard(style.clone()),
                     _ => Segment::Cursor,
                 };
                 self.record(&tag, kind);
@@ -457,25 +457,31 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// The field `tag` defines. `lenient` also reads a use of a date that's defined elsewhere, e.g.
-/// `{{due add="7 days"}}` by itself.
+/// The field `tag` defines. `lenient` also reads a use of a field that's defined elsewhere, e.g.
+/// `{{due add="7 days"}}` by itself: its type follows from the attributes.
 fn new_field(
     tag: &RawTag,
     name: &str,
     ty: Option<&(String, Range<usize>)>,
     lenient: bool,
 ) -> Result<Field, ParseError> {
-    let is_date_use = lenient
-        && !tag.defines()
-        && tag
-            .attrs
-            .iter()
-            .any(|a| a.key == "format" || a.key == "add");
-    let untyped = if is_date_use { "date" } else { "text" };
+    let is_use = lenient && !tag.defines();
+    let has = |keys: [&str; 2]| tag.attrs.iter().any(|a| keys.contains(&a.key.as_str()));
+    let untyped = if is_use && has(["format", "add"]) {
+        "date"
+    } else if is_use && has(["oneline", "bullets"]) {
+        "multiline"
+    } else {
+        "text"
+    };
     let ty_name = ty.map_or(untyped, |(t, _)| t.as_str());
     let (kind, attrs) = match ty_name {
         "text" | "multiline" => {
-            let attrs = Attrs::check(tag, &["label", "default", "insert", "case"])?;
+            let mut allowed = vec!["label", "default", "insert", "trim", "max", "case"];
+            if ty_name == "multiline" {
+                allowed.extend(["oneline", "bullets"]);
+            }
+            let attrs = Attrs::check(tag, &allowed)?;
             let default = attrs.string("default");
             let kind = if ty_name == "text" {
                 FieldKind::Text { default }
@@ -660,14 +666,41 @@ impl<'t> Attrs<'t> {
             .ok_or_else(|| ParseError::new(Kind::Expected(expected), attr.value_span.clone()))
     }
 
+    fn max(&self) -> Result<Option<u32>, ParseError> {
+        let Some(attr) = self.get("max") else {
+            return Ok(None);
+        };
+        let max = attr.value.trim().parse().ok();
+        max.filter(|n| (1..=Style::MAX_LENGTH).contains(n))
+            .map(Some)
+            .ok_or_else(|| {
+                ParseError::new(
+                    Kind::Expected("a number from 1 to 9999"),
+                    attr.value_span.clone(),
+                )
+            })
+    }
+
     /// How the answer is written at this tag, from the `allowed` attributes.
     fn style(&self, allowed: &[&str]) -> Result<Style, ParseError> {
         let mut style = Style::default();
         if allowed.contains(&"format") {
             style.format = self.format()?;
         }
+        if allowed.contains(&"trim") {
+            style.trim = self.flag("trim", false)?;
+        }
+        if allowed.contains(&"oneline") {
+            style.one_line = self.flag("oneline", false)?;
+        }
+        if allowed.contains(&"max") {
+            style.max = self.max()?;
+        }
         if allowed.contains(&"case") {
             style.case = self.case()?;
+        }
+        if allowed.contains(&"bullets") {
+            style.bullets = self.flag("bullets", false)?;
         }
         if allowed.contains(&"add") {
             style.add = self.shift()?;

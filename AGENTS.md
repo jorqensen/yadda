@@ -32,6 +32,14 @@ Module docs (`//!`) explain each part; read those first.
 - **Engine thread.** Renders snippets and inserts them: focuses the target window, then pastes (and restores the
   clipboard) or types.
 - **Inserting.** The target window is remembered before any of ours is shown, and gets focus back before inserting.
+- **Editor.** The snippet reads as text with pills in it: blue for what the form asks, green for values that are filled
+  in, purple for text that's only inserted sometimes. That's one pill, in a sentence or on lines of its own, showing the
+  start of its texts, with what's in those as small chips. Nothing opens over the text: a click on any pill shows its
+  settings in the side panel, where a condition has an input for each of its texts, and what's in one of those opens in
+  the same place with a way back. The panel lists what's there otherwise, and is always as wide. New things are added by
+  typing `/`, with Add, or from highlighted text, and need no other way of working: they're another pill with settings.
+  A new condition gets a checkbox of its own. There's no Apply: a valid change goes into the snippet right away. Texts
+  that depend on something don't nest in what the editor makes.
 - **Edge tab.** Optional, off by default. Opens the search by mouse and never takes focus.
 - **Data.** `snippets.json` and `settings.json`, in a `data` folder beside the exe if a file named `portable` is there,
   otherwise in `%APPDATA%\Yadda`. Copies of them go in `backups`. Snippet bodies are stored as `{{…}}` text. Ids are

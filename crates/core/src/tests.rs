@@ -1274,6 +1274,29 @@ fn writes_answers_in_another_case() {
 }
 
 #[test]
+fn cleans_up_text() {
+    let clip = |attrs: &str, clipboard: &str| {
+        let ctx = Context {
+            clipboard: Some(clipboard.to_owned()),
+            ..ctx()
+        };
+        let src = format!("[{{{{@clipboard {attrs}}}}}]");
+        parse(&src).unwrap().render(&Values::new(), &ctx).text
+    };
+    assert_eq!(clip("trim=yes", " \n a b \n"), "[a b]");
+    assert_eq!(clip("oneline=yes", "a \r\n\n  b\nc"), "[a b c]");
+    assert_eq!(clip("max=2", "æøå"), "[æø]");
+    assert_eq!(clip("max=5", "abc"), "[abc]");
+    assert_eq!(clip("bullets=yes", "a\n\n- b\nc"), "[- a\n\n- b\n- c]");
+    assert_eq!(clip("bullets=yes", ""), "[]");
+    // The order they're written in doesn't matter.
+    assert_eq!(clip("case=upper max=3 trim=yes", "  abcd "), "[ABC]");
+    assert_eq!(clip("trim=no", " a "), "[ a ]");
+    let src = "{{n trim=yes max=4}}|{{n}}";
+    assert_eq!(render(src, &[("n", text(" abcdef "))]), "abcd| abcdef ");
+}
+
+#[test]
 fn moves_dates() {
     let moved = |from: (i32, u8, u8), add: &str| {
         let date = Date::new(from.0, from.1, from.2).unwrap();
@@ -1310,6 +1333,12 @@ fn style_errors() {
         "{{@time add=\"7 days\"}}",
         "{{d:date}} {{d case=upper}}",
         "{{t:toggle}}{{t case=upper}}",
+        "{{x max=0}}",
+        "{{x max=many}}",
+        "{{x trim=maybe}}",
+        "{{x bullets=yes}}",
+        "{{d:date trim=yes}}",
+        "{{@clipboard add=\"1 day\"}}",
     ] {
         assert!(parse(src).is_err(), "{src}");
     }
@@ -1318,7 +1347,9 @@ fn style_errors() {
 #[test]
 fn styled_tags_round_trip() {
     let src = "{{n label=\"Name\" case=\"upper\"}} {{n case=\"title\"}} {{d:date add=\"7 days\"}} \
-               {{d format=\"%d\" add=\"-2 weeks\"}} {{@date format=\"%d\" add=\"3 workdays\"}}";
+               {{d format=\"%d\" add=\"-2 weeks\"}} {{@date format=\"%d\" add=\"3 workdays\"}} \
+               {{@clipboard}} {{l:multiline trim=\"yes\" oneline=\"yes\" max=\"9\" case=\"lower\" bullets=\"yes\"}} \
+               {{l bullets=\"yes\"}} {{@clipboard trim=\"yes\" bullets=\"yes\"}}";
     let written: Vec<String> = tags(src).iter().map(|t| t.kind.to_tag()).collect();
     assert_eq!(written.join(" "), src);
 }
@@ -1364,4 +1395,22 @@ fn tells_uses_from_definitions() {
     assert!(defines_field("{{d:date}}"));
     // A date that's defined elsewhere is still a tag by itself.
     assert_eq!(tags("{{d add=\"7 days\"}}").len(), 1);
+    // So is a long text.
+    assert!(!defines_field("{{l trim=yes bullets=yes}}"));
+    assert_eq!(tags("{{l bullets=yes}}").len(), 1);
+}
+
+#[test]
+fn settles_definitions_on_the_first_use() {
+    let fields = option_fields(&["{{n label=\"Name\"}}".to_owned()]);
+    assert_eq!(
+        settle("{{n}} {{n label=\"Name\"}} \\{{n}}", &[], &fields),
+        "{{n label=\"Name\"}} {{n}} \\{{n}}"
+    );
+    assert_eq!(settle("{{ n }} {{x}}", &fields, &[]), "{{ n }} {{x}}");
+    assert_eq!(settle("{{n label=\"Old\"}}", &fields, &[]), "{{n}}");
+    assert_eq!(
+        settle("{{n label=\"Old\"}}{{n}}", &[], &fields),
+        "{{n label=\"Name\" insert=\"no\"}}{{n}}"
+    );
 }

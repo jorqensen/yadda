@@ -1,5 +1,6 @@
-//! How an answer is written at one spot in the text: its case, or a date moved by some days.
-//! It belongs to the tag, not the field, so other places that use the field keep their own.
+//! How an answer or the clipboard is written at one spot in the text: its case, how long it can
+//! be, or a date moved by some days. It belongs to the tag, not the field, so other places that
+//! use the field keep their own.
 
 use crate::date::{Date, DateFormat};
 use crate::template::FieldKind;
@@ -7,27 +8,69 @@ use crate::template::FieldKind;
 /// The most a date can be moved by, in any unit.
 const MAX_AMOUNT: u32 = 9999;
 
-/// What a field's tag changes about the answer where it stands.
+/// What a tag changes about the answer, or the clipboard, where it stands.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Style {
     /// Overrides a date field's format.
     pub format: Option<DateFormat>,
+    /// Without spaces and line breaks at the start and end.
+    pub trim: bool,
+    /// Line breaks and the spaces around them become one space.
+    pub one_line: bool,
+    /// At most this many characters.
+    pub max: Option<u32>,
     pub case: Option<TextCase>,
+    /// Every line that isn't empty starts with a bullet.
+    pub bullets: bool,
     /// Moves a date.
     pub add: Option<Shift>,
 }
 
 impl Style {
     /// The attributes that are about one spot, unlike those that define the field.
-    pub(crate) const ATTRIBUTES: [&'static str; 3] = ["format", "case", "add"];
+    pub(crate) const ATTRIBUTES: [&'static str; 7] =
+        ["format", "trim", "oneline", "max", "case", "bullets", "add"];
+    /// Those for text that can have several lines, like the clipboard.
+    pub(crate) const LINES: &'static [&'static str] =
+        &["trim", "oneline", "max", "case", "bullets"];
+    /// The most characters `max` can allow.
+    pub const MAX_LENGTH: u32 = 9999;
 
     /// Those a later use of a field of this kind can have.
     pub(crate) fn attributes(kind: &FieldKind) -> &'static [&'static str] {
         match kind {
             FieldKind::Date { .. } => &["format", "add"],
             FieldKind::Toggle { .. } => &[],
-            _ => &["case"],
+            FieldKind::Text { .. } => &["trim", "max", "case"],
+            FieldKind::Multiline { .. } => Self::LINES,
+            FieldKind::Select { .. } | FieldKind::Multi { .. } => &["case"],
         }
+    }
+
+    /// `text` as it's written here. The order is always the same, so nobody has to think
+    /// about it.
+    pub(crate) fn apply(&self, text: &str) -> String {
+        let text = if self.trim { text.trim() } else { text };
+        let mut out = if self.one_line {
+            let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+            lines.collect::<Vec<_>>().join(" ")
+        } else {
+            text.to_owned()
+        };
+        if let Some((end, _)) = self.max.and_then(|n| out.char_indices().nth(n as usize)) {
+            out.truncate(end);
+        }
+        if let Some(case) = self.case {
+            out = case.apply(&out);
+        }
+        if self.bullets {
+            let bullet = |line: &str| match line.trim() {
+                text if text.is_empty() || text.starts_with("- ") => line.to_owned(),
+                _ => format!("- {line}"),
+            };
+            out = out.split('\n').map(bullet).collect::<Vec<_>>().join("\n");
+        }
+        out
     }
 }
 
