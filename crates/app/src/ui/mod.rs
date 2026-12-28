@@ -139,6 +139,16 @@ impl Popup {
         });
     }
 
+    /// Resizes the form and keeps it on the screen.
+    pub fn resize_form(self: &Rc<Self>, size: (f32, f32), cx: &App) {
+        self.size.set(size);
+        let popup = self.clone();
+        after_update(cx, move || {
+            let (width, height) = popup.size.get();
+            yadda_win::resize_form(popup.hwnd.get(), width, height);
+        });
+    }
+
     /// Brings a visible popup back to the front, e.g. after the user clicked elsewhere. Not for
     /// use in an update.
     pub fn bring_to_front(&self) {

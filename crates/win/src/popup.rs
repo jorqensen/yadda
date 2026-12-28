@@ -8,8 +8,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowRect, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic, SW_HIDE,
-    SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    GetClientRect, GetCursorPos, GetWindowRect, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic,
+    SW_HIDE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 
@@ -136,7 +136,7 @@ pub fn window_rect(window: isize) -> Option<Rect> {
 }
 
 /// Shows the window at `spot`, inside that monitor's work area, sized `width`×`height` in
-/// logical pixels for that monitor's scale, and gives it focus.
+/// logical pixels for that monitor's scale without its frame, and gives it focus.
 ///
 /// Unless `topmost`, another window comes to the front as usual once the user clicks it.
 pub fn show_form(window: isize, spot: Spot, width: f32, height: f32, topmost: bool) {
@@ -170,8 +170,9 @@ pub fn show_form(window: isize, spot: Spot, width: f32, height: f32, topmost: bo
             0 => 1.0,
             dpi => dpi as f32 / 96.0,
         };
-        let w = (width * scale).round() as i32;
-        let h = (height * scale).round() as i32;
+        let frame = frame(window);
+        let w = (width * scale).round() as i32 + frame.0;
+        let h = (height * scale).round() as i32 + frame.1;
         let gap = (CARET_GAP * scale).round() as i32;
         let (x, y) = match (spot, work) {
             (Spot::Near(anchor), Some(work)) => place(anchor, w, h, gap, work),
@@ -201,6 +202,65 @@ pub fn show_form(window: isize, spot: Spot, width: f32, height: f32, topmost: bo
             log::warn!("couldn't bring the window to the foreground");
         }
     }
+}
+
+/// Resizes the window, in logical pixels without its frame. It's moved if it would go past
+/// the bottom or right of its monitor's work area, and never gets higher than that.
+pub fn resize_form(window: isize, width: f32, height: f32) {
+    let window = hwnd(window);
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mut at = RECT::default();
+    unsafe {
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        let work = GetMonitorInfoW(monitor, &mut info)
+            .as_bool()
+            .then_some(info.rcWork);
+        if let Err(e) = GetWindowRect(window, &mut at) {
+            log::warn!("couldn't read where the window is: {e}");
+            return;
+        }
+        let scale = match GetDpiForWindow(window) {
+            0 => 1.0,
+            dpi => dpi as f32 / 96.0,
+        };
+        let frame = frame(window);
+        let w = (width * scale).round() as i32 + frame.0;
+        let mut h = (height * scale).round() as i32 + frame.1;
+        let (mut x, mut y) = (at.left, at.top);
+        if let Some(work) = work {
+            h = h.min(work.bottom - work.top);
+            // Only as far as it's needed: the user may have put it partly off the screen.
+            if w > at.right - at.left {
+                x = x.min((work.right - w).max(work.left));
+            }
+            if h > at.bottom - at.top {
+                y = y.min(work.bottom - h);
+            }
+        }
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        if let Err(e) = SetWindowPos(window, None, x, y, w, h, flags) {
+            log::warn!("couldn't resize the window: {e}");
+        }
+    }
+}
+
+/// How much wider and higher the window is than what's drawn in it.
+fn frame(window: HWND) -> (i32, i32) {
+    let (mut outer, mut inner) = (RECT::default(), RECT::default());
+    let read = unsafe {
+        GetWindowRect(window, &mut outer).and_then(|()| GetClientRect(window, &mut inner))
+    };
+    if let Err(e) = read {
+        log::warn!("couldn't read the window's frame: {e}");
+        return (0, 0);
+    }
+    (
+        (outer.right - outer.left) - (inner.right - inner.left),
+        (outer.bottom - outer.top) - (inner.bottom - inner.top),
+    )
 }
 
 /// The corner of `anchor` that says which monitor it's on.

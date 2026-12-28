@@ -29,7 +29,9 @@ pub use hotkey::{Hotkey, HotkeyError};
 pub use inject::{InjectError, Options, Strategy, insert};
 pub use input::INJECTED_TAG;
 pub use pipe::{AI_PIPE, Pipe, PipeServer};
-pub use popup::{Spot, bring_to_front, hide_popup, show_form, show_popup, window_rect};
+pub use popup::{
+    Spot, bring_to_front, hide_popup, resize_form, show_form, show_popup, window_rect,
+};
 pub use process::{InstanceGuard, single_instance};
 pub use random::random_u128;
 pub use screens::{Screen, screens};
