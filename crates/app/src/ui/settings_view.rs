@@ -397,8 +397,24 @@ impl SettingsView {
                     .child(details),
             );
 
-        let log_file = self.store.read(cx).data_dir().join(logger::FILE_NAME);
-        let log = Button::new("open-log")
+        let data_dir = self.store.read(cx).data_dir().to_path_buf();
+        let log_file = data_dir.join(logger::FILE_NAME);
+        let clear = Button::new("clear-log")
+            .icon(AppIcon::Trash)
+            .label("Clear")
+            .ghost()
+            .small()
+            .on_click(move |_, window, cx| {
+                let note = match logger::clear(&data_dir) {
+                    Ok(()) => Notification::success("The log is empty."),
+                    Err(e) => {
+                        log::warn!("couldn't clear the log: {e}");
+                        Notification::error("The log couldn't be cleared.")
+                    }
+                };
+                window.push_notification(note, cx);
+            });
+        let open = Button::new("open-log")
             .icon(AppIcon::FileText)
             .label("Open")
             .outline()
@@ -408,7 +424,7 @@ impl SettingsView {
             "Log file",
             "Shows what went wrong, for when you report a problem.",
             false,
-            log,
+            h_flex().gap_1().child(clear).child(open),
             cx,
         );
         let [check, automatic] = updates(cx);
