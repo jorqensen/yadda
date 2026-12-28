@@ -10,8 +10,8 @@ const snippets = [
 ]
 
 const START = 'Hi Anna,\n\n'
-const SHOWN = snippets[1]!
-const SHOWN_SEARCH = 'order'
+/** What the steps suggest typing. */
+const SUGGESTED = 'order'
 
 const message = ref(START)
 const search = ref('')
@@ -19,20 +19,17 @@ const open = ref(false)
 /** What the bird says after an insert. */
 const result = ref('')
 
-/** True until the visitor takes over. Until then the message is a picture of a text box. */
-const watching = ref(true)
-const playing = ref(false)
-/** The key held down in the playback. */
-const pressed = ref<'hotkey' | 'enter' | number>()
-/** The text the playback has just inserted. */
-const fresh = ref('')
-
+/** The step to do next. The last one stays once it's done. */
 const step = computed(() => {
-  if (!open.value) return 0
-  return search.value && pressed.value !== SHOWN_SEARCH.length - 1 ? 2 : 1
+  if (open.value) return search.value ? 2 : 1
+  return result.value ? 2 : 0
 })
 
-const scene = useTemplateRef('scene')
+const prompt = computed(() => {
+  if (open.value) return `Type “${SUGGESTED}” and press Enter.`
+  return result.value || 'Your turn. Answer Anna without typing it all.'
+})
+
 const field = useTemplateRef('field')
 const popup = useTemplateRef('popup')
 // Where the text goes: the caret from before the search took over.
@@ -81,7 +78,6 @@ async function focusMessage() {
 }
 
 async function openSearch() {
-  takeOver()
   if (document.activeElement === field.value?.textareaRef) rememberCaret()
   search.value = ''
   result.value = ''
@@ -95,89 +91,28 @@ async function closeSearch() {
   await focusMessage()
 }
 
-// The playback. It never takes focus, and stops as soon as the visitor does something.
-let run = 0
-
-function takeOver() {
-  run++
-  watching.value = false
-  playing.value = false
-  pressed.value = undefined
-  fresh.value = ''
-}
-
-async function play() {
-  takeOver()
-  const id = run
-  const pause = async (ms: number) => {
-    await new Promise(resolve => setTimeout(resolve, ms))
-    return id === run
-  }
-
-  watching.value = true
-  playing.value = true
+function startOver() {
   message.value = START
   caret = START.length
-  search.value = ''
   result.value = ''
-  open.value = false
-  if (!await pause(1100)) return
-
-  pressed.value = 'hotkey'
-  if (!await pause(260)) return
-  open.value = true
-  if (!await pause(240)) return
-  pressed.value = undefined
-  if (!await pause(900)) return
-
-  for (let i = 0; i < SHOWN_SEARCH.length; i++) {
-    pressed.value = i
-    search.value = SHOWN_SEARCH.slice(0, i + 1)
-    if (!await pause(110)) return
-    pressed.value = undefined
-    if (!await pause(90)) return
-  }
-  if (!await pause(1100)) return
-
-  pressed.value = 'enter'
-  if (!await pause(220)) return
-  insert(SHOWN.text)
-  fresh.value = SHOWN.text
-  if (!await pause(200)) return
-  pressed.value = undefined
-  playing.value = false
+  focusMessage()
 }
-
-let observer: IntersectionObserver | undefined
-
-onMounted(() => {
-  let started = matchMedia('(prefers-reduced-motion: reduce)').matches
-  observer = new IntersectionObserver(([entry]) => {
-    if (entry!.isIntersecting && !started && watching.value) {
-      started = true
-      play()
-    }
-  }, { threshold: 0.5 })
-  observer.observe(scene.value!)
-})
-
-onBeforeUnmount(() => {
-  run++
-  observer?.disconnect()
-})
 </script>
 
 <template>
   <div>
     <ol class="flex flex-col sm:flex-row sm:flex-wrap gap-x-10 gap-y-4 text-ink">
-      <li
-        class="flex items-center gap-3"
-        :aria-current="step === 0 ? 'step' : undefined"
-      >
-        <KeyCap :pressed="pressed === 'hotkey'">
-          Hotkey
-        </KeyCap>
-        <span :class="{ 'font-bold': step === 0 }">Open the search</span>
+      <li :aria-current="step === 0 ? 'step' : undefined">
+        <button
+          type="button"
+          class="flex items-center gap-3 cursor-pointer"
+          @click="openSearch"
+        >
+          <KeyCap :pressed="open">
+            Hotkey
+          </KeyCap>
+          <span :class="{ 'font-bold': step === 0 }">Open the search</span>
+        </button>
       </li>
       <li
         class="flex items-center gap-3"
@@ -188,9 +123,9 @@ onBeforeUnmount(() => {
           class="flex gap-1.5"
         >
           <KeyCap
-            v-for="(letter, index) in SHOWN_SEARCH"
+            v-for="(letter, index) in SUGGESTED"
             :key="index"
-            :pressed="pressed === index"
+            :pressed="open && search.toLowerCase().startsWith(SUGGESTED.slice(0, index + 1))"
           >
             {{ letter }}
           </KeyCap>
@@ -201,7 +136,7 @@ onBeforeUnmount(() => {
         class="flex items-center gap-3"
         :aria-current="step === 2 ? 'step' : undefined"
       >
-        <KeyCap :pressed="pressed === 'enter'">
+        <KeyCap>
           Enter
         </KeyCap>
         <span :class="{ 'font-bold': step === 2 }">It’s in your email</span>
@@ -209,28 +144,42 @@ onBeforeUnmount(() => {
     </ol>
 
     <!-- A Windows desktop, with an email being answered. -->
-    <div
-      ref="scene"
-      class="relative mt-7 h-144 rounded-2xl bg-ink ring ring-ink dark:ring-accented overflow-hidden"
-      @pointerdown="watching && takeOver()"
-      @focusin="watching && takeOver()"
-    >
-      <div class="dark hidden lg:flex flex-col items-center absolute right-0 top-0 bottom-12 w-[36%] pt-20 px-8 text-center">
+    <div class="relative mt-7 h-144 rounded-2xl bg-ink ring ring-ink dark:ring-accented overflow-hidden">
+      <!-- Beside the email, or below it on a small screen. -->
+      <div class="dark absolute inset-x-0 bottom-12 h-32 lg:left-auto lg:top-0 lg:h-auto lg:w-[36%] flex flex-col items-center justify-center lg:justify-start gap-3 lg:gap-6 lg:pt-20 px-4 lg:px-8 text-center">
         <AppSymbol
           :talking="!!result"
-          class="size-52 shrink-0"
+          class="hidden lg:block size-52 shrink-0 lg:mb-4"
         />
         <p
-          :aria-live="watching ? 'off' : 'polite'"
-          class="headline mt-12 text-2xl/7 text-default"
+          aria-live="polite"
+          class="headline text-lg lg:text-2xl/7 text-default"
         >
-          {{ result }}
+          {{ prompt }}
         </p>
+        <div
+          v-if="!open"
+          class="flex flex-wrap justify-center gap-2"
+        >
+          <UButton
+            :label="result ? 'Insert another' : 'Press the hotkey'"
+            size="lg"
+            @click="openSearch"
+          />
+          <UButton
+            v-if="result"
+            label="Start over"
+            color="neutral"
+            variant="ghost"
+            size="lg"
+            @click="startOver"
+          />
+        </div>
       </div>
 
       <AppWindow
         title="Re: Has my order been sent?"
-        class="absolute inset-x-3 top-3 bottom-15 sm:inset-x-6 sm:top-6 sm:bottom-18 lg:right-auto lg:w-[62%]"
+        class="absolute inset-x-3 top-3 bottom-44 sm:inset-x-6 sm:top-6 lg:bottom-18 lg:right-auto lg:w-[62%]"
       >
         <div class="flex gap-3 px-4 sm:px-6 py-4 border-b border-default text-sm">
           <UAvatar
@@ -248,20 +197,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <p
-          v-if="watching"
-          class="grow px-4 sm:px-6 py-4 text-base whitespace-pre-wrap cursor-text"
-        >
-          {{ fresh ? message.slice(0, caret - fresh.length) : message }}<span
-            v-if="fresh"
-            class="rounded-sm bg-yadda text-ink box-decoration-clone"
-          >{{ fresh.trimEnd() }}</span>{{ fresh ? '\n\n' : '' }}<span
-            v-show="!open"
-            class="inline-block w-px h-[1.2em] -mb-1 bg-inverted motion-safe:animate-caret"
-          />
-        </p>
         <UTextarea
-          v-else
           ref="field"
           v-model="message"
           aria-label="Your answer"
@@ -276,7 +212,7 @@ onBeforeUnmount(() => {
       <div
         v-if="open"
         ref="popup"
-        class="absolute inset-x-5 top-52 sm:top-44 sm:inset-x-0 sm:mx-auto sm:w-lg"
+        class="absolute inset-x-5 top-52 sm:top-44 sm:inset-x-0 sm:mx-auto sm:w-lg lg:right-auto lg:left-[32%] lg:-translate-x-1/2"
         @keydown.esc.stop="closeSearch"
       >
         <UCommandPalette
@@ -344,29 +280,6 @@ onBeforeUnmount(() => {
           14:32
         </span>
       </div>
-    </div>
-
-    <div class="mt-4 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 min-h-8">
-      <p
-        v-show="result"
-        :aria-live="watching ? 'off' : 'polite'"
-        class="lg:hidden font-semibold"
-      >
-        {{ result }}
-      </p>
-      <UButton
-        label="Try it yourself"
-        size="lg"
-        @click="openSearch"
-      />
-      <UButton
-        label="Play it again"
-        icon="i-lucide-rotate-ccw"
-        color="neutral"
-        variant="ghost"
-        :disabled="playing"
-        @click="play"
-      />
     </div>
   </div>
 </template>
