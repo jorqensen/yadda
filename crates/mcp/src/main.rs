@@ -18,7 +18,7 @@ fn main() -> ExitCode {
         Ok(pipe) => Arc::new(pipe),
         Err(e) => {
             eprintln!(
-                "Couldn't reach Yadda. Check that it's running and that AI apps are turned on in its settings. ({e})"
+                "Couldn't reach Yadda. Check that it's running and that the MCP server is enabled in its settings. ({e})"
             );
             return ExitCode::FAILURE;
         }

@@ -55,43 +55,43 @@ pub const TOOLS: [Tool; 8] = [
     Tool {
         id: "get_snippet",
         title: "Read a snippet",
-        description: "Gets the text of one snippet, in all its languages.",
+        description: "Reads a snippet's text in all its languages.",
         changes: false,
     },
     Tool {
         id: "list_folders",
         title: "List folders",
-        description: "Sees the names of your folders.",
+        description: "Reads the names of your folders.",
         changes: false,
     },
     Tool {
         id: "create_snippet",
         title: "Add a snippet",
-        description: "Writes a new snippet, with fields if it needs them.",
+        description: "Creates a new snippet.",
         changes: true,
     },
     Tool {
         id: "update_snippet",
         title: "Edit a snippet",
-        description: "Changes a snippet's name, text or folder. You can't undo it.",
+        description: "Changes a snippet's name, text or folder. Can't be undone.",
         changes: true,
     },
     Tool {
         id: "add_language",
         title: "Add a language",
-        description: "Writes a snippet's text in one more language.",
+        description: "Adds a translation to a snippet.",
         changes: true,
     },
     Tool {
         id: "remove_language",
         title: "Remove a language",
-        description: "Removes a snippet's text in one language, never the last one. You can't undo it.",
+        description: "Removes a translation from a snippet. Can't be undone.",
         changes: true,
     },
     Tool {
         id: "create_folder",
         title: "Add a folder",
-        description: "Makes a new, empty folder.",
+        description: "Creates a new folder.",
         changes: true,
     },
 ];
@@ -271,7 +271,7 @@ pub fn run(tool: &str, args: Value, cx: &mut App) -> Outcome {
     };
     if !store.read(cx).settings().ai_allows(tool) {
         return Err(format!(
-            "The user doesn't allow this. They can turn on \"{}\" in Yadda, under Settings > AI.",
+            "The user doesn't allow this. They can turn on \"{}\" in Yadda, under Settings > MCP.",
             known.title
         ));
     }

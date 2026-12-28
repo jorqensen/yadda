@@ -57,9 +57,9 @@ enum Area {
     /// The ways to open the search, where it opens and what it lists.
     Spotlight,
     /// The snippets on disk: backing them up, moving them in and out, and where they are.
-    Data,
-    /// What AI apps can do with the snippets.
-    Ai,
+    Storage,
+    /// The MCP server: whether it's on, connecting to it, and the tools it has.
+    Mcp,
     About,
 }
 
@@ -68,8 +68,8 @@ impl Area {
         Self::General,
         Self::Appearance,
         Self::Spotlight,
-        Self::Data,
-        Self::Ai,
+        Self::Storage,
+        Self::Mcp,
         Self::About,
     ];
 
@@ -78,8 +78,8 @@ impl Area {
             Self::General => AppIcon::Sliders,
             Self::Appearance => AppIcon::Palette,
             Self::Spotlight => AppIcon::Search,
-            Self::Data => AppIcon::HardDrive,
-            Self::Ai => AppIcon::Bot,
+            Self::Storage => AppIcon::HardDrive,
+            Self::Mcp => AppIcon::Bot,
             Self::About => AppIcon::Info,
         }
     }
@@ -89,20 +89,9 @@ impl Area {
             Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Spotlight => "Spotlight",
-            Self::Data => "Data",
-            Self::Ai => "AI",
+            Self::Storage => "Storage",
+            Self::Mcp => "MCP",
             Self::About => "About",
-        }
-    }
-
-    fn description(self) -> &'static str {
-        match self {
-            Self::General => "How Yadda starts, asks for fields and inserts snippets.",
-            Self::Appearance => "How Yadda looks in all its windows.",
-            Self::Spotlight => "How you open Spotlight, where it opens and what it shows.",
-            Self::Data => "Back up, share and move your snippets.",
-            Self::Ai => "Let AI apps like Claude find and write snippets for you.",
-            Self::About => concat!("Version ", env!("CARGO_PKG_VERSION")),
         }
     }
 }
@@ -166,7 +155,7 @@ impl SettingsView {
         if area == Area::Appearance && self.fonts.is_none() {
             self.fonts = Some(self.list_fonts(window, cx));
         }
-        if area == Area::Data {
+        if area == Area::Storage {
             self.backups.update(cx, |b, cx| b.refresh(cx));
         }
         cx.notify();
@@ -232,29 +221,21 @@ impl SettingsView {
             return;
         }
         let status = match Hotkey::pressed() {
-            None => (true, "That key can't be used. Try another one.".into()),
+            None => (true, "That key can't be used.".into()),
             Some(hotkey) => match state::set_hotkey(hotkey, cx) {
                 Ok(()) => {
                     self.recording = None;
-                    (
-                        false,
-                        format!("Saved. Press {hotkey} to open Spotlight.").into(),
-                    )
+                    (false, format!("Changed to {hotkey}.").into())
                 }
                 // Not a full combination yet: keep listening.
                 Err(SetHotkeyError::Invalid(HotkeyError::NeedsModifier)) => (
                     true,
-                    "Add Ctrl, Alt or Win, or use a function key like F8.".into(),
+                    "Include Ctrl, Alt or Win, or use a function key.".into(),
                 ),
-                Err(SetHotkeyError::Invalid(e)) => {
-                    (true, format!("That doesn't work: {e}.").into())
-                }
+                Err(SetHotkeyError::Invalid(e)) => (true, format!("Invalid hotkey: {e}.").into()),
                 Err(SetHotkeyError::Register) => {
                     self.recording = None;
-                    (
-                        true,
-                        format!("{hotkey} is taken by another app. Try another one.").into(),
-                    )
+                    (true, format!("{hotkey} is in use by another app.").into())
                 }
             },
         };
@@ -319,7 +300,7 @@ impl SettingsView {
         );
         row(
             "Insert method",
-            "Paste is the fastest, and what you've copied stays on your clipboard. Type is for apps that block pasting. Auto types short snippets and pastes long ones.",
+            "Paste is fastest and restores your clipboard afterwards. Type works in apps that block pasting. Auto types short snippets and pastes long ones.",
             false,
             insert_picker,
             cx,
@@ -336,14 +317,14 @@ impl SettingsView {
             });
         row(
             "Start with Windows",
-            "Opens Yadda in the background when you sign in.",
+            "Runs in the background after you sign in.",
             false,
             autostart,
             cx,
         )
     }
 
-    /// Starts like the other pages, with a title over a quiet line, but next to the app icon.
+    /// The app's icon, name and version, then updates and the log.
     fn about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
         let (muted, fill, border) = (theme.muted_foreground, theme.muted, theme.border);
@@ -361,7 +342,7 @@ impl SettingsView {
             .border_color(fill)
             .bg(fill)
             .text_color(muted)
-            .child(Area::About.description());
+            .child(concat!("Version ", env!("CARGO_PKG_VERSION")));
         let link = |icon: Icon, name: &'static str, url: &'static str| {
             badge()
                 .id(name)
@@ -406,10 +387,10 @@ impl SettingsView {
             .small()
             .on_click(move |_, window, cx| {
                 let note = match logger::clear(&data_dir) {
-                    Ok(()) => Notification::success("The log is empty."),
+                    Ok(()) => Notification::success("Log cleared."),
                     Err(e) => {
                         log::warn!("couldn't clear the log: {e}");
-                        Notification::error("The log couldn't be cleared.")
+                        Notification::error("Couldn't clear the log.")
                     }
                 };
                 window.push_notification(note, cx);
@@ -422,7 +403,7 @@ impl SettingsView {
             .on_click(move |_, _, cx| cx.open_with_system(&log_file));
         let log = row(
             "Log file",
-            "Shows what went wrong, for when you report a problem.",
+            "Useful when reporting a problem.",
             false,
             h_flex().gap_1().child(clear).child(open),
             cx,
@@ -434,36 +415,29 @@ impl SettingsView {
         ]
     }
 
-    /// Whether AI apps can use the snippets; what they can do and how to connect one only while
-    /// they can.
-    fn ai(&self, settings: &Settings, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let enabled = Switch::new("ai")
+    /// The MCP server; how to connect to it and its tools only while it's on.
+    fn mcp(&self, settings: &Settings, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let enabled = Switch::new("mcp-server")
             .checked(settings.ai)
             .on_click(|&checked, _, cx| state::set_ai(checked, cx));
         let (enabled_text, failed) = match state::ai_error(cx) {
             Some(error) => (
-                format!("AI apps can't connect. Turn this off and on to try again. {error}"),
+                format!("The server couldn't start. Turn it off and on to try again. {error}"),
                 true,
             ),
             None => (
-                "What they read is sent to the company behind the AI. They can never delete your snippets.".to_owned(),
+                "Gives AI apps like Claude and Cursor access to your snippets. What they read is sent to their AI provider.".to_owned(),
                 false,
             ),
         };
-        let enabled = row(
-            "Let AI apps use my snippets",
-            enabled_text,
-            failed,
-            enabled,
-            cx,
-        );
+        let enabled = row("Enable MCP server", enabled_text, failed, enabled, cx);
         let mut rows = vec![enabled];
         if settings.ai {
-            rows.push(connect_ai(cx));
+            rows.push(mcp_setup(cx));
         }
         let mut sections = vec![group(rows).into_any_element()];
         if settings.ai {
-            sections.push(ai_tools(&self.store, settings, cx));
+            sections.push(mcp_tools(&self.store, settings, cx));
         }
         sections
     }
@@ -491,14 +465,14 @@ impl SettingsView {
 
         let export = row(
             "Export all snippets",
-            "Saves your snippets and folders to one file, for another PC or as a backup.",
+            "Saves all snippets and folders to a .yadda file.",
             false,
             export,
             cx,
         );
         let import = row(
             "Import snippets",
-            "Adds the snippets from a Yadda file. The ones you have won't change.",
+            "Adds snippets from a .yadda file. Existing snippets aren't changed.",
             false,
             import,
             cx,
@@ -534,7 +508,7 @@ impl SettingsView {
                     .flex_1()
                     .min_w_0()
                     .child(div().text_xs().text_color(muted).child(format!(
-                        "Copies your snippets to the folders you add, shortly after you change them. Keeps the last {DAYS_KEPT} days."
+                        "Backs up your snippets automatically when they change. The last {DAYS_KEPT} days of backups are kept."
                     ))),
             )
             .child(div().flex_none().child(add));
@@ -545,7 +519,7 @@ impl SettingsView {
             .bg(theme.muted.opacity(0.4))
             .when(items.is_empty(), |d| {
                 d.py_4().child(div().text_xs().text_color(muted).child(
-                    "No folders yet. One on another drive or in OneDrive keeps your snippets safe if this PC breaks.",
+                    "No backup folders. Choose one on another drive or in cloud storage such as OneDrive.",
                 ))
             })
             .children(items);
@@ -645,7 +619,7 @@ impl SettingsView {
         h_flex().gap_1().child(restore).child(more)
     }
 
-    fn storage(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn library(&self, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
         let data_dir = store.data_dir().to_owned();
         let data_dir_text = data_dir.display().to_string();
@@ -674,11 +648,9 @@ impl SettingsView {
             .disabled(missing == 0)
             .on_click(move |_, _, cx| store.update(cx, |store, cx| store.restore_examples(cx)));
         let restore_text = match missing {
-            0 => "You have all the examples.".to_owned(),
-            1 => "Brings back the missing example. Your own snippets won't change.".to_owned(),
-            n => {
-                format!("Brings back the {n} missing examples. Your own snippets won't change.")
-            }
+            0 => "No examples are missing.".to_owned(),
+            1 => "Restores 1 missing example.".to_owned(),
+            n => format!("Restores {n} missing examples."),
         };
 
         let erase = Button::new("delete-all-snippets")
@@ -689,25 +661,22 @@ impl SettingsView {
             .on_click(cx.listener(|this, _, window, cx| this.confirm_erase(window, cx)));
         let (erase_text, erase_failed) = match &self.erase_error {
             Some(error) => (error.clone(), true),
-            None => (
-                "Deletes your folders too, but keeps your settings.".into(),
-                false,
-            ),
+            None => ("Also deletes all folders. Settings are kept.".into(), false),
         };
 
-        let folder = row("Saved in", data_dir_text, false, open_dir, cx);
+        let folder = row("Data folder", data_dir_text, false, open_dir, cx);
         let examples = row("Example snippets", restore_text, false, restore, cx);
         let everything = row("Delete all snippets", erase_text, erase_failed, erase, cx);
-        section("Storage", vec![folder, examples, everything], cx).into_any_element()
+        section("Library", vec![folder, examples, everything], cx).into_any_element()
     }
 
     fn confirm_erase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let store = self.store.clone();
         let description = if store.read(cx).settings().backup_places.is_empty() {
-            "This deletes all your snippets and folders, and Yadda's own copies of them. You can't undo it."
+            "All snippets and folders will be permanently deleted, including the copies in Yadda's data folder. This can't be undone."
         } else {
-            "This deletes all your snippets and folders, and Yadda's own copies of them. The backups in your backup folders are kept."
+            "All snippets and folders will be deleted, including the copies in Yadda's data folder. Backups in your backup folders are kept."
         };
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, store) = (this.clone(), store.clone());
@@ -773,29 +742,29 @@ impl SettingsView {
         );
 
         let mode = row(
-            "Mode",
-            "System switches between light and dark along with Windows.",
+            "Color mode",
+            "System follows your Windows setting.",
             false,
             mode_picker,
             cx,
         );
         let accent = row(
             "Accent color",
-            "Used for buttons and highlights. The first color comes with your theme.",
+            "",
             false,
             self.accents(settings.accent, cx),
             cx,
         );
         let animations = row(
             "Animations",
-            "System uses your Windows setting.",
+            "System follows your Windows setting.",
             false,
             animations_picker,
             cx,
         );
         let font = row(
             "Font",
-            "Choose any font installed on this PC.",
+            "",
             false,
             div().w(em(220.)).children(self.fonts.as_ref().map(|fonts| {
                 Select::new(fonts)
@@ -805,13 +774,7 @@ impl SettingsView {
             })),
             cx,
         );
-        let size = row(
-            "Text size",
-            "Applies to every window, including Spotlight and forms.",
-            false,
-            size_picker,
-            cx,
-        );
+        let size = row("Text size", "", false, size_picker, cx);
         // The themes take the most room, so they come after everything else.
         let mut sections =
             vec![group(vec![mode, accent, font, size, animations]).into_any_element()];
@@ -868,7 +831,7 @@ impl SettingsView {
         h_flex().gap_1().children(Accent::ALL.map(|accent| {
             let store = self.store.clone();
             let name = match accent {
-                Accent::Theme => "Theme",
+                Accent::Theme => "Theme default",
                 Accent::Blue => "Blue",
                 Accent::Cyan => "Cyan",
                 Accent::Green => "Green",
@@ -902,7 +865,7 @@ impl SettingsView {
         let (hotkey_text, hotkey_error) = match &self.hotkey_status {
             Some((error, message)) => (message.clone(), *error),
             None if self.recording.is_some() => ("Press Esc to cancel.".into(), false),
-            None => ("Click to choose new keys.".into(), false),
+            None => ("Click to change.".into(), false),
         };
 
         let hotkey_button = self.hotkey_button(settings.hotkey(), cx);
@@ -911,8 +874,8 @@ impl SettingsView {
             "hotkey-mode",
             &[
                 (HotkeyMode::Everywhere, None, "All apps"),
-                (HotkeyMode::Only, None, "Only these"),
-                (HotkeyMode::Except, None, "All but these"),
+                (HotkeyMode::Only, None, "Only selected"),
+                (HotkeyMode::Except, None, "All except selected"),
             ],
             settings.hotkey_mode,
             move |mode, cx| state::change_hotkey_apps(|s| s.hotkey_mode = mode, cx),
@@ -920,15 +883,11 @@ impl SettingsView {
         );
 
         let scope_text = match settings.hotkey_mode {
-            HotkeyMode::Everywhere => {
-                "You can limit the hotkey to certain apps, or leave some out."
-            }
-            HotkeyMode::Only => "The hotkey only opens Spotlight in the apps below.",
-            HotkeyMode::Except => {
-                "The hotkey does nothing in the apps below, so they can use the keys themselves."
-            }
+            HotkeyMode::Everywhere => "",
+            HotkeyMode::Only => "The hotkey only works in the apps below.",
+            HotkeyMode::Except => "The hotkey is ignored in the apps below.",
         };
-        let scope = row("Works in", scope_text, false, mode_picker, cx);
+        let scope = row("Active in", scope_text, false, mode_picker, cx);
         let apps = (settings.hotkey_mode != HotkeyMode::Everywhere).then(|| {
             div()
                 .py_2()
@@ -938,7 +897,13 @@ impl SettingsView {
         let scope = with_options(scope, apps.into_iter().collect());
 
         let rows = vec![
-            row("Keys", hotkey_text, hotkey_error, hotkey_button, cx),
+            row(
+                "Open Spotlight",
+                hotkey_text,
+                hotkey_error,
+                hotkey_button,
+                cx,
+            ),
             scope,
         ];
         section("Hotkey", rows, cx).into_any_element()
@@ -970,18 +935,12 @@ impl SettingsView {
         let rows = vec![
             row(
                 "Position",
-                "Text cursor opens it where you're typing. In some apps, like browsers, it opens at the mouse instead.",
+                "Text cursor falls back to the mouse in apps that don't report where the cursor is, such as browsers.",
                 false,
                 position_picker,
                 cx,
             ),
-            row(
-                "Number of results",
-                "The most snippets Spotlight shows at once.",
-                false,
-                results_picker,
-                cx,
-            ),
+            row("Maximum results", "", false, results_picker, cx),
         ];
         section("Window", rows, cx).into_any_element()
     }
@@ -991,7 +950,7 @@ impl SettingsView {
         let position_picker = segmented(
             "form-position",
             &[
-                (FormPosition::Center, None, "Center"),
+                (FormPosition::Center, None, "Same as Spotlight"),
                 (FormPosition::Caret, None, "Text cursor"),
             ],
             settings.form_position,
@@ -1007,16 +966,10 @@ impl SettingsView {
             });
 
         let rows = vec![
-            row(
-                "Position",
-                "Center opens the form where Spotlight was. Text cursor opens it next to where you're typing.",
-                false,
-                position_picker,
-                cx,
-            ),
+            row("Position", "", false, position_picker, cx),
             row(
                 "Always on top",
-                "Keeps the form in front when you click on another window.",
+                "Keeps the form above other windows.",
                 false,
                 always_on_top,
                 cx,
@@ -1043,7 +996,7 @@ impl SettingsView {
             .hover(|d| d.bg(theme.muted))
             .when(recording, |d| {
                 d.text_color(theme.muted_foreground)
-                    .child("Press the new keys…")
+                    .child("Press a hotkey…")
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| this.stop_recording(cx)))
             })
             .when(!recording, |d| {
@@ -1057,8 +1010,8 @@ fn change(store: &Entity<Store>, f: impl FnOnce(&mut Settings), cx: &mut App) {
     store.update(cx, |store, cx| store.update_settings(f, cx));
 }
 
-/// Everything AI apps can do, each allowed on its own.
-fn ai_tools(store: &Entity<Store>, settings: &Settings, cx: &App) -> AnyElement {
+/// The MCP server's tools, each allowed on its own.
+fn mcp_tools(store: &Entity<Store>, settings: &Settings, cx: &App) -> AnyElement {
     let rows = mcp::TOOLS.iter().map(|tool| {
         let store = store.clone();
         let allowed = Switch::new(tool.id)
@@ -1071,18 +1024,18 @@ fn ai_tools(store: &Entity<Store>, settings: &Settings, cx: &App) -> AnyElement 
     section("Tools", rows.collect(), cx).into_any_element()
 }
 
-/// Copies what the user gives an AI app to connect it.
-fn connect_ai(cx: &App) -> AnyElement {
+/// Copies the configuration that connects an MCP client.
+fn mcp_setup(cx: &App) -> AnyElement {
     let exe = mcp::exe();
     let text = if exe.is_some() {
-        "Copy the setup and add it to the app's MCP settings, then restart the app. You only do this once for each app."
+        "Add this to the MCP settings of each app you want to connect, then restart the app."
     } else {
-        "yadda-mcp.exe is missing from the folder Yadda is in. Install Yadda again to get it back."
+        "yadda-mcp.exe is missing from Yadda's folder. Reinstall Yadda to restore it."
     };
     let missing = exe.is_none();
-    let copy = Button::new("copy-ai-setup")
+    let copy = Button::new("copy-mcp-config")
         .icon(AppIcon::Copy)
-        .label("Copy setup")
+        .label("Copy")
         .outline()
         .small()
         .dropdown_caret(true)
@@ -1092,17 +1045,17 @@ fn connect_ai(cx: &App) -> AnyElement {
                 return menu;
             };
             let setups = [
-                ("For Claude Desktop, Cursor and similar", mcp::config(exe)),
-                ("For Claude Code", mcp::claude_code_command(exe)),
+                ("JSON (Claude Desktop, Cursor and others)", mcp::config(exe)),
+                ("Command (Claude Code)", mcp::claude_code_command(exe)),
             ];
             setups.into_iter().fold(menu, |menu, (name, setup)| {
                 menu.item(PopupMenuItem::new(name).on_click(move |_, window, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(setup.clone()));
-                    window.push_notification(Notification::success("Setup copied."), cx);
+                    window.push_notification(Notification::success("Configuration copied."), cx);
                 }))
             })
         });
-    row("Connect an app", text, missing, copy, cx)
+    row("Client configuration", text, missing, copy, cx)
 }
 
 /// The tab on the screen edge; how it looks and where it is only while it's on.
@@ -1111,8 +1064,8 @@ fn edge_tab(settings: &Settings, cx: &App) -> AnyElement {
         .checked(settings.edge_tab)
         .on_click(|&checked, _, cx| state::change_edge_tab(|s| s.edge_tab = checked, cx));
     let enabled = row(
-        "Show the tab",
-        "Adds a small tab at the edge of your screen. Click it to open Spotlight. It hides when an app is fullscreen.",
+        "Show edge tab",
+        "A tab at the edge of the screen that opens Spotlight. Hidden while an app is fullscreen.",
         false,
         enabled,
         cx,
@@ -1129,16 +1082,10 @@ fn edge_tab(settings: &Settings, cx: &App) -> AnyElement {
             |look, cx| state::change_edge_tab(|s| s.edge_tab_look = look, cx),
             cx,
         );
-        options.push(option_row(
-            "Style",
-            "Bookmark sits against the edge. Button sits just off it.",
-            false,
-            look,
-            cx,
-        ));
+        options.push(option_row("Style", "", false, look, cx));
         options.push(option_row(
             "Position",
-            "Pick a spot, or drag the tab along any edge of the screen.",
+            "You can also drag the tab along the edges of the screen.",
             false,
             tab_position(settings.tab_spot()),
             cx,
@@ -1146,8 +1093,8 @@ fn edge_tab(settings: &Settings, cx: &App) -> AnyElement {
         let screens = yadda_win::screens();
         if screens.len() > 1 {
             options.push(option_row(
-                "Screen",
-                "If this screen isn't connected, the tab moves to your main one.",
+                "Display",
+                "The main display is used when this one isn't connected.",
                 false,
                 tab_screen(settings, screens),
                 cx,
@@ -1178,7 +1125,7 @@ fn tab_position(current: TabSpot) -> impl IntoElement {
     let label = SPOTS
         .iter()
         .find(|&&(_, edge, along)| is_current(edge, along))
-        .map_or("Pick a spot", |&(name, ..)| name);
+        .map_or("Custom", |&(name, ..)| name);
     Button::new("tab-position")
         .label(label)
         .outline()
@@ -1199,7 +1146,7 @@ fn tab_position(current: TabSpot) -> impl IntoElement {
 
 fn tab_screen(settings: &Settings, screens: Vec<Screen>) -> impl IntoElement + use<> {
     let main_name = screens.iter().find(|s| s.main).map_or_else(
-        || "Main screen".to_owned(),
+        || "Main display".to_owned(),
         |s| format!("{} (main)", s.name),
     );
     let current = settings.edge_tab_screen.clone();
@@ -1247,12 +1194,12 @@ fn hotkey_apps(settings: &Settings, cx: &App) -> impl IntoElement + use<> {
         let (color, text) = if settings.hotkey_mode == HotkeyMode::Only {
             (
                 theme.danger,
-                "Add an app. Until you do, the hotkey only works in Yadda.",
+                "No apps selected. The hotkey only works in Yadda.",
             )
         } else {
             (
                 theme.muted_foreground,
-                "No apps added yet, so it works everywhere.",
+                "No apps selected. The hotkey works everywhere.",
             )
         };
         div().text_xs().text_color(color).child(text)
@@ -1267,12 +1214,12 @@ fn hotkey_apps(settings: &Settings, cx: &App) -> impl IntoElement + use<> {
             let mut open = yadda_win::running_apps();
             open.retain(|app| !listed.iter().any(|l| l.eq_ignore_ascii_case(app)));
             if open.is_empty() {
-                return menu.label("No other apps are open");
+                return menu.label("No other apps are running");
             }
             open.into_iter().fold(
                 menu.max_h(gpui::px(320.))
                     .scrollable(true)
-                    .label("Open now"),
+                    .label("Running apps"),
                 |menu, app| {
                     menu.item(PopupMenuItem::new(app.clone()).on_click(move |_, _, cx| {
                         let app = app.clone();
@@ -1400,16 +1347,10 @@ fn updates(cx: &App) -> [AnyElement; 2] {
         .checked(false)
         .on_click(|_, window, cx| not_ready(window, cx));
     [
+        row("Check for updates", "Last checked: never", false, check, cx),
         row(
-            "Check for updates",
-            "You haven't checked for updates yet.",
-            false,
-            check,
-            cx,
-        ),
-        row(
-            "Check automatically",
-            "Tells you when there's a new version.",
+            "Check for updates automatically",
+            "Notifies you when a new version is available.",
             false,
             automatic,
             cx,
@@ -1418,7 +1359,7 @@ fn updates(cx: &App) -> [AnyElement; 2] {
 }
 
 fn not_ready(window: &mut Window, cx: &mut App) {
-    window.push_notification(Notification::info("This doesn't work yet."), cx);
+    window.push_notification(Notification::info("Not available yet."), cx);
 }
 
 /// The app icon, laid out as in `branding/kit/icons/app-icon.svg`.
@@ -1472,7 +1413,8 @@ fn group(rows: Vec<AnyElement>) -> impl IntoElement + use<> {
     v_flex().children(rows)
 }
 
-/// One setting.
+/// One setting. The description is left out if it's empty: only for what the name and the control
+/// don't already say.
 fn row(
     name: &'static str,
     description: impl Into<SharedString>,
@@ -1520,6 +1462,7 @@ fn setting(
     cx: &App,
 ) -> gpui::Div {
     let theme = cx.theme();
+    let description = description.into();
     h_flex()
         .flex_wrap()
         .gap_x_8()
@@ -1530,16 +1473,18 @@ fn setting(
                 .min_w(em(200.))
                 .gap_0p5()
                 .child(name)
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(if description_is_error {
-                            theme.danger
-                        } else {
-                            theme.muted_foreground
-                        })
-                        .child(description.into()),
-                ),
+                .when(!description.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(if description_is_error {
+                                theme.danger
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .child(description),
+                    )
+                }),
         )
         .child(div().flex_none().child(control))
 }
@@ -1608,27 +1553,17 @@ impl Render for SettingsView {
                     edge_tab(&settings, cx),
                 ],
             ),
-            Area::Data => (
-                "data",
-                vec![self.backup(cx), self.import_export(cx), self.storage(cx)],
+            Area::Storage => (
+                "storage",
+                vec![self.backup(cx), self.import_export(cx), self.library(cx)],
             ),
-            Area::Ai => ("ai", self.ai(&settings, cx)),
+            Area::Mcp => ("mcp", self.mcp(&settings, cx)),
             Area::About => ("about", self.about(cx)),
         };
-        let header = v_flex()
-            .gap_1()
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.area.title()),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.area.description()),
-            );
+        let title = div()
+            .text_xl()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(self.area.title());
         // Not `h_flex`, which centers its children instead of stretching them.
         div().flex().size_full().child(self.sidebar(cx)).child(
             div()
@@ -1648,7 +1583,7 @@ impl Render for SettingsView {
                         .pb_12()
                         .gap_8()
                         // This one has the app's icon and name instead.
-                        .when(self.area != Area::About, |d| d.child(header))
+                        .when(self.area != Area::About, |d| d.child(title))
                         .children(sections),
                 ),
         )

@@ -29,7 +29,7 @@ pub fn add_folder(backups: &Entity<Backups>, window: &mut Window, cx: &mut App) 
                 if backups.update(cx, |b, cx| b.add(place.clone(), cx)) {
                     back_up(&backups, place, true, window, cx);
                 } else {
-                    let note = Notification::info("You already back up to this folder.");
+                    let note = Notification::info("This folder is already a backup folder.");
                     window.push_notification(note, cx);
                 }
             });
@@ -50,15 +50,13 @@ pub fn back_up(
         .spawn(cx, async move |cx| {
             let note = match backing_up.await {
                 Ok(Done::Saved { had_backups: true }) if is_new => Notification::success(
-                    "Backed up. This folder also has older backups, which you can restore.",
+                    "Backup complete. This folder also contains older backups you can restore.",
                 ),
-                Ok(Done::Saved { .. }) => Notification::success("Your snippets are backed up."),
-                Ok(Done::Unchanged) => {
-                    Notification::info("Nothing has changed since the last backup.")
-                }
-                Ok(Done::Empty) => Notification::info("There are no snippets to back up yet."),
+                Ok(Done::Saved { .. }) => Notification::success("Backup complete."),
+                Ok(Done::Unchanged) => Notification::info("No changes since the last backup."),
+                Ok(Done::Empty) => Notification::info("No snippets to back up."),
                 Ok(Done::Busy) => return,
-                Err(e) => Notification::error(format!("The backup failed. {e}")),
+                Err(e) => Notification::error(format!("Backup failed. {e}")),
             };
             let _ = cx.update(|window, cx| window.push_notification(note, cx));
         })
@@ -78,7 +76,7 @@ pub fn restore(backups: &Entity<Backups>, place: Place, window: &mut Window, cx:
                         restore_dialog(backups, place, found, window, cx);
                         return;
                     }
-                    Ok(_) => Notification::info("There are no backups in this folder yet."),
+                    Ok(_) => Notification::info("No backups in this folder."),
                     Err(e) => Notification::error(e),
                 };
                 window.push_notification(note, cx);
@@ -168,7 +166,7 @@ fn restore_dialog(
                 v_flex()
                     .gap_3()
                     .child(div().text_sm().child(
-                        "Add the snippets as copies beside yours, or replace all of yours with them.",
+                        "Add the backed up snippets as copies, or replace your library with the backup.",
                     ))
                     .child(choices.clone()),
             )
@@ -211,9 +209,9 @@ fn confirm_replace(
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (backups, place, backup) = (backups.clone(), place.clone(), backup.clone());
         alert
-            .title("Replace all your snippets?")
+            .title("Replace all snippets?")
             .description(format!(
-                "Your snippets and folders become those in the backup from {label}. The ones you have now are saved first, in the backups folder where Yadda keeps your snippets."
+                "All snippets and folders will be replaced with the backup from {label}. Your current library is saved first, to \u{201c}backups\u{201d} in Yadda's data folder."
             ))
             .ok_text("Replace all")
             .ok_variant(ButtonVariant::Danger)
@@ -243,11 +241,11 @@ fn load(
                 let note = match file {
                     Ok(file) if replace => {
                         match store.update(cx, |store, cx| store.replace(file, cx)) {
-                            Ok(()) => Notification::success("The backup is restored."),
+                            Ok(()) => Notification::success("Backup restored."),
                             Err(e) => {
                                 log::error!("couldn't restore: {e}");
                                 Notification::error(format!(
-                                    "Nothing was replaced, as your snippets couldn't be saved first: {e}"
+                                    "Nothing was replaced, because your current library couldn't be saved first: {e}"
                                 ))
                             }
                         }

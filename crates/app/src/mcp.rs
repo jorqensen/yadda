@@ -109,7 +109,7 @@ impl Requests {
 
     /// Blocks until the UI thread is done with it.
     fn ask(&self, tool: &str, args: Value) -> Outcome {
-        let turned_off = || Err("AI apps were just turned off in Yadda.".to_owned());
+        let turned_off = || Err("The MCP server was just turned off in Yadda.".to_owned());
         let (reply, outcome) = mpsc::channel();
         let waker = {
             let mut waiting = self.lock();
