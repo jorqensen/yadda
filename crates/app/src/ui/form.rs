@@ -201,7 +201,7 @@ impl Form {
             && let Some(rect) = request.spotlight
         {
             self.popup
-                .show_form(request.target, Spot::Over(rect), size, topmost);
+                .show_form(request.target, Spot::Over(rect), size, topmost, cx);
             return;
         }
         // Without a caret (not even the mouse position) it goes top-left.
@@ -209,7 +209,7 @@ impl Form {
         let lookup = request.caret;
         if !lookup.needs_automation() {
             self.popup
-                .show_form(request.target, near(lookup.quick()), size, topmost);
+                .show_form(request.target, near(lookup.quick()), size, topmost, cx);
             return;
         }
         // UI Automation can be slow; show the form once it answers.
@@ -217,10 +217,10 @@ impl Form {
         let caret = cx.background_spawn(async move { lookup.resolve() });
         cx.spawn(async move |this, cx| {
             let caret = caret.await;
-            this.update(cx, |form, _| {
+            this.update(cx, |form, cx| {
                 if form.generation == generation && form.open.is_some() {
                     form.popup
-                        .show_form(request.target, near(caret), size, topmost);
+                        .show_form(request.target, near(caret), size, topmost, cx);
                 }
             })
         })
@@ -245,7 +245,7 @@ impl Form {
 
     /// Hides the form and drops its fields.
     fn close(&mut self, restore_focus: bool, cx: &mut Context<Self>) {
-        self.popup.hide(restore_focus);
+        self.popup.hide(restore_focus, cx);
         self.open = None;
         self._field_subscriptions.clear();
         cx.notify();
@@ -284,10 +284,13 @@ impl Form {
             values,
             options: state.store.read(cx).settings().insert_options(),
         };
-        if state.engine.send(command).is_err() {
-            log::error!("engine thread is gone");
-        }
+        let engine = state.engine.clone();
         // The engine focuses the target itself, after the form is gone.
+        self.popup.hide_then(false, cx, move || {
+            if engine.send(command).is_err() {
+                log::error!("engine thread is gone");
+            }
+        });
         self.close(false, cx);
     }
 

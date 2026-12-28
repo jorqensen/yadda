@@ -234,11 +234,9 @@ pub fn quit(cx: &mut App) {
     finish_quit(cx);
 }
 
-/// Brings a window to the front once GPUI is done with the current update. Windows sends the
-/// activation to the window during the call, and GPUI drops events that arrive mid-update.
+/// Brings a window to the front.
 fn bring_to_front(hwnd: isize, cx: &mut App) {
-    cx.spawn(async move |_| yadda_win::bring_to_front(hwnd))
-        .detach();
+    crate::ui::after_update(cx, move || yadda_win::bring_to_front(hwnd));
 }
 
 /// Saves pending changes, removes the tray icon and ends the message loop.

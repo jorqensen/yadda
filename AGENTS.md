@@ -52,7 +52,7 @@ Module docs (`//!`) explain each part; read those first.
 - Rust stable (edition 2024, MSVC), Windows 10/11 x64.
 - `windows` for Win32; no other Win32 wrappers.
 - GPUI and `gpui-component` for the UI, pinned to exact versions. Show and hide popups with `yadda_win::show_popup`,
-  not GPUI's `activate_window()`, which injects a fake Alt key.
+  not GPUI's `activate_window()`, which injects a fake Alt key. Never during a GPUI update: use `ui::after_update`.
 
 ## Hard rules
 

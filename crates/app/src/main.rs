@@ -101,10 +101,10 @@ fn main() -> ExitCode {
             // An open form comes back first: it may be waiting on something the user went
             // to copy.
             if form.is_visible() {
-                search.hide(false);
+                search.hide_now(false);
                 form.bring_to_front();
             } else if search.is_visible() {
-                search.hide(true);
+                search.hide_now(true);
             } else {
                 search.show();
             }

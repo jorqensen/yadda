@@ -15,9 +15,10 @@ pub mod tag_editor;
 pub mod text_input;
 
 use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{Rems, Window, rems};
+use gpui::{App, Rems, Window, rems};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use yadda_win::{CaretLookup, Rect, Spot, Target};
 
@@ -30,6 +31,10 @@ pub fn em(px: f32) -> Rems {
 
 /// One of our pre-created popup windows, shown and hidden with Win32 calls. Shared between
 /// the shell's hotkey handler and the GPUI view; everything runs on the UI thread.
+///
+/// Windows tells a window right away when it's shown, moved, hidden or loses focus, and GPUI
+/// drops what arrives during an update. So what takes a `cx` is done once the update is over.
+/// The rest is for the hotkey, which isn't handled in one.
 #[derive(Default)]
 pub struct Popup {
     hwnd: Cell<isize>,
@@ -88,7 +93,8 @@ impl Popup {
         Some(hwnd)
     }
 
-    /// Captures the foreground window as the insert target, then shows the popup.
+    /// Captures the foreground window as the insert target, then shows the popup. Not for use
+    /// in an update.
     pub fn show(&self) {
         let Some(hwnd) = self.ready() else {
             return;
@@ -110,18 +116,31 @@ impl Popup {
     }
 
     /// Shows the popup at `spot`, sized `size` in logical pixels, inserting into `target`.
-    pub fn show_form(&self, target: Target, spot: Spot, size: (f32, f32), topmost: bool) {
+    pub fn show_form(
+        self: &Rc<Self>,
+        target: Target,
+        spot: Spot,
+        size: (f32, f32),
+        topmost: bool,
+        cx: &App,
+    ) {
         let Some(hwnd) = self.ready() else {
             return;
         };
         self.target.set(Some(target));
         self.size.set(size);
         self.visible.set(true);
-        let (width, height) = size;
-        yadda_win::show_form(hwnd, spot, width, height, topmost);
+        let popup = self.clone();
+        after_update(cx, move || {
+            if popup.visible.get() {
+                let (width, height) = popup.size.get();
+                yadda_win::show_form(hwnd, spot, width, height, topmost);
+            }
+        });
     }
 
-    /// Brings a visible popup back to the front, e.g. after the user clicked elsewhere.
+    /// Brings a visible popup back to the front, e.g. after the user clicked elsewhere. Not for
+    /// use in an update.
     pub fn bring_to_front(&self) {
         if self.visible.get() {
             yadda_win::bring_to_front(self.hwnd.get());
@@ -129,10 +148,36 @@ impl Popup {
     }
 
     /// Hides the popup, optionally giving focus back to the target.
-    pub fn hide(&self, restore_focus: bool) {
-        if !self.visible.replace(false) {
-            return;
+    pub fn hide(self: &Rc<Self>, restore_focus: bool, cx: &App) {
+        self.hide_then(restore_focus, cx, || {});
+    }
+
+    /// Hides the popup, then does `then`.
+    pub fn hide_then(
+        self: &Rc<Self>,
+        restore_focus: bool,
+        cx: &App,
+        then: impl FnOnce() + 'static,
+    ) {
+        let was_visible = self.visible.replace(false);
+        let popup = self.clone();
+        after_update(cx, move || {
+            // Unless the hotkey showed it again.
+            if was_visible && !popup.visible.get() {
+                popup.hide_window(restore_focus);
+            }
+            then();
+        });
+    }
+
+    /// Hides the popup right away. Not for use in an update.
+    pub fn hide_now(&self, restore_focus: bool) {
+        if self.visible.replace(false) {
+            self.hide_window(restore_focus);
         }
+    }
+
+    fn hide_window(&self, restore_focus: bool) {
         yadda_win::hide_popup(self.hwnd.get());
         if restore_focus
             && let Some(target) = self.target.get()
@@ -151,4 +196,9 @@ impl Popup {
             );
         }
     }
+}
+
+/// Does `f` once GPUI is done with the current update, in the order asked.
+pub fn after_update(cx: &App, f: impl FnOnce() + 'static) {
+    cx.foreground_executor().spawn(async move { f() }).detach();
 }

@@ -226,7 +226,7 @@ impl Spotlight {
             cx.notify();
         } else {
             // Clicked elsewhere: hide without taking focus back.
-            self.popup.hide(false);
+            self.popup.hide(false, cx);
             self.show_search(String::new(), cx);
         }
     }
@@ -238,7 +238,7 @@ impl Spotlight {
                 self.show_search(picking.query, cx);
                 self.selected = picking.selected.min(self.results.len().saturating_sub(1));
             }
-            None => self.popup.hide(true),
+            None => self.popup.hide(true, cx),
         }
     }
 
@@ -283,7 +283,7 @@ impl Spotlight {
             });
         }
         let Some(target) = self.popup.target() else {
-            self.popup.hide(false);
+            self.popup.hide(false, cx);
             log::warn!("no target window to insert into");
             return;
         };
@@ -303,19 +303,21 @@ impl Spotlight {
             // Show the form before hiding the spotlight, so focus never passes through
             // another window.
             state::open_form(request, cx);
-            self.popup.hide(false);
+            self.popup.hide(false, cx);
             return;
         }
-        self.popup.hide(false);
         let command = Command::Insert {
             target,
             body,
             values: Values::new(),
             options: self.store.read(cx).settings().insert_options(),
         };
-        if cx.global::<AppState>().engine.send(command).is_err() {
-            log::error!("engine thread is gone");
-        }
+        let engine = cx.global::<AppState>().engine.clone();
+        self.popup.hide_then(false, cx, move || {
+            if engine.send(command).is_err() {
+                log::error!("engine thread is gone");
+            }
+        });
     }
 
     fn select_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
