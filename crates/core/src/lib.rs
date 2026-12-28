@@ -38,6 +38,8 @@
 //! - A condition that fills whole lines (`{{#if}}` starts one, `{{/if}}` ends one) takes them
 //!   with it when it inserts nothing, and one of the blank lines around it. So does a field,
 //!   a formula or `{{@clipboard}}` alone on its line.
+//! - A condition inside a line that inserts nothing takes one of the spaces around it with it,
+//!   so `a {{#if x}}b{{/if}} c` is `a c`.
 //! - A tag that inserts nothing (`#if`, `#elif`, `#else`, `/if`, a toggle) alone on its
 //!   line removes that line, line break included.
 //! - A field's tag can say how the answer is written there, without affecting other places:

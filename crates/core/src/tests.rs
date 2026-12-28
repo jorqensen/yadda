@@ -1117,10 +1117,44 @@ fn a_block_that_inserts_nothing_takes_its_lines() {
     assert_eq!(off("A\n{{#if o}}x{{/if}}\nB"), "A\nB");
     assert_eq!(off("{{#if o}}x{{/if}}\n\nB"), "B");
     assert_eq!(off("A\n{{#if o}}x{{/if}}\n{{#if o}}y{{/if}}\nB"), "A\nB");
-    // Inside a line, only the text goes.
-    assert_eq!(off("A {{#if o}}x{{/if}}\nB"), "A \nB");
+    // Inside a line, the line stays.
+    assert_eq!(off("A {{#if o}}x{{/if}}\nB"), "A\nB");
     // Lines the user left blank on purpose stay.
     assert_eq!(off("A\n{{#if o}}\nx\n{{/if}}\n\nB"), "A\n\nB");
+}
+
+#[test]
+fn a_false_block_in_a_sentence_takes_a_space() {
+    let say = |src: &str, on| {
+        let src = format!("{{{{o:toggle}}}}{src}");
+        render(&src, &[("o", Value::Toggle(on))])
+    };
+    let src = "This is a {{#if o}}stupid{{/if}} test.";
+    assert_eq!(say(src, true), "This is a stupid test.");
+    assert_eq!(say(src, false), "This is a test.");
+    // The space can be in the text just as well.
+    let src = "This is a{{#if o}} stupid{{/if}} test.";
+    assert_eq!(say(src, true), "This is a stupid test.");
+    assert_eq!(say(src, false), "This is a test.");
+
+    let off = |src: &str| say(src, false);
+    assert_eq!(off("{{#if o}}x{{/if}} A"), "A");
+    assert_eq!(off("A {{#if o}}x{{/if}}"), "A");
+    assert_eq!(off("A {{#if o}}x{{/if}}, B {{#if o}}x{{/if}}."), "A, B.");
+    assert_eq!(off("A {{#if o}}x{{/if}} {{#if o}}x{{/if}} B"), "A B");
+    assert_eq!(off("A {{#if o}}x{{/if}}{{#if o}}x{{/if}} B"), "A B");
+    assert_eq!(off("A{{#if o}}x{{/if}} B"), "A B");
+    assert_eq!(off("A{{#if o}}x{{/if}}B"), "AB");
+    // Only one, so other spaces stay as they were written.
+    assert_eq!(off("A  {{#if o}}x{{/if}}  B"), "A   B");
+    // An empty field isn't a condition.
+    assert_eq!(render("Hi {{n}} B", &[]), "Hi  B");
+
+    let r = render_with(
+        "{{o:toggle}}A {{#if o}}x{{/if}} B{{@cursor}}C",
+        &Values::new(),
+    );
+    assert_eq!((r.text.as_str(), r.cursor), ("A BC", Some(3)));
 }
 
 #[test]

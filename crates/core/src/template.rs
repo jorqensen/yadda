@@ -221,6 +221,15 @@ impl Template {
     }
 }
 
+/// Where nothing was inserted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gap {
+    /// By something on lines of its own.
+    Lines(usize),
+    /// By a condition inside a line.
+    Words(usize),
+}
+
 /// One pass over the tree: renders text and notes which fields were reached.
 struct Walk<'a> {
     fields: &'a [Field],
@@ -231,8 +240,8 @@ struct Walk<'a> {
     cursor: Option<usize>,
     errors: Vec<String>,
     visible: Vec<bool>,
-    /// Where something on lines of its own inserted nothing.
-    gaps: Vec<usize>,
+    /// Where something that takes the space around it along inserted nothing.
+    gaps: Vec<Gap>,
 }
 
 impl<'a> Walk<'a> {
@@ -290,6 +299,7 @@ impl<'a> Walk<'a> {
                     branches,
                     otherwise,
                 } => {
+                    let start = self.text.len();
                     let taken = branches
                         .iter()
                         .find(|(condition, _)| self.eval(condition).is_some_and(|v| v.truthy()));
@@ -297,12 +307,17 @@ impl<'a> Walk<'a> {
                         Some((_, body)) => self.segments(body),
                         None => self.segments(otherwise),
                     }
+                    if self.text.len() == start {
+                        self.gaps.push(Gap::Words(start));
+                    }
                 }
                 Segment::WholeLines(segment) => {
-                    let start = self.text.len();
+                    let (start, gaps) = (self.text.len(), self.gaps.len());
                     self.segments(std::slice::from_ref(segment));
                     if self.text.len() == start {
-                        self.gaps.push(start);
+                        // Instead of those of what's in it.
+                        self.gaps.truncate(gaps);
+                        self.gaps.push(Gap::Lines(start));
                     }
                 }
             }
@@ -311,17 +326,24 @@ impl<'a> Walk<'a> {
 
     /// Removes the empty lines left by fields and blocks that inserted nothing: their own
     /// line, and one of the blank lines around it if there's one on both sides. The line the
-    /// cursor goes on stays.
+    /// cursor goes on stays. A condition inside a line takes one of the spaces around it.
     fn close_gaps(&mut self) {
         let mut gaps = std::mem::take(&mut self.gaps);
         gaps.dedup();
         // From the end, so the positions before stay right.
-        for at in gaps.into_iter().rev() {
+        for gap in gaps.into_iter().rev() {
+            let (Gap::Lines(at) | Gap::Words(at)) = gap;
             let (Some(before), Some(after)) = (self.text.get(..at), self.text.get(at..)) else {
                 continue;
             };
             let blank_after = after.len() - after.trim_start_matches('\n').len();
-            let mut cut = if after.is_empty() {
+            let mut cut = if matches!(gap, Gap::Words(_)) {
+                match spare_space(before, after) {
+                    Some(Side::Before) => at - 1..at,
+                    Some(Side::After) => at..at + 1,
+                    None => continue,
+                }
+            } else if after.is_empty() {
                 before.trim_end_matches('\n').len()..at
             } else if before.is_empty() {
                 0..blank_after
@@ -364,6 +386,22 @@ impl<'a> Walk<'a> {
             }
         }
     }
+}
+
+enum Side {
+    Before,
+    After,
+}
+
+/// On which side of an empty place there's a space too many: it's next to another one, at the
+/// start or end of a line, or before punctuation.
+fn spare_space(before: &str, after: &str) -> Option<Side> {
+    let starts_line = before.is_empty() || before.ends_with('\n');
+    if after.starts_with(' ') && (starts_line || before.ends_with(' ')) {
+        return Some(Side::After);
+    }
+    let ends = after.is_empty() || after.starts_with(['\n', '.', ',', ';', ':', '!', '?', ')']);
+    (before.ends_with(' ') && ends).then_some(Side::Before)
 }
 
 /// A field's value as formulas see it.
