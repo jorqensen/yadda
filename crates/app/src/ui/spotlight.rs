@@ -4,9 +4,8 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use std::rc::Rc;
-use yadda_core::{Field, Match, Snippet, Values, parse, search, with_options};
+use yadda_core::{Match, Snippet, Values, parse, search, with_options};
 
-use super::chips;
 use super::form;
 use super::icons::AppIcon;
 use super::text_input::TextInput;
@@ -72,8 +71,6 @@ pub struct Spotlight {
     results: Vec<Match>,
     selected: usize,
     max_results: usize,
-    /// Whether rows show the start of the snippet's text.
-    shows_text: bool,
     /// Keeps the selected row in view when there are more languages than fit.
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -125,7 +122,6 @@ impl Spotlight {
             results: Vec::new(),
             selected: 0,
             max_results: 0,
-            shows_text: true,
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
@@ -139,7 +135,6 @@ impl Spotlight {
         let settings = store.settings();
         self.preferred = settings.preferred_language.clone();
         self.max_results = settings.search_results();
-        self.shows_text = settings.search_shows_text;
         self.versions = store.snippets().iter().map(|s| s.insertable()).collect();
         self.snippets = store
             .snippets()
@@ -346,9 +341,9 @@ impl Spotlight {
         let theme = cx.theme();
         let snippet = &self.snippets[m.index];
         let versions = self.versions.get(m.index).map_or(&[][..], Vec::as_slice);
-        let (options, body) = versions
+        let body = versions
             .get(self.preferred_version(m.index))
-            .map_or((&[][..], ""), |v| (v.options.as_slice(), v.body.as_str()));
+            .map_or("", |v| v.body.as_str());
         // On the filled row, the color would disappear.
         let filled = i == self.selected && state::current_palette(cx).1.fills_selection();
         let highlight = HighlightStyle {
@@ -364,20 +359,13 @@ impl Spotlight {
             AppIcon::FileText
         };
         let languages = (versions.len() > 1).then_some(versions.len());
-        self.row(i, icon, name, (options, body), languages, cx)
+        self.row(i, icon, name, languages, cx)
     }
 
-    /// A language of the picked snippet, with the start of its text.
+    /// A language of the picked snippet.
     fn language_row(&self, i: usize, version: &Version, cx: &mut Context<Self>) -> AnyElement {
         let name = StyledText::new(SharedString::from(version.label().to_owned()));
-        self.row(
-            i,
-            AppIcon::Globe,
-            name,
-            (&version.options, &version.body),
-            None,
-            cx,
-        )
+        self.row(i, AppIcon::Globe, name, None, cx)
     }
 
     fn row(
@@ -385,20 +373,11 @@ impl Spotlight {
         i: usize,
         icon: AppIcon,
         name: StyledText,
-        (options, body): (&[Field], &str),
         languages: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         let selected = i == self.selected;
-        // Fields read as their labels, set apart, instead of `{{…}}`.
-        let (line, labels) = chips::summary_line(options, body);
-        let label_style = HighlightStyle {
-            font_weight: Some(FontWeight::MEDIUM),
-            ..Default::default()
-        };
-        let first_line = StyledText::new(SharedString::from(line))
-            .with_highlights(labels.into_iter().map(move |r| (r, label_style)));
         let filled = state::current_palette(cx).1.fills_selection();
         let (bg, fg, muted) = if selected && filled {
             let fg = theme.primary_foreground;
@@ -422,29 +401,7 @@ impl Spotlight {
             .when(selected, |d| d.bg(bg))
             .when(!selected, |d| d.hover(|d| d.bg(bg)))
             .child(Icon::new(icon).small().text_color(muted))
-            .child(
-                div()
-                    .truncate()
-                    .map(|d| {
-                        if self.shows_text {
-                            d.flex_none().max_w(em(240.))
-                        } else {
-                            d.flex_1().min_w_0()
-                        }
-                    })
-                    .child(name),
-            )
-            .when(self.shows_text, |d| {
-                d.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(first_line),
-                )
-            })
+            .child(div().flex_1().min_w_0().truncate().child(name))
             // Written in several languages: picking it asks which one.
             .when_some(languages, |d, count| {
                 d.child(

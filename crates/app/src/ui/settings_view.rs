@@ -967,13 +967,6 @@ impl SettingsView {
             cx,
         );
 
-        let store = self.store.clone();
-        let shows_text = Switch::new("shows-text")
-            .checked(settings.search_shows_text)
-            .on_click(move |&checked, _, cx| {
-                change(&store, |s| s.search_shows_text = checked, cx);
-            });
-
         let rows = vec![
             row(
                 "Position",
@@ -987,13 +980,6 @@ impl SettingsView {
                 "The most snippets Spotlight shows at once.",
                 false,
                 results_picker,
-                cx,
-            ),
-            row(
-                "Preview text",
-                "Shows the start of each snippet next to its name. Turn it off to keep the text private when you share your screen.",
-                false,
-                shows_text,
                 cx,
             ),
         ];

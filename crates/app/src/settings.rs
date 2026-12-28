@@ -54,8 +54,6 @@ pub struct Settings {
     pub search_position: SearchPosition,
     /// How many snippets the search lists.
     pub search_results: usize,
-    /// Whether the search shows the start of each snippet's text.
-    pub search_shows_text: bool,
     pub form_position: FormPosition,
     /// Whether the form stays above other windows while the user works in them.
     pub form_always_on_top: bool,
@@ -94,7 +92,6 @@ impl Default for Settings {
             library_view: LibraryView::Grid,
             search_position: SearchPosition::Center,
             search_results: 6,
-            search_shows_text: true,
             form_position: FormPosition::Center,
             form_always_on_top: false,
             insert_method: InsertMethod::Paste,
@@ -384,7 +381,6 @@ mod tests {
         assert_eq!(s.insert_method, InsertMethod::Paste);
         assert_eq!(s.dark_theme, DEFAULT);
         assert_eq!(s.search_results(), 6);
-        assert!(s.search_shows_text);
         assert_eq!(s.form_position, FormPosition::Center);
         assert!(!s.form_always_on_top);
         assert_eq!(s.library_view, LibraryView::Grid);
