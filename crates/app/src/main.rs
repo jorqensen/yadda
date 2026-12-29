@@ -58,7 +58,10 @@ fn main() -> ExitCode {
     let _instance = match yadda_win::single_instance("yadda-single-instance") {
         Ok(Some(guard)) => Some(guard),
         Ok(None) => {
-            log::info!("already running; exiting");
+            log::info!("already running; opening that one instead");
+            if let Err(e) = yadda_win::open_running() {
+                log::warn!("couldn't open it: {e}");
+            }
             return ExitCode::SUCCESS;
         }
         Err(e) => {

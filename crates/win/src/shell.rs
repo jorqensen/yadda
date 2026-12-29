@@ -14,19 +14,22 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GWLP_USERDATA, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, HICON,
-    IDI_APPLICATION, IMAGE_ICON, KillTimer, LR_SHARED, LoadIconW, LoadImageW, MF_SEPARATOR,
-    MF_STRING, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-    SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, SetTimer, SetWindowLongPtrW, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_HOTKEY, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyMenu, DestroyWindow, FindWindowW, GWLP_USERDATA, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId, HICON, IDI_APPLICATION,
+    IMAGE_ICON, KillTimer, LR_SHARED, LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, PostMessageW,
+    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenu, WM_APP, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
 use crate::apps::{ForegroundWatch, WindowApp, app_of};
 use crate::{Hotkey, HotkeyScope};
 
+/// The window's class, which a second Yadda finds it by.
+const CLASS: PCWSTR = w!("yadda-shell");
 const HOTKEY_ID: i32 = 1;
 const TRAY_ID: u32 = 1;
 const WM_TRAY: u32 = WM_APP + 1;
@@ -34,6 +37,8 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_FOREGROUND: u32 = WM_APP + 2;
 /// A Windows setting changed, maybe the taskbar's color.
 const WM_SETTINGS: u32 = WM_APP + 3;
+/// Yadda was started again. Comes from another process, maybe of another version.
+const WM_OPEN: u32 = WM_APP + 4;
 /// Looks again at a Store app that was still starting.
 const RECHECK_TIMER: usize = 1;
 const RECHECK_MS: u32 = 200;
@@ -46,7 +51,7 @@ const MENU_QUIT: usize = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellEvent {
     Hotkey,
-    /// Open the main window (tray click or "Open Yadda").
+    /// Open the main window (tray click, "Open Yadda" or starting Yadda again).
     Open,
     /// Open the main window on its settings page.
     Settings,
@@ -98,12 +103,11 @@ impl Shell {
         handler: impl FnMut(ShellEvent) + 'static,
     ) -> Result<Self> {
         let instance = unsafe { GetModuleHandleW(None) }?;
-        let class = w!("yadda-shell");
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
-            lpszClassName: class,
+            lpszClassName: CLASS,
             ..Default::default()
         };
         // Fails harmlessly if the class already exists.
@@ -111,7 +115,7 @@ impl Shell {
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW,
-                class,
+                CLASS,
                 w!("Yadda"),
                 WS_POPUP,
                 0,
@@ -461,11 +465,26 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             let _ = unsafe { PostMessageW(Some(hwnd), WM_SETTINGS, WPARAM(0), LPARAM(0)) };
         }
         WM_SETTINGS => unsafe { &mut *ptr }.update_icon(),
+        WM_OPEN => unsafe { &mut *ptr }.emit(ShellEvent::Open),
         // Explorer restarted: the tray icon is gone and must be added again.
         m if m == unsafe { &*ptr }.taskbar_created => unsafe { &*ptr }.tray(NIM_ADD),
         _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
     LRESULT(0)
+}
+
+/// Asks the Yadda that's already running to open its main window.
+pub fn open_running() -> Result<()> {
+    unsafe {
+        let hwnd = FindWindowW(CLASS, None)?;
+        let mut process = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut process));
+        // The user just started us, so we may pass on the right to come to the front.
+        if let Err(e) = AllowSetForegroundWindow(process) {
+            log::warn!("the main window may open behind others: {e}");
+        }
+        PostMessageW(Some(hwnd), WM_OPEN, WPARAM(0), LPARAM(0))
+    }
 }
 
 /// Ends the UI thread's message loop (posts `WM_QUIT`). Call it on the UI thread.

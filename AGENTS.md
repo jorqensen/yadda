@@ -29,7 +29,8 @@ Module docs (`//!`) explain each part; read those first.
 
 - **UI thread.** Runs GPUI, the store and a hidden Win32 window for the hotkey (`RegisterHotKey`) and tray. The search
   and form windows are created hidden at startup and shown on demand. The main window (library and settings) is
-  created when opened and freed when closed. It opens by itself only on the first start, with the examples.
+  created when opened and freed when closed. It opens by itself only on the first start, with the examples. Starting
+  Yadda while it's running opens it too.
 - **Engine thread.** Renders snippets and inserts them: focuses the target window, then pastes (and restores the
   clipboard) or types.
 - **Inserting.** The target window is remembered before any of ours is shown, and gets focus back before inserting.
