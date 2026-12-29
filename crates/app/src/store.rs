@@ -3,7 +3,8 @@
 //! Writes go to a `.tmp` file first, the previous file is kept as `.bak`, then the `.tmp`
 //! replaces it, so a crash mid-write never leaves a half-written library. A file that
 //! doesn't parse is renamed to `.corrupt` (never overwritten) and the `.bak` is tried.
-//! Both kinds of copies go in the `backups` folder.
+//! Settings are more forgiving: only the values we don't know are skipped, and the file as it
+//! was is kept as `.skipped`. All of these copies go in the `backups` folder.
 //!
 //! A file that can't be read, or that a newer Yadda wrote, stops Yadda from starting: going
 //! on without it would end in saving over it.
@@ -20,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui::{Context, Task};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use yadda_core::{Field, lift_options, option_fields};
 
@@ -250,7 +252,7 @@ impl Store {
                 (Vec::new(), Vec::new())
             }
         };
-        let settings = load_json::<Settings>(&dir.join(SETTINGS_FILE))?.unwrap_or_default();
+        let settings = load_settings(&dir.join(SETTINGS_FILE))?;
         let mut store = Self {
             dir: dir.to_owned(),
             snippets,
@@ -665,6 +667,23 @@ fn remove_replaced(backups: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Reads the settings. If some were skipped, the file is copied first, as the next save drops them.
+fn load_settings(path: &Path) -> Result<Settings, LoadError> {
+    let Some(file) = load_json::<Map<String, Value>>(path)? else {
+        return Ok(Settings::default());
+    };
+    let (settings, skipped) = Settings::from_json(file.clone());
+    if skipped {
+        let copy = copy_path(path, ".skipped");
+        let json = serde_json::to_string_pretty(&file).map_err(io::Error::other);
+        let copied = create_parent(&copy).and_then(|()| fs::write(&copy, json?));
+        if let Err(e) = copied {
+            log::error!("couldn't keep a copy of the settings: {e}");
+        }
+    }
+    Ok(settings)
+}
+
 /// Reads `path`, falling back to its `.bak`. A file that exists but doesn't parse is
 /// moved to the backups as `.corrupt` so it's kept for recovery and never overwritten. One that can't be
 /// read is an error, as it may be fine.
@@ -946,6 +965,26 @@ mod tests {
         );
         let c = record(r#"{"id":"00000000-0000-4000-8000-000000000003","name":"c","body":""}"#);
         assert_eq!(languages(&[a, b, c]), ["Dansk", "English"]);
+    }
+
+    #[test]
+    fn skipped_settings_are_kept_in_a_copy() {
+        let dir = temp_dir("settings");
+        let path = dir.join(SETTINGS_FILE);
+        let copy = copy_path(&path, ".skipped");
+        assert_eq!(load_settings(&path).unwrap(), Settings::default());
+
+        fs::write(&path, r#"{ "edge_tab": true }"#).unwrap();
+        assert!(load_settings(&path).unwrap().edge_tab);
+        assert!(!copy.exists());
+
+        let file = r#"{ "edge_tab": true, "theme": "sepia" }"#;
+        fs::write(&path, file).unwrap();
+        assert!(load_settings(&path).unwrap().edge_tab);
+        // The file itself stays until a setting is changed.
+        assert_eq!(fs::read_to_string(&path).unwrap(), file);
+        assert!(fs::read_to_string(&copy).unwrap().contains("sepia"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

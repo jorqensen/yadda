@@ -1,6 +1,7 @@
 //! User settings, stored as `settings.json` in the data dir.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use yadda_win::{Edge, Hotkey, HotkeyScope, Options, Strategy, TabPlace, TabShape, TabSpot};
 
 use crate::backup::Place;
@@ -247,7 +248,38 @@ pub enum InsertMethod {
     Auto,
 }
 
+/// Whether `value` is one that the setting `key` can have.
+fn is_valid(key: &str, value: &Value) -> bool {
+    let only_this = Map::from_iter([(key.to_owned(), value.clone())]);
+    serde_json::from_value::<Settings>(only_this.into()).is_ok()
+}
+
 impl Settings {
+    /// Reads each setting on its own: one with a value we don't know, e.g. from a newer Yadda,
+    /// gets its default, and a list only loses the items we don't know. Also returns whether
+    /// anything was left out.
+    pub fn from_json(mut file: Map<String, Value>) -> (Self, bool) {
+        let mut skipped = false;
+        file.retain(|key, value| {
+            if is_valid(key, value) {
+                return true;
+            }
+            skipped = true;
+            log::warn!("skipping what isn't valid in the setting '{key}'");
+            let Value::Array(items) = value else {
+                return false;
+            };
+            items.retain(|item| is_valid(key, &Value::Array(vec![item.clone()])));
+            is_valid(key, value)
+        });
+        let settings = serde_json::from_value(file.into()).unwrap_or_else(|e| {
+            log::error!("couldn't read the settings: {e}");
+            skipped = true;
+            Self::default()
+        });
+        (settings, skipped)
+    }
+
     /// The configured hotkey, or the default if the stored text doesn't parse.
     pub fn hotkey(&self) -> Hotkey {
         self.hotkey.parse().unwrap_or_else(|e| {
@@ -387,6 +419,45 @@ mod tests {
         assert_eq!(s.library_view, LibraryView::Grid);
         assert!(!s.edge_tab);
         assert!(!s.ai);
+    }
+
+    #[test]
+    fn unknown_values_only_reset_their_own_setting() {
+        let file = r#"{
+            "hotkey": "Ctrl+Alt+K", "theme": "sepia", "search_results": -1, "edge_tab": true,
+            "hotkey_only_in": "chrome.exe", "from_the_future": {},
+            "backup_places": [
+                { "kind": "folder", "path": "D:/a" },
+                { "kind": "cloud", "account": "me" },
+                { "kind": "folder", "path": "D:/b" }
+            ]
+        }"#;
+        let (s, skipped) = Settings::from_json(serde_json::from_str(file).unwrap());
+        assert!(skipped);
+        let folder = |path: &str| Place::Folder { path: path.into() };
+        let expected = Settings {
+            hotkey: "Ctrl+Alt+K".into(),
+            edge_tab: true,
+            backup_places: vec![folder("D:/a"), folder("D:/b")],
+            ..Settings::default()
+        };
+        assert_eq!(s, expected);
+    }
+
+    #[test]
+    fn valid_settings_are_read_in_full() {
+        let settings = Settings {
+            theme: ThemePref::Dark,
+            font: Some("Arial".into()),
+            backup_places: vec![Place::Folder {
+                path: "D:/a".into(),
+            }],
+            ..Settings::default()
+        };
+        let Ok(Value::Object(file)) = serde_json::to_value(&settings) else {
+            panic!("settings are saved as an object");
+        };
+        assert_eq!(Settings::from_json(file), (settings, false));
     }
 
     #[test]
