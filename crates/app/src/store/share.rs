@@ -256,6 +256,7 @@ mod tests {
             snippets: Vec::new(),
             folders: Vec::new(),
             settings: Settings::default(),
+            first_run: false,
             revision: 0,
             library_dirty: false,
             save_task: None,

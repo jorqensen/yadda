@@ -219,6 +219,8 @@ pub struct Store {
     snippets: Vec<SnippetRecord>,
     folders: Vec<FolderRecord>,
     settings: Settings,
+    /// Whether there was no library yet when it was loaded.
+    first_run: bool,
     /// Goes up when the library changes, but not for the settings.
     revision: u64,
     library_dirty: bool,
@@ -254,6 +256,7 @@ impl Store {
             snippets,
             folders,
             settings,
+            first_run,
             revision: 0,
             library_dirty: first_run,
             save_task: None,
@@ -263,6 +266,10 @@ impl Store {
             store.flush();
         }
         Ok(store)
+    }
+
+    pub fn first_run(&self) -> bool {
+        self.first_run
     }
 
     pub fn snippets(&self) -> &[SnippetRecord] {
@@ -867,6 +874,7 @@ mod tests {
     fn erasing_leaves_no_copies_and_no_examples() {
         let dir = temp_dir("erase");
         let mut store = Store::load(&dir).unwrap();
+        assert!(store.first_run());
         let backups = dir.join(BACKUPS_DIR);
         fs::create_dir_all(&backups).unwrap();
         for name in [
@@ -891,6 +899,7 @@ mod tests {
         assert_eq!(files(&backups), ["settings.json.bak"]);
         assert_eq!(fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), "old");
         let mut again = Store::load(&dir).unwrap();
+        assert!(!again.first_run());
         assert!(again.snippets.is_empty() && again.folders.is_empty());
         // The examples can still be brought back.
         again.add_examples();

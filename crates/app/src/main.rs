@@ -31,6 +31,7 @@ use crate::state::AppState;
 use crate::store::Store;
 use crate::ui::Popup;
 use crate::ui::form::{self, Form};
+use crate::ui::library::Page;
 use crate::ui::spotlight::{self, Spotlight};
 
 /// Put in the exe by `build.rs`.
@@ -149,6 +150,7 @@ fn main() -> ExitCode {
             ui::spotlight::bind_keys(cx);
             ui::form::bind_keys(cx);
             ui::library::bind_keys(cx);
+            let first_run = store.first_run();
             let store = cx.new(|_| store);
             AppState::init(store.clone(), engine_tx, app_shell, toggle_search, cx);
             state::apply_appearance(cx);
@@ -156,6 +158,10 @@ fn main() -> ExitCode {
             open_spotlight(cx, search, store);
             open_form(cx, form);
             *gpui_cx.borrow_mut() = Some(cx.to_async());
+            // Otherwise there would only be a tray icon to see.
+            if first_run {
+                state::open_main_window(Page::Snippets, cx);
+            }
         });
 
     drop(shell);

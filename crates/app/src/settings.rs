@@ -7,13 +7,14 @@ use crate::backup::Place;
 use crate::mcp::TOOLS;
 use crate::ui::palette::DEFAULT;
 
-/// Deliberately obscure while in development; the real default is decided before release.
+/// Obscure, so it's unlikely to clash with another app. Not a letter: Ctrl+Alt is AltGr, which
+/// types characters with those on many keyboards.
 pub const DEFAULT_HOTKEY: Hotkey = Hotkey {
     ctrl: true,
     shift: true,
-    alt: false,
+    alt: true,
     win: false,
-    vk: 0x79, // VK_F10
+    vk: 0x20, // VK_SPACE
 };
 
 /// Name of the "Start with Windows" entry in the Run key.
@@ -376,7 +377,7 @@ mod tests {
     fn missing_fields_use_defaults() {
         let s: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
         assert_eq!(s.theme, ThemePref::Dark);
-        assert_eq!(s.hotkey, "Ctrl+Shift+F10");
+        assert_eq!(s.hotkey, "Ctrl+Shift+Alt+Space");
         assert_eq!(s.hotkey_scope(), HotkeyScope::Everywhere);
         assert_eq!(s.insert_method, InsertMethod::Paste);
         assert_eq!(s.dark_theme, DEFAULT);
