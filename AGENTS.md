@@ -52,6 +52,9 @@ Module docs (`//!`) explain each part; read those first.
   there in full is skipped.
 - **Backups.** One way, to any number of places the user adds. A kind of place is a `Driver` in `backup/`: list, read,
   write and delete a file. When to back up, what to keep and restoring are shared.
+- **Updates.** Once a day, and when asked, Yadda downloads the last release's `latest.json`, signed with our key. A new
+  version is offered in the tray menu, the settings and one notification. Only a click installs it: the installer is
+  checked, runs after Yadda has quit, and starts it again. A portable Yadda opens the download page instead.
 - **AI apps.** Optional, off by default. AI apps start `yadda-mcp.exe`, which connects to a pipe that Yadda only has
   open while this is on, and quits when the pipe closes. Yadda speaks the protocol (MCP) itself, in `mcp`, and uses the
   store on the UI thread. The user allows each tool on its own; those that change something start out
@@ -98,6 +101,7 @@ task asks for the change. Add to the list when something new is saved, shared or
 | Backups | The `yadda-backups` folder and `yadda-{pc}-{time}.yadda` names. With others, old backups can't be restored or cleaned up. |
 | Exes | `yadda.exe` and `yadda-mcp.exe`, side by side, at a path that stays the same between versions: AI apps and "Start with Windows" have it saved. |
 | AI apps | The pipe's name and one message per line: an older `yadda-mcp.exe` may still be running after an update. Tool ids stay. A tool never gets to do more than what the user allowed: that's a new tool, which starts out off if it changes something. |
+| Updates | The address and format of `latest.json`, the key in `installer/update-key.pub`, and the installer's `/UPDATE`. Get one wrong and nobody gets another update. |
 | Names in Windows | The `Yadda` entry in the Run key and the `yadda-single-instance` mutex. The installer's `AppId`: with another, an update installs a second Yadda. |
 
 `compat.rs` tests most of this with files from released versions, in `crates/app/fixtures`. **Never edit the files or
@@ -124,4 +128,4 @@ Before every release:
 
 ## Not done yet
 
-The release workflow, checking for updates, code signing, syncing, and scripting.
+The release workflow, the real key for updates (`installer/update-key.pub` is empty, so none are accepted), code signing, syncing, and scripting.

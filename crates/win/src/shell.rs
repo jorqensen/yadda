@@ -10,8 +10,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_NOSOUND, NIIF_RESPECT_QUIET_TIME, NIIF_USER,
+    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TrackPopupMenu, WM_APP, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETTINGCHANGE,
     WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
-use windows::core::{PCWSTR, Result, w};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::apps::{ForegroundWatch, WindowApp, app_of};
 use crate::{Hotkey, HotkeyScope};
@@ -47,6 +47,7 @@ const MENU_OPEN: usize = 1;
 const MENU_SETTINGS: usize = 2;
 const MENU_PAUSE: usize = 3;
 const MENU_QUIT: usize = 4;
+const MENU_UPDATE: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellEvent {
@@ -55,6 +56,8 @@ pub enum ShellEvent {
     Open,
     /// Open the main window on its settings page.
     Settings,
+    /// Show the available update (a click on it in the menu, or on a notification).
+    Update,
     Paused(bool),
     Quit,
 }
@@ -80,6 +83,8 @@ struct State {
     watch: Option<ForegroundWatch>,
     rechecks: u8,
     tooltip: String,
+    /// The version that the menu offers to update to.
+    update: Option<String>,
     icons: TrayIcons,
     icon: HICON,
     taskbar_created: u32,
@@ -139,6 +144,7 @@ impl Shell {
             watch: None,
             rechecks: 0,
             tooltip: tooltip.to_owned(),
+            update: None,
             icons,
             icon: load_icon(icons),
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
@@ -191,6 +197,26 @@ impl Shell {
         let s = unsafe { &mut *self.state };
         s.suspended = false;
         s.sync_hotkey();
+    }
+
+    /// Offers an update to `version` in the tray menu, or none.
+    pub fn set_update(&self, version: Option<&str>) {
+        // SAFETY: as in `set_hotkey`.
+        unsafe { &mut *self.state }.update = version.map(str::to_owned);
+    }
+
+    /// Shows a Windows notification, without a sound. A click on it is [`ShellEvent::Update`].
+    pub fn notify(&self, title: &str, text: &str) {
+        // SAFETY: created in `new` and used only on this thread.
+        let state = unsafe { &*self.state };
+        let mut data = state.tray_data();
+        data.uFlags |= NIF_INFO;
+        data.dwInfoFlags = NIIF_USER | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+        copy_text(&mut data.szInfoTitle, title);
+        copy_text(&mut data.szInfo, text);
+        if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
+            log::warn!("couldn't show a notification");
+        }
     }
 
     /// Removes the tray icon. Call it once the app is certain to quit, in case it exits
@@ -313,9 +339,7 @@ impl State {
         } else {
             self.tooltip.clone()
         };
-        for (dst, src) in data.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
-            *dst = src;
-        }
+        copy_text(&mut data.szTip, &tip);
         data
     }
 
@@ -360,6 +384,11 @@ impl State {
         };
         let mut pos = POINT::default();
         let cmd = unsafe {
+            if let Some(version) = &self.update {
+                let text = HSTRING::from(format!("Update to {version}…"));
+                let _ = AppendMenuW(menu, MF_STRING, MENU_UPDATE, &text);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            }
             let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Yadda"));
             let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Settings…"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -383,6 +412,13 @@ impl State {
             cmd
         };
         cmd.0 as usize
+    }
+}
+
+/// Copies what fits, leaving the last one as the end.
+fn copy_text<const N: usize>(to: &mut [u16; N], text: &str) {
+    for (dst, src) in to.iter_mut().take(N - 1).zip(text.encode_utf16()) {
+        *dst = src;
     }
 }
 
@@ -448,12 +484,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_TRAY if lparam.0 as u32 == WM_LBUTTONUP => {
             unsafe { &mut *ptr }.emit(ShellEvent::Open);
         }
+        WM_TRAY if lparam.0 as u32 == NIN_BALLOONUSERCLICK => {
+            unsafe { &mut *ptr }.emit(ShellEvent::Update);
+        }
         WM_TRAY if lparam.0 as u32 == WM_RBUTTONUP => {
             let cmd = unsafe { &*ptr }.show_menu();
             let state = unsafe { &mut *ptr };
             match cmd {
                 MENU_OPEN => state.emit(ShellEvent::Open),
                 MENU_SETTINGS => state.emit(ShellEvent::Settings),
+                MENU_UPDATE => state.emit(ShellEvent::Update),
                 MENU_PAUSE => state.set_paused(!state.paused),
                 // The icon stays: the user can still cancel quitting.
                 MENU_QUIT => state.emit(ShellEvent::Quit),

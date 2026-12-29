@@ -214,6 +214,12 @@ impl Library {
         }
     }
 
+    /// Shows the page of the settings with the updates. The settings have to be open.
+    pub fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings
+            .update(cx, |settings, cx| settings.open_about(window, cx));
+    }
+
     /// Focuses the page's main input, so typing and the shortcuts work right away.
     fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
         match self.page {

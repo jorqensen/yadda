@@ -14,6 +14,7 @@ mod snippets;
 mod state;
 mod store;
 mod ui;
+mod update;
 
 use std::cell::RefCell;
 use std::process::ExitCode;
@@ -55,7 +56,7 @@ fn main() -> ExitCode {
         log::warn!("couldn't create the data dir: {e}");
     }
 
-    let _instance = match yadda_win::single_instance("yadda-single-instance") {
+    let instance = match yadda_win::single_instance("yadda-single-instance") {
         Ok(Some(guard)) => Some(guard),
         Ok(None) => {
             log::info!("already running; opening that one instead");
@@ -175,6 +176,9 @@ fn main() -> ExitCode {
         log::error!("engine thread panicked");
     }
     log::info!("exited cleanly");
+    // So the installer, or the Yadda it starts, doesn't find us running.
+    drop(instance);
+    update::run_installer();
     ExitCode::SUCCESS
 }
 

@@ -205,6 +205,8 @@ fn settings_from_0_1_0() {
         form_always_on_top: true,
         insert_method: InsertMethod::Auto,
         start_with_windows: true,
+        check_for_updates: false,
+        notified_update: Some("0.2.0".into()),
         preferred_language: Some("Dansk".into()),
         backup_places: vec![Place::Folder {
             path: r"D:\Backups\yadda-backups".into(),

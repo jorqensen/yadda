@@ -27,6 +27,8 @@
   "form_always_on_top": true,
   "insert_method": "auto",
   "start_with_windows": true,
+  "check_for_updates": false,
+  "notified_update": "0.2.0",
   "preferred_language": "Dansk",
   "backup_places": [
     {

@@ -61,6 +61,11 @@ pub struct Settings {
     pub form_always_on_top: bool,
     pub insert_method: InsertMethod,
     pub start_with_windows: bool,
+    /// Whether to look for a newer version every day.
+    pub check_for_updates: bool,
+    /// The version the user was last notified of, so it's only once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notified_update: Option<String>,
     /// The language last picked when inserting; preselected the next time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_language: Option<String>,
@@ -98,6 +103,8 @@ impl Default for Settings {
             form_always_on_top: false,
             insert_method: InsertMethod::Paste,
             start_with_windows: false,
+            check_for_updates: true,
+            notified_update: None,
             preferred_language: None,
             backup_places: Vec::new(),
             ai: false,
@@ -419,6 +426,7 @@ mod tests {
         assert_eq!(s.library_view, LibraryView::Grid);
         assert!(!s.edge_tab);
         assert!(!s.ai);
+        assert!(s.check_for_updates);
     }
 
     #[test]

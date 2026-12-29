@@ -1,7 +1,7 @@
 ; The installer, for Inno Setup 6. Built by package.ps1, which passes Version and Files.
 
 [Setup]
-; Never change these three: updates find the installed Yadda by its id, and AI apps and "Start with
+; Never change these three, which update.rs also relies on: updates find the installed Yadda by its id, and AI apps and "Start with
 ; Windows" have the path saved.
 AppId={{A2E4E8A7-95E7-4424-A15F-74C962E71624}
 DefaultDirName={localappdata}\Programs\Yadda
@@ -36,6 +36,26 @@ Name: "{userprograms}\Yadda"; Filename: "{app}\yadda.exe"
 Filename: "{app}\yadda.exe"; Description: "{cm:LaunchProgram,Yadda}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+{ Whether Yadda started us, to update itself. See update.rs. }
+function IsUpdate: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/UPDATE') = 0 then
+      Result := True;
+end;
+
+{ Yadda quit for the update, so it's started again, even if that didn't work. }
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  if IsUpdate then
+    Exec(ExpandConstant('{localappdata}\Programs\Yadda\yadda.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
 

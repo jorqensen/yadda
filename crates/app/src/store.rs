@@ -34,6 +34,8 @@ const SETTINGS_FILE: &str = "settings.json";
 const BACKUPS_DIR: &str = "backups";
 /// Starts the names of the copies kept of libraries that a restored backup replaced.
 const REPLACED_PREFIX: &str = "before-restore-";
+/// The same, for the library as it was before the last update.
+const UPDATED_PREFIX: &str = "before-update-";
 /// Goes up when an older Yadda would misread the file. Stays 1 until the first release.
 const LIBRARY_VERSION: u32 = 1;
 /// Typing in the editor changes the library on every keystroke; batch the writes.
@@ -511,13 +513,7 @@ impl Store {
     }
 
     fn replace_library(&mut self, file: LibraryFile) -> io::Result<()> {
-        if !self.snippets.is_empty() || !self.folders.is_empty() {
-            let time = yadda_win::local_now().map(stamp).unwrap_or_default();
-            let copy = self.dir.join(BACKUPS_DIR);
-            let copy = copy.join(format!("{REPLACED_PREFIX}{time}.yadda"));
-            create_parent(&copy)?;
-            fs::write(copy, self.to_json()?)?;
-        }
+        self.keep_copy(REPLACED_PREFIX)?;
         self.folders = file.folders;
         self.snippets = file.snippets;
         for snippet in &mut self.snippets {
@@ -525,6 +521,24 @@ impl Store {
             snippet.folder = snippet.folder.filter(exists);
         }
         Ok(())
+    }
+
+    /// Saves a copy of the library on disk, in a new file. Not if it's empty.
+    fn keep_copy(&self, prefix: &str) -> io::Result<()> {
+        if self.snippets.is_empty() && self.folders.is_empty() {
+            return Ok(());
+        }
+        let time = yadda_win::local_now().map(stamp).unwrap_or_default();
+        let copy = self.dir.join(BACKUPS_DIR);
+        let copy = copy.join(format!("{prefix}{time}.yadda"));
+        create_parent(&copy)?;
+        fs::write(copy, self.to_json()?)
+    }
+
+    /// Saves a copy of the library before an update, instead of the one from the last update.
+    pub fn copy_before_update(&self) -> io::Result<()> {
+        remove_kept(&self.dir.join(BACKUPS_DIR), &[UPDATED_PREFIX])?;
+        self.keep_copy(UPDATED_PREFIX)
     }
 
     /// Deletes every snippet and folder, along with the older copies on disk. An error means
@@ -544,7 +558,10 @@ impl Store {
         self.save_library()?;
         // Last, as saving makes a backup of what was there.
         remove_copies(&self.dir.join(LIBRARY_FILE))?;
-        remove_replaced(&self.dir.join(BACKUPS_DIR))
+        remove_kept(
+            &self.dir.join(BACKUPS_DIR),
+            &[REPLACED_PREFIX, UPDATED_PREFIX],
+        )
     }
 
     /// Writes pending library changes now. Called on quit.
@@ -648,19 +665,17 @@ fn remove_copies(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Removes the copies of libraries that a restored backup replaced.
-fn remove_replaced(backups: &Path) -> io::Result<()> {
+/// Removes the copies of libraries whose names start with one of `prefixes`.
+fn remove_kept(backups: &Path, prefixes: &[&str]) -> io::Result<()> {
     let entries = match fs::read_dir(backups) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         entries => entries?,
     };
     for entry in entries {
         let entry = entry?;
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(REPLACED_PREFIX)
-        {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if prefixes.iter().any(|prefix| name.starts_with(prefix)) {
             fs::remove_file(entry.path())?;
         }
     }
@@ -950,6 +965,10 @@ mod tests {
         };
         assert_eq!(copies().len(), 1);
         assert_eq!(fs::read_to_string(&copies()[0]).unwrap(), before);
+        // Only one from before an update.
+        store.copy_before_update().unwrap();
+        store.copy_before_update().unwrap();
+        assert_eq!(copies().len(), 2);
         store.erase().unwrap();
         assert!(copies().is_empty());
         fs::remove_dir_all(dir).unwrap();

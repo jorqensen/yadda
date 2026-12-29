@@ -1,6 +1,7 @@
 //! App-wide state on the UI thread, and the actions the tray and windows share.
 
 use std::io;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
@@ -22,10 +23,12 @@ use crate::ui::form::{self, Form};
 use crate::ui::library::{Library, Page};
 use crate::ui::main_window::MainWindow;
 use crate::ui::palette::{self, Palette};
+use crate::update::{self, Updates};
 
 pub struct AppState {
     pub store: Entity<Store>,
     pub backups: Entity<Backups>,
+    pub updates: Entity<Updates>,
     pub engine: Sender<Command>,
     pub shell: Rc<Shell>,
     /// What the hotkey does: opens the search, or closes it if it's open.
@@ -53,9 +56,11 @@ impl AppState {
         cx: &mut App,
     ) {
         let backups = cx.new(|cx| Backups::new(store.clone(), cx));
+        let updates = cx.new(|cx| Updates::new(store.clone(), cx));
         cx.set_global(Self {
             store,
             backups,
+            updates,
             engine,
             shell,
             toggle_search,
@@ -74,7 +79,8 @@ pub fn handle_shell_event(event: ShellEvent, cx: &mut App) {
     match event {
         ShellEvent::Open => open_main_window(Page::Snippets, cx),
         ShellEvent::Settings => open_main_window(Page::Settings, cx),
-        ShellEvent::Quit => quit(cx),
+        ShellEvent::Update => show_main_window(Page::Settings, Library::open_about, cx),
+        ShellEvent::Quit => quit(None, cx),
         ShellEvent::Paused(paused) => {
             log::info!("paused: {paused}");
             cx.global_mut::<AppState>().paused = paused;
@@ -208,8 +214,10 @@ fn handle_tab_event(event: TabEvent, cx: &mut App) {
     }
 }
 
-/// Quits, after asking about unsaved edits in the main window (Cancel keeps running).
-pub fn quit(cx: &mut App) {
+/// Quits, after asking about unsaved edits in the main window (Cancel keeps running). Then runs
+/// `installer`, if any.
+pub fn quit(installer: Option<PathBuf>, cx: &mut App) {
+    let for_dialog = installer.clone();
     if let Some(handle) = cx.global::<AppState>().main_window {
         let asked = handle.update(cx, |root, window, cx| {
             let Ok(view) = root.view().clone().downcast::<MainWindow>() else {
@@ -223,7 +231,7 @@ pub fn quit(cx: &mut App) {
                 bring_to_front(hwnd, cx);
             }
             library.update(cx, |lib, cx| {
-                lib.confirm_leave(|_, _, cx| finish_quit(cx), window, cx)
+                lib.confirm_leave(|_, _, cx| finish_quit(for_dialog, cx), window, cx)
             });
             true
         });
@@ -231,7 +239,7 @@ pub fn quit(cx: &mut App) {
             return;
         }
     }
-    finish_quit(cx);
+    finish_quit(installer, cx);
 }
 
 /// Brings a window to the front.
@@ -240,9 +248,18 @@ fn bring_to_front(hwnd: isize, cx: &mut App) {
 }
 
 /// Saves pending changes, removes the tray icon and ends the message loop.
-fn finish_quit(cx: &mut App) {
+fn finish_quit(installer: Option<PathBuf>, cx: &mut App) {
     let store = cx.global::<AppState>().store.clone();
     store.update(cx, |store, _| store.flush());
+    if let Some(installer) = installer {
+        if let Err(e) = store.read(cx).copy_before_update() {
+            log::error!("couldn't copy the library before updating: {e}");
+            let updates = cx.global::<AppState>().updates.clone();
+            updates.update(cx, |updates, cx| updates.copy_failed(cx));
+            return;
+        }
+        update::install_on_exit(installer);
+    }
     let state = cx.global_mut::<AppState>();
     state.shell.remove_icon();
     state.edge_tab = None;
@@ -253,6 +270,15 @@ fn finish_quit(cx: &mut App) {
 /// It's created on demand and freed when closed: it's rarely open, so it shouldn't cost
 /// memory while idle.
 pub fn open_main_window(page: Page, cx: &mut App) {
+    show_main_window(page, |_, _, _| {}, cx);
+}
+
+/// The same, and then runs `then`.
+fn show_main_window(
+    page: Page,
+    then: fn(&mut Library, &mut Window, &mut Context<Library>),
+    cx: &mut App,
+) {
     if let Some(handle) = cx.global::<AppState>().main_window {
         // Fails once the window was closed.
         let shown = handle.update(cx, |root, window, cx| {
@@ -263,6 +289,7 @@ pub fn open_main_window(page: Page, cx: &mut App) {
         });
         if let Ok(Some(hwnd)) = shown {
             bring_to_front(hwnd, cx);
+            with_library(then, cx);
             return;
         }
     }
@@ -286,7 +313,10 @@ pub fn open_main_window(page: Page, cx: &mut App) {
         cx.new(|cx| Root::new(view, window, cx))
     });
     cx.spawn(async move |cx| match opening.await {
-        Ok(handle) => cx.update(|cx| cx.global_mut::<AppState>().main_window = Some(handle)),
+        Ok(handle) => cx.update(|cx| {
+            cx.global_mut::<AppState>().main_window = Some(handle);
+            with_library(then, cx);
+        }),
         Err(e) => log::error!("couldn't open the main window: {e}"),
     })
     .detach();

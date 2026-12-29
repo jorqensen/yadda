@@ -1,14 +1,16 @@
 //! All Win32 code: text injection, focus, clipboard, caret, hotkey, tray, edge tab,
-//! autostart and the pipe for AI apps.
+//! autostart, downloads and the pipe for AI apps.
 
 mod apps;
 mod autostart;
 mod caret;
 pub mod clipboard;
+mod crypto;
 mod dialog;
 mod edge_tab;
 mod focus;
 mod hotkey;
+mod http;
 mod inject;
 mod input;
 mod pipe;
@@ -22,10 +24,12 @@ mod time;
 pub use apps::{HotkeyScope, running_apps};
 pub use autostart::set_autostart;
 pub use caret::{CaretLookup, CaretPos, CaretSource, Rect, locate_caret};
+pub use crypto::{sha256, verify};
 pub use dialog::show_error;
 pub use edge_tab::{Edge, EdgeTab, TabEvent, TabPlace, TabShape, TabSpot, TabStyle};
 pub use focus::Target;
 pub use hotkey::{Hotkey, HotkeyError};
+pub use http::download;
 pub use inject::{InjectError, Options, Strategy, insert};
 pub use input::INJECTED_TAG;
 pub use pipe::{AI_PIPE, Pipe, PipeServer};

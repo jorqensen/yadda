@@ -39,6 +39,7 @@ use crate::settings::{
 use crate::state::{self, AppState, SetHotkeyError};
 use crate::store::Store;
 use crate::store::share::Selection;
+use crate::update::{Busy, Updates};
 
 type Fonts = SelectState<SearchableVec<SharedString>>;
 
@@ -114,6 +115,7 @@ impl Drop for Suspended {
 pub struct SettingsView {
     store: Entity<Store>,
     backups: Entity<Backups>,
+    updates: Entity<Updates>,
     area: Area,
     recording: Option<Recording>,
     /// Result of the last hotkey change: (is_error, message).
@@ -129,9 +131,11 @@ impl SettingsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.global::<AppState>();
         let (store, backups) = (state.store.clone(), state.backups.clone());
+        let updates = state.updates.clone();
         let subscriptions = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.observe(&backups, |_, _, cx| cx.notify()),
+            cx.observe(&updates, |_, _, cx| cx.notify()),
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.stop_recording(cx);
@@ -141,6 +145,7 @@ impl SettingsView {
         Self {
             store,
             backups,
+            updates,
             area: Area::General,
             recording: None,
             hotkey_status: None,
@@ -148,6 +153,11 @@ impl SettingsView {
             erase_error: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Opens the page with the updates.
+    pub fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_area(Area::About, window, cx);
     }
 
     fn open_area(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
@@ -325,7 +335,7 @@ impl SettingsView {
     }
 
     /// The app's icon, name and version, then updates and the log.
-    fn about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn about(&self, settings: &Settings, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
         let (muted, fill, border) = (theme.muted_foreground, theme.muted, theme.border);
         let badge = || {
@@ -408,7 +418,7 @@ impl SettingsView {
             h_flex().gap_1().child(clear).child(open),
             cx,
         );
-        let [check, automatic] = updates(cx);
+        let [check, automatic] = updates(&self.updates, settings, cx);
         vec![
             top.into_any_element(),
             group(vec![check, automatic, log]).into_any_element(),
@@ -1335,31 +1345,66 @@ fn theme_tile(
         )
 }
 
-/// Checking for a newer version, now and by itself.
-// TODO: none of it works yet; the controls only say so.
-fn updates(cx: &App) -> [AnyElement; 2] {
-    let check = Button::new("check-for-updates")
-        .label("Check")
-        .outline()
+/// Finding a newer version and installing it, and doing the first by itself.
+fn updates(updates: &Entity<Updates>, settings: &Settings, cx: &App) -> [AnyElement; 2] {
+    let state = updates.read(cx);
+    let (name, text) = match (state.available(), state.checked()) {
+        (Some(release), _) => (
+            "Update available",
+            match state.busy() {
+                Some(Busy::Downloading) => format!("Downloading version {}…", release.version),
+                _ => format!("Version {}", release.version),
+            },
+        ),
+        (None, _) if state.busy().is_some() => ("Check for updates", "Checking…".to_owned()),
+        (None, Some(at)) => (
+            "Check for updates",
+            format!(
+                "You have the latest version. Last checked: {}",
+                when(at, yadda_win::local_now())
+            ),
+        ),
+        (None, None) => ("Check for updates", "Last checked: never".to_owned()),
+    };
+    let button = Button::new("update")
         .small()
-        .on_click(|_, window, cx| not_ready(window, cx));
+        .disabled(state.busy().is_some());
+    let entity = updates.clone();
+    let button = if state.available().is_some() {
+        let label = if state.is_installed() {
+            "Update and restart"
+        } else {
+            "Download"
+        };
+        button
+            .label(label)
+            .primary()
+            .on_click(move |_, _, cx| entity.update(cx, |u, cx| u.install(cx)))
+    } else {
+        button
+            .label("Check")
+            .outline()
+            .on_click(move |_, _, cx| entity.update(cx, |u, cx| u.check(cx)))
+    };
+    let text = state.error().map_or(text, str::to_owned);
+    let failed = state.error().is_some();
+
     let automatic = Switch::new("automatic-updates")
-        .checked(false)
-        .on_click(|_, window, cx| not_ready(window, cx));
+        .checked(settings.check_for_updates)
+        .on_click(|&checked, _, cx| {
+            let store = cx.global::<AppState>().store.clone();
+            change(&store, |s| s.check_for_updates = checked, cx);
+        });
     [
-        row("Check for updates", "Last checked: never", false, check, cx),
+        row(name, text, failed, button, cx),
         row(
             "Check for updates automatically",
-            "Notifies you when a new version is available.",
+            "Looks for a new version on GitHub once a day and notifies you.",
             false,
             automatic,
             cx,
         ),
     ]
-}
-
-fn not_ready(window: &mut Window, cx: &mut App) {
-    window.push_notification(Notification::info("Not available yet."), cx);
 }
 
 /// The app icon, laid out as in `branding/kit/icons/app-icon.svg`.
@@ -1558,7 +1603,7 @@ impl Render for SettingsView {
                 vec![self.backup(cx), self.import_export(cx), self.library(cx)],
             ),
             Area::Mcp => ("mcp", self.mcp(&settings, cx)),
-            Area::About => ("about", self.about(cx)),
+            Area::About => ("about", self.about(&settings, cx)),
         };
         let title = div()
             .text_xl()
