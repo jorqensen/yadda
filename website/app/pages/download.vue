@@ -31,7 +31,7 @@ useSeoMeta({ title: 'Download', description: 'Get Yadda for Windows.' })
             Portable
           </dt>
           <dd class="text-muted">
-            One file that keeps its snippets next to it, for a USB stick or a locked-down PC
+            A zip that keeps its snippets in its own folder, for a USB stick or a locked-down PC
           </dd>
         </div>
       </dl>

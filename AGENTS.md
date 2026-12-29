@@ -20,6 +20,7 @@ crates/
   win/    yadda-win    All Win32: injection, focus, caret, hotkey, tray, edge tab, screens, popups.
   mcp/    yadda-mcp    `yadda-mcp.exe`, which AI apps start: passes messages between them and Yadda.
   app/    yadda-app    The binary: store, settings and the UI (`src/ui`).
+installer/             `package.ps1` builds the installer (Inno Setup, per user) and the portable zip.
 ```
 
 Module docs (`//!`) explain each part; read those first.
@@ -96,7 +97,7 @@ task asks for the change. Add to the list when something new is saved, shared or
 | Backups | The `yadda-backups` folder and `yadda-{pc}-{time}.yadda` names. With others, old backups can't be restored or cleaned up. |
 | Exes | `yadda.exe` and `yadda-mcp.exe`, side by side, at a path that stays the same between versions: AI apps and "Start with Windows" have it saved. |
 | AI apps | The pipe's name and one message per line: an older `yadda-mcp.exe` may still be running after an update. Tool ids stay. A tool never gets to do more than what the user allowed: that's a new tool, which starts out off if it changes something. |
-| Names in Windows | The `Yadda` entry in the Run key and the `yadda-single-instance` mutex. |
+| Names in Windows | The `Yadda` entry in the Run key and the `yadda-single-instance` mutex. The installer's `AppId`: with another, an update installs a second Yadda. |
 
 `compat.rs` tests most of this with files from released versions, in `crates/app/fixtures`. **Never edit the files or
 expectations of a released version to make a test pass.** The ones for 0.1.0 may change until it's released.
@@ -122,4 +123,4 @@ Before every release:
 
 ## Not done yet
 
-Installer and portable build, code signing, syncing, and scripting.
+The release workflow, checking for updates, code signing, syncing, and scripting.

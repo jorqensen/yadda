@@ -1,0 +1,3 @@
+# Puts Microsoft's C runtime in the exes. Otherwise they need VCRUNTIME140.dll, which not every PC has.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
