@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "folders": [
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "Privat æøå"
+    }
+  ],
+  "snippets": [
+    {
+      "id": "00000000-0000-4000-8000-000000000014",
+      "name": "Conditions",
+      "body": "Hi {{name}}{{#if vip}}, thanks for being a VIP{{/if}}!\n\n{{#if size = \"Large\"}}\nBig\n{{#elif size = \"Medium\"}}\nMiddle\n{{#else}}\nLittle\n{{/if}}\n\n{{#if contains(extras, \"B\")}}With B{{/if}}\n\n{{#if not isempty(name)}}Named{{/if}}",
+      "folder": "00000000-0000-4000-8000-000000000002",
+      "options": [
+        "{{vip:toggle label=\"VIP\" default=yes}}",
+        "{{size:select label=\"Size\" options=\"Small|Medium|Large\" insert=no}}",
+        "{{extras:multi label=\"Extras\" options=\"A|B\" insert=no}}"
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000015",
+      "name": "Languages",
+      "body": "Hello {{name}}",
+      "folder": "00000000-0000-4000-8000-000000000002",
+      "language": "English",
+      "translations": [
+        {
+          "language": "Dansk",
+          "body": "Hej {{navn label=\"Navn\"}}{{#if ps}} PS{{/if}}",
+          "options": [
+            "{{ps:toggle label=\"P.S.\"}}"
+          ]
+        },
+        {
+          "language": "Deutsch",
+          "body": "Hallo"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "hotkey": "Ctrl+Alt+F9",
+  "hotkey_mode": "except",
+  "hotkey_only_in": [
+    "chrome.exe"
+  ],
+  "hotkey_except_in": [
+    "code.exe",
+    "outlook.exe"
+  ],
+  "edge_tab": true,
+  "edge_tab_look": "button",
+  "edge_tab_edge": "left",
+  "edge_tab_along": 250,
+  "edge_tab_screen": "screen-2",
+  "theme": "dark",
+  "light_theme": "rose-pine-dawn",
+  "dark_theme": "nord",
+  "accent": "green",
+  "font": "Arial",
+  "text_size": "large",
+  "animations": "off",
+  "library_view": "list",
+  "search_position": "caret",
+  "search_results": 8,
+  "form_position": "caret",
+  "form_always_on_top": true,
+  "insert_method": "auto",
+  "start_with_windows": true,
+  "preferred_language": "Dansk",
+  "backup_places": [
+    {
+      "kind": "folder",
+      "path": "D:\\Backups\\yadda-backups"
+    }
+  ],
+  "ai": true,
+  "ai_tools": [
+    "search_snippets",
+    "create_snippet"
+  ]
+}

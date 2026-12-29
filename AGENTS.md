@@ -80,6 +80,36 @@ Module docs (`//!`) explain each part; read those first.
 - Many apps don't report their caret. The order is `GetGUIThreadInfo`, UI Automation, then the mouse. UI Automation
   slows Chrome down, so it's only asked when a form needs it, off the UI thread.
 
+## What an update must not break
+
+Users update without reading anything, and can't undo it. From 0.1.0 on, these are promises: things that people's files,
+other apps or Windows already refer to. **Before changing one, stop and tell the user what would break**, even when the
+task asks for the change. Add to the list when something new is saved, shared or used from outside.
+
+| What | The rule |
+| --- | --- |
+| `snippets.json` and `.yadda` files | Every older file loads in full, forever: people keep and share them. Never rename, remove or reuse a field without converting the old one when loading. Raise `LIBRARY_VERSION` when an older Yadda would misread or drop something, new kinds of tags included. |
+| Snippet text (`{{…}}`) | What's saved inserts the same text as before, spaces and blank lines included. Nothing that parsed becomes an error. |
+| `settings.json` | A renamed setting or value, or a new type for one, is converted when loading; otherwise it's silently reset. The same goes for theme ids, hotkey names (`Ctrl+Shift+F10`) and kinds of backup places. |
+| Default settings | A new default also changes it for everyone who never changed a setting. Only on purpose. |
+| Data folder | `%APPDATA%\Yadda`, or `data` beside the exe with a file named `portable`. Updating, reinstalling and uninstalling leave both alone. |
+| Backups | The `yadda-backups` folder and `yadda-{pc}-{time}.yadda` names. With others, old backups can't be restored or cleaned up. |
+| Exes | `yadda.exe` and `yadda-mcp.exe`, side by side, at a path that stays the same between versions: AI apps and "Start with Windows" have it saved. |
+| AI apps | The pipe's name and one message per line: an older `yadda-mcp.exe` may still be running after an update. Tool ids stay. A tool never gets to do more than what the user allowed: that's a new tool, which starts out off if it changes something. |
+| Names in Windows | The `Yadda` entry in the Run key and the `yadda-single-instance` mutex. |
+
+`compat.rs` tests most of this with files from released versions, in `crates/app/fixtures`. **Never edit the files or
+expectations of a released version to make a test pass.** The ones for 0.1.0 may change until it's released.
+
+Before every release:
+
+- [ ] Go through the changes since the last tag with the table above.
+- [ ] If a format got something new: add a folder of fixtures for this version, and tests like those in `compat.rs`.
+- [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` pass.
+- [ ] Update from the last release with real data, installed and portable: snippets, settings, hotkey, "Start with
+      Windows", backups and a connected AI app still work.
+- [ ] Go back to the last release: it either works or says that the snippets are from a newer version. Nothing is lost.
+
 ## Working here
 
 - `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` must pass.

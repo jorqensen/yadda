@@ -2,6 +2,8 @@
 
 mod assets;
 mod backup;
+#[cfg(test)]
+mod compat;
 mod engine;
 mod id;
 mod logger;

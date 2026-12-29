@@ -116,7 +116,7 @@ impl Store {
 
     /// Adds each folder in the file as a new one, whole, and the snippets outside them to the
     /// top level. What's already in the library in full is skipped.
-    fn add_copies(&mut self, file: LibraryFile) -> Imported {
+    pub fn add_copies(&mut self, file: LibraryFile) -> Imported {
         let mut imported = Imported::default();
         // Only names we had before the import clash: two in the file may well be the same.
         let mut folder_names = Names::new(

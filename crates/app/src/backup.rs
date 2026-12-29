@@ -76,7 +76,7 @@ impl Backup {
     }
 
     /// `None` if it's not the name of a backup.
-    fn parse(file_name: &str) -> Option<Self> {
+    pub fn parse(file_name: &str) -> Option<Self> {
         let name = file_name.strip_prefix("yadda-")?.strip_suffix(".yadda")?;
         // The time has a fixed length, and the PC's name may have dashes.
         let split = name.len().checked_sub("2026-12-31_23-59-59".len())?;

@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "folders": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Work",
+      "edited": 1798500000002
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "Privat æøå"
+    }
+  ],
+  "snippets": [
+    {
+      "id": "00000000-0000-4000-8000-000000000010",
+      "name": "Plain",
+      "body": "Line 1\n\nÆøå 😀 \\{{not a field}} C:\\temp\\",
+      "edited": 1798500000000
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000011",
+      "name": "Fields",
+      "body": "{{first_name label=\"First name\"}} {{city default=\"Aarhus\"}}\n{{notes:multiline label=\"Notes\" default=\"a\\nb\"}}\n{{when:date label=\"When\" format=\"%A %e %B %Y\"}}\n{{size:select label=\"Size\" options=\"Small|Large\" default=\"Large\"}}\n{{extras:multi label=\"Extras\" options=\"A|B|C\" default=\"A|C\" separator=\" + \"}}\n{{first_name}}",
+      "folder": "00000000-0000-4000-8000-000000000001",
+      "edited": 1798500000001
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000012",
+      "name": "Changed on the way in",
+      "body": "{{name case=upper}} {{name trim=yes max=2 case=lower}} {{name case=title}}\n{{notes:multiline bullets=yes}}\n{{notes oneline=yes case=sentence}}\n{{day:date format=\"%d/%m/%Y\"}} {{day add=\"7 days\" format=\"%Y-%m-%d\"}}\n{{@clipboard trim=yes case=upper}}",
+      "folder": "00000000-0000-4000-8000-000000000001"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000013",
+      "name": "Built in",
+      "body": "{{@date}} {{@date format=\"%d/%m/%y\"}} {{@date add=\"2 workdays\"}} {{@time}} {{@time format=\"%I:%M %p\"}} {{@clipboard}}{{@cursor}}!",
+      "folder": "00000000-0000-4000-8000-000000000001"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000014",
+      "name": "Conditions",
+      "body": "Hi {{name}}{{#if vip}}, thanks for being a VIP{{/if}}!\n\n{{#if size = \"Large\"}}\nBig\n{{#elif size = \"Medium\"}}\nMiddle\n{{#else}}\nLittle\n{{/if}}\n\n{{#if contains(extras, \"B\")}}With B{{/if}}\n\n{{#if not isempty(name)}}Named{{/if}}",
+      "folder": "00000000-0000-4000-8000-000000000002",
+      "options": [
+        "{{vip:toggle label=\"VIP\" default=yes}}",
+        "{{size:select label=\"Size\" options=\"Small|Medium|Large\" insert=no}}",
+        "{{extras:multi label=\"Extras\" options=\"A|B\" insert=no}}"
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000015",
+      "name": "Languages",
+      "body": "Hello {{name}}",
+      "folder": "00000000-0000-4000-8000-000000000002",
+      "language": "English",
+      "translations": [
+        {
+          "language": "Dansk",
+          "body": "Hej {{navn label=\"Navn\"}}{{#if ps}} PS{{/if}}",
+          "options": [
+            "{{ps:toggle label=\"P.S.\"}}"
+          ]
+        },
+        {
+          "language": "Deutsch",
+          "body": "Hallo"
+        }
+      ]
+    }
+  ]
+}
