@@ -13,7 +13,7 @@ try {
     New-Item $files -ItemType Directory | Out-Null
     Copy-Item target\release\yadda.exe, target\release\yadda-mcp.exe $files
     Copy-Item LICENSE (Join-Path $files 'LICENSE.txt')
-    Copy-Item crates\app\assets\LICENSE-LUCIDE (Join-Path $files 'LICENSE-LUCIDE.txt')
+    & $PSScriptRoot\licenses.ps1 -Out (Join-Path $files 'THIRD-PARTY-LICENSES.txt')
 
     # In a folder of its own. Has no `data` folder, so unzipping a new version over it keeps the snippets.
     $portable = Join-Path $dist 'portable\Yadda'
