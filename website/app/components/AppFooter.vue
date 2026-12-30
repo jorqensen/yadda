@@ -5,7 +5,7 @@
     </template>
 
     <UNavigationMenu
-      :items="[...NAV_LINKS, { label: 'Download', to: '/download' }, { label: 'About', to: '/about' }, { label: 'GitHub', to: GITHUB_URL, target: '_blank' }]"
+      :items="[...NAV_LINKS, THEME_BUILDER_LINK, { label: 'Download', to: '/download' }, { label: 'About', to: '/about' }, { label: 'GitHub', to: GITHUB_URL, target: '_blank' }]"
       :external-icon="false"
       :ui="{ root: 'max-w-full', list: 'flex-wrap justify-center' }"
     />

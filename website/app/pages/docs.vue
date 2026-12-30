@@ -348,6 +348,9 @@ onBeforeUnmount(() => observer?.disconnect())
             <p>
               Pick a theme for light and dark mode, an accent color, a font and a text size.
             </p>
+            <p>
+              You can also make your own in the <NuxtLink to="/theme-builder">theme builder</NuxtLink>, or use one that someone sent you. Choose <b>Open folder</b> next to <b>Custom themes</b>, put the file in that folder and go back to Yadda. It’s in the list with the other themes.
+            </p>
             <h3>Spotlight</h3>
             <ul>
               <li><b>Open Spotlight</b> is the hotkey. Click it and press the keys you want. They need to include <UKbd value="Ctrl" />, <UKbd value="Alt" /> or <UKbd value="Win" />, unless you use a function key.</li>

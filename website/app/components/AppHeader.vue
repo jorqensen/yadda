@@ -1,3 +1,9 @@
+<script setup lang="ts">
+const themeBuilder = { ...THEME_BUILDER_LINK, badge: NEW_BADGE }
+// The menu only draws dividers when it's vertical.
+const divider = { item: 'relative ms-4 before:absolute before:-start-2 before:inset-y-4 before:w-px before:bg-ink/25' }
+</script>
+
 <template>
   <UHeader
     title="Yadda"
@@ -8,7 +14,7 @@
     </template>
 
     <UNavigationMenu
-      :items="NAV_LINKS"
+      :items="[...NAV_LINKS, { ...themeBuilder, ui: divider }]"
       :ui="{ link: 'text-ink hover:text-ink hover:before:bg-ink/10 before:bg-transparent data-active:before:bg-ink/10' }"
     />
 
@@ -32,7 +38,7 @@
 
     <template #body>
       <UNavigationMenu
-        :items="[...NAV_LINKS, { label: 'GitHub', to: GITHUB_URL, target: '_blank' }]"
+        :items="[[...NAV_LINKS, { label: 'GitHub', to: GITHUB_URL, target: '_blank' }], [themeBuilder]]"
         orientation="vertical"
         :ui="{ link: 'text-lg py-2.5' }"
       />

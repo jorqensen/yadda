@@ -76,5 +76,11 @@ const versions = computed(() => {
       label="Theme"
       :options="Object.keys(themes)"
     />
+    <ULink
+      to="/theme-builder"
+      class="justify-self-start font-semibold text-primary underline underline-offset-4"
+    >
+      Make your own theme
+    </ULink>
   </div>
 </template>
