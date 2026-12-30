@@ -5,4 +5,4 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
-yadda-win = { version = "0.1.0", path = "../win" }
+yadda-win = { version = "0.2.0", path = "../win" }

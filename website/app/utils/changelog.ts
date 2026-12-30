@@ -9,6 +9,14 @@ export interface Release {
 
 /** The newest first. */
 export const RELEASES: Release[] = [{
+  version: '0.2.0',
+  date: '30 December 2026',
+  summary: 'Make Yadda look the way you like.',
+  changes: [
+    { title: 'Custom themes', text: 'Add your own themes, for light mode, dark mode or both. A theme is one small file, so it’s easy to share.' },
+    { title: 'Theme builder', text: 'Pick the colors on this website and see how they look, or start from a theme you know. Then download the file.' }
+  ]
+}, {
   version: '0.1.0',
   date: '30 December 2026',
   summary: 'The first release. Everything here is new.',

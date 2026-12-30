@@ -1,0 +1,26 @@
+{
+  "name": "Fjord æøå",
+  "light": {
+    "background": "#F4F7F8",
+    "text": "#1d2b33",
+    "primary": "#2f6f8f",
+    "window": "#e4ecef",
+    "popup": "#fbfdfd",
+    "hover": "#e9eff1",
+    "selected": "#d3e0e5",
+    "border": "#cddadf",
+    "input_border": "#a9bcc4",
+    "muted_text": "#576a74",
+    "red": "#b83a3a",
+    "yellow": "#93690a",
+    "green": "#3c7a45",
+    "cyan": "#1f7d85",
+    "blue": "#2f6fae",
+    "purple": "#7552a8"
+  },
+  "dark": {
+    "background": "#14202a",
+    "text": "#dfe9ee",
+    "primary": "#6fb7d6"
+  }
+}

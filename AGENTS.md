@@ -48,8 +48,7 @@ Module docs (`//!`) explain each part; read those first.
 - **Data.** `snippets.json` and `settings.json`, in a `data` folder beside the exe if `portable.txt` is there,
   otherwise in `%APPDATA%\Yadda`. Copies of them go in `backups`. Snippet bodies are stored as `{{…}}` text. Ids are
   random UUIDs. The user's own color themes are JSON files in `themes`, read at the start and when the Appearance
-  settings are shown. The library's format stays version 1 until the first release; from then on, older files must keep
-  loading. A file that's newer or can't be read stops the start, so it's never saved over.
+  settings are shown. Older files of every kind must keep loading. A file that's newer or can't be read stops the start, so it's never saved over.
 - **Sharing.** A snippet, a folder or everything is exported to a `.yadda` file, in the same format as the library.
   Importing only adds copies, never into the user's own folders: names that clash get a number, and what's already
   there in full is skipped.
@@ -109,7 +108,7 @@ task asks for the change. Add to the list when something new is saved, shared or
 | Names in Windows | The `Yadda` entry in the Run key and the `yadda-single-instance` mutex. The installer's `AppId`: with another, an update installs a second Yadda. |
 
 `compat.rs` tests most of this with files from released versions, in `crates/app/fixtures`. **Never edit the files or
-expectations of a released version to make a test pass.** The ones for 0.1.0 may change until it's released.
+expectations of a released version to make a test pass.**
 
 Before every release:
 

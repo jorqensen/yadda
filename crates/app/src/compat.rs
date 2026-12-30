@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::{env, fs};
 
+use gpui_component::ThemeMode;
 use yadda_core::{Context, Date, DateTime, Value, Values, parse, with_options};
 
 use crate::backup::{Backup, Place};
@@ -17,11 +18,13 @@ use crate::settings::{
     Settings, TabEdge, TabLook, TextSize, ThemePref,
 };
 use crate::store::{SnippetRecord, Store, share};
-use crate::ui::palette::{self, DARK, LIGHT};
+use crate::themes::Themes;
+use crate::ui::palette::{self, DARK, LIGHT, Palette};
 
 const SNIPPETS_0_1_0: &str = include_str!("../fixtures/0.1.0/snippets.json");
 const SETTINGS_0_1_0: &str = include_str!("../fixtures/0.1.0/settings.json");
 const EXPORT_0_1_0: &str = include_str!("../fixtures/0.1.0/export.yadda");
+const THEME_0_2_0: &str = include_str!("../fixtures/0.2.0/theme.json");
 
 /// Starts Yadda's store with these files in the data folder.
 fn load(version: &str, snippets: &str, settings: &str) -> Store {
@@ -240,6 +243,61 @@ fn export_from_0_1_0() {
             snippet(original.snippets(), &ours.name).versions()
         );
     }
+}
+
+/// Every color of the light part is in the file. The dark part only has the three it needs.
+#[test]
+fn theme_from_0_2_0() {
+    let dir = env::temp_dir().join(format!("yadda-compat-theme-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("themes")).unwrap();
+    fs::write(dir.join("themes").join("Fjord.json"), THEME_0_2_0).unwrap();
+    let themes = Themes::load(&dir);
+    fs::remove_dir_all(&dir).unwrap();
+
+    let light = Palette {
+        id: "custom:fjord".into(),
+        name: "Fjord æøå".into(),
+        chrome: 0xe4ecef,
+        surface: 0xf4f7f8,
+        raised: 0xfbfdfd,
+        subtle: 0xe9eff1,
+        selected: 0xd3e0e5,
+        border: 0xcddadf,
+        strong_border: 0xa9bcc4,
+        muted_text: 0x576a74,
+        text: 0x1d2b33,
+        primary: 0x2f6f8f,
+        red: 0xb83a3a,
+        yellow: 0x93690a,
+        green: 0x3c7a45,
+        cyan: 0x1f7d85,
+        blue: 0x2f6fae,
+        purple: 0x7552a8,
+    };
+    let dark = Palette {
+        id: "custom:fjord".into(),
+        name: "Fjord æøå".into(),
+        chrome: 0x101a22,
+        surface: 0x14202a,
+        raised: 0x1a2630,
+        subtle: 0x202c36,
+        selected: 0x2e3a43,
+        border: 0x2c3842,
+        strong_border: 0x47525b,
+        muted_text: 0xa2adb3,
+        text: 0xdfe9ee,
+        primary: 0x6fb7d6,
+        red: 0xf87171,
+        yellow: 0xfacc15,
+        green: 0x4ade80,
+        cyan: 0x22d3ee,
+        blue: 0x60a5fa,
+        purple: 0xc084fc,
+    };
+    assert!(themes.errors.is_empty(), "{:?}", themes.errors);
+    assert_eq!(*themes.find(ThemeMode::Light, "custom:fjord"), light);
+    assert_eq!(*themes.find(ThemeMode::Dark, "custom:fjord"), dark);
 }
 
 /// What users' files and other apps refer to by name.

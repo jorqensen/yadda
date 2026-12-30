@@ -6606,7 +6606,7 @@ checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
 
 [[package]]
 name = "yadda-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui",
  "gpui-component",
@@ -6621,21 +6621,21 @@ dependencies = [
 
 [[package]]
 name = "yadda-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "regex",
 ]
 
 [[package]]
 name = "yadda-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "yadda-win",
 ]
 
 [[package]]
 name = "yadda-win"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "log",
  "windows 0.101.0",
