@@ -26,7 +26,7 @@ const themes = {
     dark: { background: '#1F2130', text: '#C0CAF5', accent: '#7AA2F7', selected: '#2F3549' }
   }
 }
-const theme = ref('Catppuccin')
+const theme = ref('Yadda')
 // Both are on the page, so it's right from the start in light and dark mode.
 const versions = computed(() => {
   const { light, dark } = themes[theme.value as keyof typeof themes]
