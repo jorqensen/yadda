@@ -634,10 +634,10 @@ mod tests {
             let mut all = store.snippets().iter();
             all.find(|s| s.name.starts_with(start)).unwrap()
         };
-        let several = named("Languages: Out");
+        let several = named("Out of office");
         assert!(with_text(several, "x", None).is_err());
-        let changed = with_text(several, "x", Some("dansk")).unwrap();
-        assert_eq!(changed[1].body, "x");
+        let changed = with_text(several, "x", Some("deutsch")).unwrap();
+        assert_eq!(changed[2].body, "x");
         assert_eq!(changed[0].body, several.body);
         let one = named("Shrug");
         assert_eq!(with_text(one, "x", None).unwrap()[0].body, "x");
