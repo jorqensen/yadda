@@ -18,7 +18,7 @@ try {
     # In a folder of its own. Has no `data` folder, so unzipping a new version over it keeps the snippets.
     $portable = Join-Path $dist 'portable\Yadda'
     Copy-Item $files $portable -Recurse -Container
-    New-Item (Join-Path $portable 'portable') -ItemType File | Out-Null
+    Copy-Item installer\portable.txt $portable
     Compress-Archive $portable (Join-Path $dist 'Yadda-Portable.zip')
 
     $iscc = @(

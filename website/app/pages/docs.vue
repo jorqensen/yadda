@@ -283,7 +283,7 @@ onBeforeUnmount(() => observer?.disconnect())
               Your snippets are stored on your own PC, in <code>%APPDATA%\Yadda</code>. To see the folder, go to <b>Settings → Storage</b> and choose <b>Open</b> next to <b>Data folder</b>. The snippets are in <code>snippets.json</code>, and the settings in <code>settings.json</code>.
             </p>
             <p>
-              The portable version keeps them in a folder named <code>data</code> next to the program instead.
+              The portable version keeps them in a folder named <code>data</code> next to the program instead. The file <code>portable.txt</code> tells it to, so leave that there.
             </p>
             <h3>Back up</h3>
             <p>

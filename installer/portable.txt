@@ -1,0 +1,3 @@
+This file makes Yadda portable: your snippets and settings are kept in the "data" folder next to yadda.exe.
+
+Don't delete it. Without it, Yadda looks for them in %APPDATA%\Yadda instead.

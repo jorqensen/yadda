@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-/// The `data` folder beside the exe if a file named `portable` is there, else `%APPDATA%\Yadda`.
+/// The `data` folder beside the exe if `portable.txt` is there, else `%APPDATA%\Yadda`.
 /// Falls back to the current directory if neither can be determined.
 pub fn data_dir() -> PathBuf {
     let exe_dir = env::current_exe()
@@ -18,7 +18,7 @@ pub fn data_dir() -> PathBuf {
 
 fn portable(exe_dir: &Path) -> Option<PathBuf> {
     exe_dir
-        .join("portable")
+        .join("portable.txt")
         .is_file()
         .then(|| exe_dir.join("data"))
 }
@@ -47,7 +47,7 @@ mod tests {
         let exe_dir = env::temp_dir().join(format!("yadda-portable-test-{}", std::process::id()));
         fs::create_dir_all(&exe_dir).unwrap();
         assert_eq!(portable(&exe_dir), None);
-        fs::write(exe_dir.join("portable"), "").unwrap();
+        fs::write(exe_dir.join("portable.txt"), "").unwrap();
         assert_eq!(portable(&exe_dir), Some(exe_dir.join("data")));
         fs::remove_dir_all(&exe_dir).unwrap();
     }

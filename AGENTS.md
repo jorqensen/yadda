@@ -43,7 +43,7 @@ Module docs (`//!`) explain each part; read those first.
   A new condition gets a checkbox of its own. There's no Apply: a valid change goes into the snippet right away. Texts
   that depend on something don't nest in what the editor makes.
 - **Edge tab.** Optional, off by default. Opens the search by mouse and never takes focus.
-- **Data.** `snippets.json` and `settings.json`, in a `data` folder beside the exe if a file named `portable` is there,
+- **Data.** `snippets.json` and `settings.json`, in a `data` folder beside the exe if `portable.txt` is there,
   otherwise in `%APPDATA%\Yadda`. Copies of them go in `backups`. Snippet bodies are stored as `{{…}}` text. Ids are
   random UUIDs. The library's format stays version 1 until the first release; from then on, older files must keep
   loading. A file that's newer or can't be read stops the start, so it's never saved over.
@@ -97,7 +97,7 @@ task asks for the change. Add to the list when something new is saved, shared or
 | Snippet text (`{{…}}`) | What's saved inserts the same text as before, spaces and blank lines included. Nothing that parsed becomes an error. |
 | `settings.json` | A renamed setting or value, or a new type for one, is converted when loading; otherwise it's silently reset. The same goes for theme ids, hotkey names (`Ctrl+Shift+F10`) and kinds of backup places. |
 | Default settings | A new default also changes it for everyone who never changed a setting. Only on purpose. |
-| Data folder | `%APPDATA%\Yadda`, or `data` beside the exe with a file named `portable`. Updating, reinstalling and uninstalling leave both alone. |
+| Data folder | `%APPDATA%\Yadda`, or `data` beside the exe with `portable.txt`. Updating, reinstalling and uninstalling leave both alone. |
 | Backups | The `yadda-backups` folder and `yadda-{pc}-{time}.yadda` names. With others, old backups can't be restored or cleaned up. |
 | Exes | `yadda.exe` and `yadda-mcp.exe`, side by side, at a path that stays the same between versions: AI apps and "Start with Windows" have it saved. |
 | AI apps | The pipe's name and one message per line: an older `yadda-mcp.exe` may still be running after an update. Tool ids stay. A tool never gets to do more than what the user allowed: that's a new tool, which starts out off if it changes something. |
