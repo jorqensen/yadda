@@ -22,6 +22,7 @@ crates/
   app/    yadda-app    The binary: store, settings and the UI (`src/ui`).
 installer/             `package.ps1` builds the installer (Inno Setup, per user) and the portable zip.
 .github/workflows/     `release.yml` builds a version when its tag (`v0.1.0`) is pushed, into a draft release.
+                       `website.yml` publishes `website/` to GitHub Pages when something in it changes on `main`.
 ```
 
 Module docs (`//!`) explain each part; read those first.
