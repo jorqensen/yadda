@@ -1,48 +1,63 @@
 <script setup lang="ts">
 useSeoMeta({ title: 'Download', description: 'Get Yadda for Windows.' })
+
+const downloads = [{
+  title: 'Installer',
+  description: 'The best choice for most people. Updates with a click.',
+  file: 'yadda-setup.exe',
+  to: INSTALLER_URL,
+  color: 'primary' as const
+}, {
+  title: 'Portable',
+  description: 'A zip that keeps its snippets in its own folder, for a USB stick or a locked-down PC.',
+  file: 'yadda-portable.zip',
+  to: PORTABLE_URL,
+  color: 'neutral' as const
+}]
 </script>
 
 <template>
   <div>
     <PageHero
       title="Download"
-      description="The first release isn’t out yet. The installer will be here when it is."
+      description="Free, for Windows 10 and 11, 64-bit."
     />
     <UContainer class="py-16 sm:py-20">
-      <dl class="max-w-3xl rounded-xl bg-panel px-6 sm:px-8 shadow-panel ring ring-default divide-y divide-default">
-        <div class="grid sm:grid-cols-[12rem_1fr] gap-x-8 gap-y-1 py-6">
-          <dt class="font-semibold">
-            Works on
-          </dt>
-          <dd class="text-muted">
-            Windows 10 and 11, 64-bit
-          </dd>
-        </div>
-        <div class="grid sm:grid-cols-[12rem_1fr] gap-x-8 gap-y-1 py-6">
-          <dt class="font-semibold">
-            Installer
-          </dt>
-          <dd class="text-muted">
-            The easiest way for most people
-          </dd>
-        </div>
-        <div class="grid sm:grid-cols-[12rem_1fr] gap-x-8 gap-y-1 py-6">
-          <dt class="font-semibold">
-            Portable
-          </dt>
-          <dd class="text-muted">
-            A zip that keeps its snippets in its own folder, for a USB stick or a locked-down PC
-          </dd>
-        </div>
-      </dl>
-      <UButton
-        :to="GITHUB_URL"
-        target="_blank"
-        label="Follow along on GitHub"
-        icon="i-simple-icons-github"
-        size="xl"
-        class="mt-10"
-      />
+      <div class="grid md:grid-cols-2 gap-6 max-w-4xl">
+        <section
+          v-for="download in downloads"
+          :key="download.title"
+          class="flex flex-col items-start rounded-xl bg-panel p-6 sm:p-8 shadow-panel ring ring-default"
+        >
+          <h2 class="headline text-3xl">
+            {{ download.title }}
+          </h2>
+          <p class="mt-3 mb-6 text-muted text-pretty">
+            {{ download.description }}
+          </p>
+          <UButton
+            :to="download.to"
+            external
+            :label="download.file"
+            icon="i-lucide-download"
+            size="xl"
+            :color="download.color"
+            class="mt-auto"
+          />
+        </section>
+      </div>
+      <div class="guide mt-12">
+        <h2>If Windows shows a warning</h2>
+        <p>
+          Windows may say that it protected your PC, because it doesn’t know who made Yadda. Choose <b>More info</b>, then <b>Run anyway</b>. <NuxtLink to="/docs#unknown-publisher">Why does it say that?</NuxtLink>
+        </p>
+        <p>
+          See the <NuxtLink to="/docs#install">docs</NuxtLink> for help with installing, and <a
+            :href="`${GITHUB_URL}/releases`"
+            target="_blank"
+          >GitHub</a> for older versions.
+        </p>
+      </div>
     </UContainer>
   </div>
 </template>

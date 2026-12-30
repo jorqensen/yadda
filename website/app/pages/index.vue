@@ -3,8 +3,8 @@ const promises = [{
   title: 'Watch you type',
   description: 'Yadda only reacts to its own hotkey. Everything else you press goes straight to your apps.'
 }, {
-  title: 'Phone home',
-  description: 'No tracking, no usage statistics and no account.'
+  title: 'Track you',
+  description: 'No usage statistics and no account. It only looks for a new version once a day, and you can turn that off.'
 }, {
   title: 'Lock up your snippets',
   description: 'They’re in a plain file on your own PC. Copy it, back it up or move it.'
@@ -31,48 +31,60 @@ const questions = [{
 <template>
   <div>
     <section class="light bg-yadda text-ink">
-      <UContainer class="pt-10 pb-4 sm:pt-14 sm:pb-6">
-        <div class="grid lg:grid-cols-[1fr_24rem] gap-x-12 gap-y-6 items-end">
-          <h1 class="headline text-[clamp(3.5rem,10vw,7.5rem)] leading-[0.92] tracking-[-0.035em]">
-            Stop typing it again.
-          </h1>
-          <div>
-            <p class="text-lg/7 text-pretty">
-              Yadda keeps the text you write over and over. Press a hotkey, find it, press Enter, and it’s in the app you were using.
-            </p>
-            <div class="mt-6 flex flex-wrap items-center gap-x-4 gap-y-3">
-              <UButton
-                to="/download"
-                label="Download for Windows"
-                color="neutral"
-                size="xl"
-              />
-              <span class="text-sm">Free. First release coming soon.</span>
-            </div>
-          </div>
+      <UContainer class="flex flex-col items-center pt-14 pb-14 sm:pt-20 sm:pb-16 text-center">
+        <h1 class="headline text-[clamp(2.75rem,7.2vw,5.75rem)] leading-[0.95] tracking-[-0.035em]">
+          <span class="sm:block">The text you write most,</span> <span class="sm:block">ready in any app</span>
+        </h1>
+        <p class="mt-6 sm:mt-8 max-w-xl text-lg/7 sm:text-xl/8 text-pretty">
+          Yadda is a snippet manager for Windows. Press a hotkey, type a few letters, and your text is in the app you were using.
+        </p>
+        <div class="mt-8 flex flex-wrap justify-center gap-3">
+          <UButton
+            to="/download"
+            label="Download for Windows"
+            icon="i-lucide-download"
+            color="neutral"
+            size="xl"
+            class="px-5 py-3"
+          />
+          <UButton
+            to="/features"
+            label="See the features"
+            color="neutral"
+            variant="ghost"
+            size="xl"
+            class="px-5 py-3 ring-2 ring-inset ring-ink hover:bg-ink/10 active:bg-ink/10"
+          />
         </div>
+        <p class="mt-4 text-sm">
+          Free and open source
+        </p>
       </UContainer>
     </section>
 
     <!-- Half on the yellow, half on the page. -->
-    <section class="relative pt-4">
-      <div class="absolute inset-x-0 top-0 h-112 bg-yadda" />
+    <section class="relative">
+      <div class="absolute inset-x-0 top-0 h-60 bg-yadda" />
       <UContainer class="relative">
-        <SearchDemo />
+        <SearchDemo class="max-w-5xl mx-auto" />
       </UContainer>
     </section>
 
     <section class="py-20 sm:py-28">
       <UContainer>
-        <div class="max-w-2xl mb-10 sm:mb-14">
+        <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4 mb-8 sm:mb-12">
           <h2 class="headline text-4xl sm:text-6xl">
-            Leave blanks for the parts that change
+            What it can do
           </h2>
-          <p class="mt-5 text-lg text-muted text-pretty">
-            A name, a date, a choice from a list. Yadda asks for them in a small form, then inserts the finished text. Try changing one.
-          </p>
+          <UButton
+            to="/features"
+            label="See all features"
+            color="neutral"
+            variant="outline"
+            size="lg"
+          />
         </div>
-        <BlanksDemo />
+        <FeatureTour />
       </UContainer>
     </section>
 
@@ -113,8 +125,11 @@ const questions = [{
     <section class="light bg-yadda text-ink py-16 sm:py-24">
       <UContainer class="flex items-center justify-between gap-12">
         <div>
-          <p class="headline text-5xl sm:text-7xl max-w-3xl">
-            For everything you’ve already typed.
+          <h2 class="headline text-4xl sm:text-6xl">
+            Get Yadda
+          </h2>
+          <p class="mt-4 text-lg">
+            For Windows 10 and 11, installed or portable.
           </p>
           <UButton
             to="/download"

@@ -12,8 +12,7 @@ useSeoMeta({ title: 'Changelog', description: 'What’s new in Yadda.' })
       <UChangelogVersions :indicator="false">
         <UChangelogVersion
           title="0.1.0"
-          description="The first release. Its changes are listed here when it’s out."
-          :badge="{ label: 'Not released yet', color: 'neutral', variant: 'outline' }"
+          description="The first release. Search and insert snippets with a hotkey, with forms, automatic and conditional text, several languages, folders, backups, themes and support for AI apps."
           :indicator="false"
           :ui="{ container: 'mx-0', title: 'text-2xl' }"
         />

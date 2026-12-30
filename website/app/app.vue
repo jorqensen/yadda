@@ -1,16 +1,15 @@
 <script setup lang="ts">
 useHead({
-  titleTemplate: title => title ? `${title} - Yadda` : 'Yadda: stop typing it again'
+  titleTemplate: title => title ? `${title} - Yadda` : 'Yadda: snippet manager for Windows'
 })
 
-const description = 'Yadda keeps the text you write over and over. Press a hotkey, search, press Enter, and it’s in the app you were using. Free and open source, for Windows.'
+const description = 'A snippet manager for Windows. Save the text you write often, and insert it in any app with a hotkey. Free and open source.'
 
 useSeoMeta({
   description,
   ogTitle: 'Yadda',
   ogDescription: description,
-  // Needs the full address once the site has a domain.
-  ogImage: '/og-image.png',
+  ogImage: `${SITE_URL}/og-image.png`,
   twitterCard: 'summary_large_image'
 })
 </script>

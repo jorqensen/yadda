@@ -1,12 +1,12 @@
 <script setup lang="ts">
-const name = ref('Anna')
+const name = ref('Maya')
 const order = ref('1042')
 const day = ref('Friday')
-const carrier = ref('GLS')
+const carrier = ref('DHL')
 const gift = ref(false)
 
 const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
-const carriers = ['PostNord', 'GLS', 'DAO', 'UPS']
+const carriers = ['DHL', 'FedEx', 'UPS']
 
 /** The message in pieces. The ones with a label come from the form. */
 const pieces = computed(() => [
@@ -29,7 +29,7 @@ const pieces = computed(() => [
   <div class="grid lg:grid-cols-12">
     <AppWindow
       title="Order shipped"
-      class="relative z-10 mx-4 sm:mx-8 lg:mx-0 lg:col-start-1 lg:col-end-6 lg:row-start-1 lg:mt-14 self-start"
+      class="relative z-10 mx-4 sm:mx-8 lg:mx-0 lg:col-start-1 lg:col-end-6 lg:row-start-1 lg:mt-10 self-start"
     >
       <form
         class="grid gap-5 p-5 sm:p-7"
@@ -78,7 +78,7 @@ const pieces = computed(() => [
 
     <p
       aria-live="polite"
-      class="-mt-6 lg:mt-0 lg:col-start-5 lg:col-end-13 lg:row-start-1 rounded-2xl bg-yadda text-ink px-5 pt-14 pb-8 sm:px-10 lg:py-14 lg:ps-[calc(12.5%+3rem)] lg:pe-12 lg:min-h-120 text-xl/9 sm:text-2xl/11 whitespace-pre-wrap"
+      class="-mt-6 lg:mt-0 lg:col-start-5 lg:col-end-13 lg:row-start-1 rounded-2xl bg-yadda text-ink px-5 pt-14 pb-8 sm:px-10 lg:py-14 lg:ps-[calc(12.5%+3rem)] lg:pe-8 lg:min-h-112 text-xl/9 whitespace-pre-wrap"
     >
       <template
         v-for="(piece, index) in pieces"
@@ -86,7 +86,7 @@ const pieces = computed(() => [
       >
         <mark
           v-if="piece.label"
-          class="rounded-md px-2 py-0.5 bg-paper text-ink"
+          class="rounded-md px-2 py-0.5 bg-panel text-default"
         >{{ piece.text || piece.label }}</mark><template v-else>
           {{ piece.text }}
         </template>
