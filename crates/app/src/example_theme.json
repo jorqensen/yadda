@@ -1,0 +1,43 @@
+{
+  "name": "My theme",
+  "light": {
+    "background": "#f5f6fa",
+    "text": "#1c2030",
+    "primary": "#3d63c9",
+
+    "window": "#e9ebf2",
+    "popup": "#fafbfd",
+    "hover": "#e8eaf1",
+    "selected": "#d9ddea",
+    "border": "#d8dbe6",
+    "input_border": "#bcc1d1",
+    "muted_text": "#5f6579",
+
+    "red": "#c9314f",
+    "yellow": "#a86f10",
+    "green": "#4c7f2a",
+    "cyan": "#1b7f9c",
+    "blue": "#3d63c9",
+    "purple": "#7c4fc4"
+  },
+  "dark": {
+    "background": "#12141c",
+    "text": "#e6e8f0",
+    "primary": "#7aa2f7",
+
+    "window": "#0d0f15",
+    "popup": "#181b25",
+    "hover": "#1e212d",
+    "selected": "#2b3040",
+    "border": "#262a38",
+    "input_border": "#3d4358",
+    "muted_text": "#9aa0b5",
+
+    "red": "#f7768e",
+    "yellow": "#e0af68",
+    "green": "#9ece6a",
+    "cyan": "#7dcfff",
+    "blue": "#7aa2f7",
+    "purple": "#bb9af7"
+  }
+}

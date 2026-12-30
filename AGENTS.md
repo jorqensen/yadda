@@ -47,7 +47,8 @@ Module docs (`//!`) explain each part; read those first.
 - **Edge tab.** Optional, off by default. Opens the search by mouse and never takes focus.
 - **Data.** `snippets.json` and `settings.json`, in a `data` folder beside the exe if `portable.txt` is there,
   otherwise in `%APPDATA%\Yadda`. Copies of them go in `backups`. Snippet bodies are stored as `{{…}}` text. Ids are
-  random UUIDs. The library's format stays version 1 until the first release; from then on, older files must keep
+  random UUIDs. The user's own color themes are JSON files in `themes`, read at the start and when the Appearance
+  settings are shown. The library's format stays version 1 until the first release; from then on, older files must keep
   loading. A file that's newer or can't be read stops the start, so it's never saved over.
 - **Sharing.** A snippet, a folder or everything is exported to a `.yadda` file, in the same format as the library.
   Importing only adds copies, never into the user's own folders: names that clash get a number, and what's already
@@ -99,6 +100,7 @@ task asks for the change. Add to the list when something new is saved, shared or
 | Snippet text (`{{…}}`) | What's saved inserts the same text as before, spaces and blank lines included. Nothing that parsed becomes an error. |
 | `settings.json` | A renamed setting or value, or a new type for one, is converted when loading; otherwise it's silently reset. The same goes for theme ids, hotkey names (`Ctrl+Shift+F10`) and kinds of backup places. |
 | Default settings | A new default also changes it for everyone who never changed a setting. Only on purpose. |
+| Theme files (`themes/*.json`) | Every older file loads and looks the same: people share them. Has a `light` part, a `dark` part or both. No new required fields, and unknown ones are ignored. A theme's id is `custom:` and the file's name. |
 | Data folder | `%APPDATA%\Yadda`, or `data` beside the exe with `portable.txt`. Updating, reinstalling and uninstalling leave both alone. |
 | Backups | The `yadda-backups` folder and `yadda-{pc}-{time}.yadda` names. With others, old backups can't be restored or cleaned up. |
 | Exes | `yadda.exe` and `yadda-mcp.exe`, side by side, at a path that stays the same between versions: AI apps and "Start with Windows" have it saved. |

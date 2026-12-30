@@ -13,6 +13,7 @@ mod settings;
 mod snippets;
 mod state;
 mod store;
+mod themes;
 mod ui;
 mod update;
 

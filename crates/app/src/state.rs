@@ -19,6 +19,7 @@ use crate::id::Id;
 use crate::mcp;
 use crate::settings::{Animations, Settings, ThemePref};
 use crate::store::Store;
+use crate::themes::Themes;
 use crate::ui::form::{self, Form};
 use crate::ui::library::{Library, Page};
 use crate::ui::main_window::MainWindow;
@@ -29,6 +30,8 @@ pub struct AppState {
     pub store: Entity<Store>,
     pub backups: Entity<Backups>,
     pub updates: Entity<Updates>,
+    /// The user's own color themes.
+    pub themes: Themes,
     pub engine: Sender<Command>,
     pub shell: Rc<Shell>,
     /// What the hotkey does: opens the search, or closes it if it's open.
@@ -57,10 +60,12 @@ impl AppState {
     ) {
         let backups = cx.new(|cx| Backups::new(store.clone(), cx));
         let updates = cx.new(|cx| Updates::new(store.clone(), cx));
+        let themes = load_themes(&store, cx);
         cx.set_global(Self {
             store,
             backups,
             updates,
+            themes,
             engine,
             shell,
             toggle_search,
@@ -342,19 +347,37 @@ pub fn open_form(request: form::Request, cx: &mut App) {
 const SYSTEM_FONT: &str = ".SystemUIFont";
 
 /// The theme in use. "System" follows Windows' app mode (light/dark).
-pub fn current_palette(cx: &App) -> (ThemeMode, &'static Palette) {
-    let settings = cx.global::<AppState>().store.read(cx).settings();
+pub fn current_palette(cx: &App) -> (ThemeMode, &Palette) {
+    let state = cx.global::<AppState>();
+    let settings = state.store.read(cx).settings();
     let mode = match settings.theme {
         ThemePref::System => ThemeMode::from(cx.window_appearance()),
         ThemePref::Light => ThemeMode::Light,
         ThemePref::Dark => ThemeMode::Dark,
     };
-    let palette = if mode.is_dark() {
-        palette::find(palette::DARK, &settings.dark_theme)
+    let id = if mode.is_dark() {
+        &settings.dark_theme
     } else {
-        palette::find(palette::LIGHT, &settings.light_theme)
+        &settings.light_theme
     };
-    (mode, palette)
+    (mode, state.themes.find(mode, id))
+}
+
+fn load_themes(store: &Entity<Store>, cx: &App) -> Themes {
+    let themes = Themes::load(store.read(cx).data_dir());
+    for e in &themes.errors {
+        log::warn!("couldn't load a theme: {e}");
+    }
+    themes
+}
+
+/// Reads the user's themes again, and applies what changed.
+pub fn reload_themes(cx: &mut App) {
+    let themes = load_themes(&cx.global::<AppState>().store, cx);
+    if themes != cx.global::<AppState>().themes {
+        cx.global_mut::<AppState>().themes = themes;
+        apply_appearance(cx);
+    }
 }
 
 /// Applies the appearance settings: theme, accent, font, text size and animations. The edge

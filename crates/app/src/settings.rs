@@ -41,7 +41,7 @@ pub struct Settings {
     pub edge_tab_screen: Option<String>,
     /// Light or dark; which themes those are is set below.
     pub theme: ThemePref,
-    /// Ids from `ui::palette`. An unknown one means the default.
+    /// Ids from `ui::palette`, or of the user's own `themes`. An unknown one means the default.
     pub light_theme: String,
     pub dark_theme: String,
     pub accent: Accent,

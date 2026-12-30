@@ -1,9 +1,11 @@
 //! The color themes. Ours has the brand's colors (`branding/kit/brand-guide.html`). The others are
 //! well-known palettes, mapped onto the same roles; where a palette has no tone for a role,
-//! it's mixed from its neighbors.
+//! it's mixed from its neighbors. The user's own themes come from `themes`.
+
+use std::borrow::Cow;
 
 use gpui::{Hsla, rgb};
-use gpui_component::ThemeConfig;
+use gpui_component::{ThemeConfig, ThemeMode};
 use serde_json::{Map, Value, json};
 
 use crate::settings::Accent;
@@ -18,10 +20,11 @@ pub const INK: u32 = 0x211a14;
 const AMBER: u32 = 0x8a5a00;
 
 /// A theme's colors, as 0xRRGGBB.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Palette {
     /// Stored in the settings, so it can't change.
-    pub id: &'static str,
-    pub name: &'static str,
+    pub id: Cow<'static, str>,
+    pub name: Cow<'static, str>,
     /// Title bar and the window around the card.
     pub chrome: u32,
     /// The card with the content.
@@ -71,8 +74,8 @@ impl Palette {
 pub const DARK: &[Palette] = &[
     // The brand's Ink, Cream, Sand and Yellow, with steps between.
     Palette {
-        id: DEFAULT,
-        name: "Default",
+        id: Cow::Borrowed(DEFAULT),
+        name: Cow::Borrowed("Default"),
         chrome: 0x211a14,
         surface: 0x261e17,
         raised: 0x2a221b,
@@ -91,8 +94,8 @@ pub const DARK: &[Palette] = &[
         purple: 0xc084fc,
     },
     Palette {
-        id: "catppuccin-mocha",
-        name: "Catppuccin Mocha",
+        id: Cow::Borrowed("catppuccin-mocha"),
+        name: Cow::Borrowed("Catppuccin Mocha"),
         chrome: 0x181825,
         surface: 0x1e1e2e,
         raised: 0x232335,
@@ -111,8 +114,8 @@ pub const DARK: &[Palette] = &[
         purple: 0xcba6f7,
     },
     Palette {
-        id: "dracula",
-        name: "Dracula",
+        id: Cow::Borrowed("dracula"),
+        name: Cow::Borrowed("Dracula"),
         chrome: 0x21222c,
         surface: 0x282a36,
         raised: 0x2d303e,
@@ -131,8 +134,8 @@ pub const DARK: &[Palette] = &[
         purple: 0xbd93f9,
     },
     Palette {
-        id: "everforest-dark",
-        name: "Everforest",
+        id: Cow::Borrowed("everforest-dark"),
+        name: Cow::Borrowed("Everforest"),
         chrome: 0x272e33,
         surface: 0x2d353b,
         raised: 0x333c43,
@@ -151,8 +154,8 @@ pub const DARK: &[Palette] = &[
         purple: 0xd699b6,
     },
     Palette {
-        id: "gruvbox-dark",
-        name: "Gruvbox",
+        id: Cow::Borrowed("gruvbox-dark"),
+        name: Cow::Borrowed("Gruvbox"),
         chrome: 0x1d2021,
         surface: 0x282828,
         raised: 0x2c2b2a,
@@ -171,8 +174,8 @@ pub const DARK: &[Palette] = &[
         purple: 0xd3869b,
     },
     Palette {
-        id: "nord",
-        name: "Nord",
+        id: Cow::Borrowed("nord"),
+        name: Cow::Borrowed("Nord"),
         chrome: 0x292e39,
         surface: 0x2e3440,
         raised: 0x343b49,
@@ -191,8 +194,8 @@ pub const DARK: &[Palette] = &[
         purple: 0xb48ead,
     },
     Palette {
-        id: "one-dark",
-        name: "One Dark",
+        id: Cow::Borrowed("one-dark"),
+        name: Cow::Borrowed("One Dark"),
         chrome: 0x21252b,
         surface: 0x282c34,
         raised: 0x2c313a,
@@ -211,8 +214,8 @@ pub const DARK: &[Palette] = &[
         purple: 0xc678dd,
     },
     Palette {
-        id: "rose-pine",
-        name: "Rosé Pine",
+        id: Cow::Borrowed("rose-pine"),
+        name: Cow::Borrowed("Rosé Pine"),
         chrome: 0x191724,
         surface: 0x1f1d2e,
         raised: 0x24213a,
@@ -231,8 +234,8 @@ pub const DARK: &[Palette] = &[
         purple: 0xc4a7e7,
     },
     Palette {
-        id: "solarized-dark",
-        name: "Solarized",
+        id: Cow::Borrowed("solarized-dark"),
+        name: Cow::Borrowed("Solarized"),
         chrome: 0x00252e,
         surface: 0x002b36,
         raised: 0x05323e,
@@ -251,8 +254,8 @@ pub const DARK: &[Palette] = &[
         purple: 0x6c71c4,
     },
     Palette {
-        id: "tokyo-night",
-        name: "Tokyo Night",
+        id: Cow::Borrowed("tokyo-night"),
+        name: Cow::Borrowed("Tokyo Night"),
         chrome: 0x16161e,
         surface: 0x1a1b26,
         raised: 0x1f2130,
@@ -275,8 +278,8 @@ pub const DARK: &[Palette] = &[
 pub const LIGHT: &[Palette] = &[
     // The brand's Cream, Ink and Yellow, with steps between. Nothing is pure white, which glares.
     Palette {
-        id: DEFAULT,
-        name: "Default",
+        id: Cow::Borrowed(DEFAULT),
+        name: Cow::Borrowed("Default"),
         chrome: 0xf3eadc,
         surface: 0xfbf6ee,
         raised: 0xfffcf7,
@@ -295,8 +298,8 @@ pub const LIGHT: &[Palette] = &[
         purple: 0x9333ea,
     },
     Palette {
-        id: "catppuccin-latte",
-        name: "Catppuccin Latte",
+        id: Cow::Borrowed("catppuccin-latte"),
+        name: Cow::Borrowed("Catppuccin Latte"),
         chrome: 0xe6e9ef,
         surface: 0xeff1f5,
         raised: 0xf3f5f8,
@@ -315,8 +318,8 @@ pub const LIGHT: &[Palette] = &[
         purple: 0x8839ef,
     },
     Palette {
-        id: "everforest-light",
-        name: "Everforest",
+        id: Cow::Borrowed("everforest-light"),
+        name: Cow::Borrowed("Everforest"),
         chrome: 0xefebd4,
         surface: 0xfdf6e3,
         raised: 0xfef9ea,
@@ -335,8 +338,8 @@ pub const LIGHT: &[Palette] = &[
         purple: 0xdf69ba,
     },
     Palette {
-        id: "gruvbox-light",
-        name: "Gruvbox",
+        id: Cow::Borrowed("gruvbox-light"),
+        name: Cow::Borrowed("Gruvbox"),
         chrome: 0xf2e5bc,
         surface: 0xfbf1c7,
         raised: 0xfcf4d2,
@@ -355,8 +358,8 @@ pub const LIGHT: &[Palette] = &[
         purple: 0x8f3f71,
     },
     Palette {
-        id: "one-light",
-        name: "One Light",
+        id: Cow::Borrowed("one-light"),
+        name: Cow::Borrowed("One Light"),
         chrome: 0xeaeaeb,
         surface: 0xfafafa,
         raised: 0xffffff,
@@ -375,8 +378,8 @@ pub const LIGHT: &[Palette] = &[
         purple: 0xa626a4,
     },
     Palette {
-        id: "rose-pine-dawn",
-        name: "Rosé Pine Dawn",
+        id: Cow::Borrowed("rose-pine-dawn"),
+        name: Cow::Borrowed("Rosé Pine Dawn"),
         chrome: 0xf2e9e1,
         surface: 0xfffaf3,
         raised: 0xfffcf8,
@@ -395,8 +398,8 @@ pub const LIGHT: &[Palette] = &[
         purple: 0x907aa9,
     },
     Palette {
-        id: "solarized-light",
-        name: "Solarized",
+        id: Cow::Borrowed("solarized-light"),
+        name: Cow::Borrowed("Solarized"),
         chrome: 0xeee8d5,
         surface: 0xfdf6e3,
         raised: 0xfef9ec,
@@ -415,8 +418,8 @@ pub const LIGHT: &[Palette] = &[
         purple: 0x6c71c4,
     },
     Palette {
-        id: "tokyo-night-day",
-        name: "Tokyo Night Day",
+        id: Cow::Borrowed("tokyo-night-day"),
+        name: Cow::Borrowed("Tokyo Night Day"),
         chrome: 0xd4d6e0,
         surface: 0xe1e2e7,
         raised: 0xe9e9ed,
@@ -435,6 +438,11 @@ pub const LIGHT: &[Palette] = &[
         purple: 0x9854f1,
     },
 ];
+
+/// The themes that come with Yadda.
+pub fn built_in(mode: ThemeMode) -> &'static [Palette] {
+    if mode.is_dark() { DARK } else { LIGHT }
+}
 
 /// The theme `id` among `themes`, or the default (the first) if there's no such theme.
 pub fn find(themes: &'static [Palette], id: &str) -> &'static Palette {
@@ -457,7 +465,7 @@ pub fn config(
     add_grays(&mut colors, palette);
     add_colors(&mut colors, palette);
     add_primary(&mut colors, palette, palette.accent(accent));
-    config["name"] = palette.name.into();
+    config["name"] = palette.name.as_ref().into();
     // Follows the theme's surface instead.
     if let Some(highlight) = config["highlight"].as_object_mut() {
         highlight.remove("editor.background");
@@ -618,7 +626,7 @@ fn contrast(a: u32, b: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_component::{Theme, ThemeMode};
+    use gpui_component::Theme;
     use std::rc::Rc;
 
     fn stock(mode: ThemeMode) -> ThemeConfig {

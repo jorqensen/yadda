@@ -39,6 +39,7 @@ use crate::settings::{
 use crate::state::{self, AppState, SetHotkeyError};
 use crate::store::Store;
 use crate::store::share::Selection;
+use crate::themes;
 use crate::update::{Busy, Updates};
 
 type Fonts = SelectState<SearchableVec<SharedString>>;
@@ -139,6 +140,10 @@ impl SettingsView {
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.stop_recording(cx);
+                } else if this.area == Area::Appearance {
+                    // The user may have been editing one of their themes.
+                    state::reload_themes(cx);
+                    cx.notify();
                 }
             }),
         ];
@@ -162,8 +167,11 @@ impl SettingsView {
 
     fn open_area(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         self.area = area;
-        if area == Area::Appearance && self.fonts.is_none() {
-            self.fonts = Some(self.list_fonts(window, cx));
+        if area == Area::Appearance {
+            state::reload_themes(cx);
+            if self.fonts.is_none() {
+                self.fonts = Some(self.list_fonts(window, cx));
+            }
         }
         if area == Area::Storage {
             self.backups.update(cx, |b, cx| b.refresh(cx));
@@ -785,9 +793,10 @@ impl SettingsView {
             cx,
         );
         let size = row("Text size", "", false, size_picker, cx);
+        let custom = self.custom_themes(cx);
         // The themes take the most room, so they come after everything else.
         let mut sections =
-            vec![group(vec![mode, accent, font, size, animations]).into_any_element()];
+            vec![group(vec![mode, accent, font, size, animations, custom]).into_any_element()];
         // Only the themes that can be in use.
         if settings.theme != ThemePref::Dark {
             sections.push(self.themes(ThemeMode::Light, &settings.light_theme, cx));
@@ -798,14 +807,40 @@ impl SettingsView {
         sections
     }
 
+    /// The folder with the user's own themes, and what's wrong with those that don't load.
+    fn custom_themes(&self, cx: &App) -> AnyElement {
+        let data_dir = self.store.read(cx).data_dir().to_owned();
+        let open_dir = Button::new("open-themes-dir")
+            .icon(AppIcon::FolderOpen)
+            .label("Open folder")
+            .outline()
+            .small()
+            .on_click(move |_, _, _| {
+                let opened = themes::create_folder(&data_dir)
+                    .and_then(|dir| std::process::Command::new("explorer").arg(dir).spawn());
+                if let Err(e) = opened {
+                    log::warn!("couldn't open the themes folder: {e}");
+                }
+            });
+        let errors = &cx.global::<AppState>().themes.errors;
+        let (text, failed) = if errors.is_empty() {
+            ("Each theme is a JSON file.".to_owned(), false)
+        } else {
+            (errors.join("\n"), true)
+        };
+        row("Custom themes", text, failed, open_dir, cx)
+    }
+
     /// A grid of the themes for `mode` to pick from, each drawn in its own colors.
     fn themes(&self, mode: ThemeMode, current: &str, cx: &App) -> AnyElement {
-        let (title, themes) = if mode.is_dark() {
-            ("Dark theme", palette::DARK)
+        let title = if mode.is_dark() {
+            "Dark theme"
         } else {
-            ("Light theme", palette::LIGHT)
+            "Light theme"
         };
-        let current = palette::find(themes, current).id;
+        let themes = &cx.global::<AppState>().themes;
+        let current = &themes.find(mode, current).id;
+        let all = palette::built_in(mode).iter().chain(themes.custom(mode));
         v_flex()
             .gap_4()
             .child(heading(title, cx))
@@ -814,13 +849,14 @@ impl SettingsView {
                     .grid()
                     .grid_cols(THEME_COLUMNS)
                     .gap_4()
-                    .children(themes.iter().map(|p| {
+                    .children(all.map(|p| {
                         let store = self.store.clone();
-                        theme_tile(title, p, p.id == current, cx).on_click(move |_, _, cx| {
+                        let id = p.id.to_string();
+                        theme_tile(title, p, p.id == *current, cx).on_click(move |_, _, cx| {
                             change_appearance(
                                 &store,
                                 |s| {
-                                    let id = p.id.to_owned();
+                                    let id = id.clone();
                                     if mode.is_dark() {
                                         s.dark_theme = id;
                                     } else {
@@ -1341,7 +1377,7 @@ fn theme_tile(
                 .text_xs()
                 .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
                 .when(!selected, |d| d.text_color(theme.muted_foreground))
-                .child(p.name),
+                .child(SharedString::from(p.name.to_string())),
         )
 }
 
