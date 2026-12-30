@@ -112,6 +112,8 @@ expectations of a released version to make a test pass.** The ones for 0.1.0 may
 Before every release:
 
 - [ ] The version in `Cargo.toml` is the tag's, and `Cargo.lock` has it too.
+- [ ] The website's changelog (`website/app/utils/changelog.ts`) has the version and its date, in words users
+      understand. Technical details go in the release on GitHub.
 - [ ] Go through the changes since the last tag with the table above.
 - [ ] If a format got something new: add a folder of fixtures for this version, and tests like those in `compat.rs`.
 - [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` pass.
