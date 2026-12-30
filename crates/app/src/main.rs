@@ -82,7 +82,6 @@ fn main() -> ExitCode {
     if store.settings().start_with_windows {
         // Refresh the entry in case the exe moved (portable mode).
         settings::apply_autostart(true);
-        settings::remove_old_autostart();
     }
 
     let (tx, rx) = mpsc::channel();

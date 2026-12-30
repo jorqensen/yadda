@@ -20,8 +20,6 @@ pub const DEFAULT_HOTKEY: Hotkey = Hotkey {
 
 /// Name of the "Start with Windows" entry in the Run key.
 pub const AUTOSTART_NAME: &str = "Yadda";
-/// From before the app was called Yadda.
-const OLD_AUTOSTART_NAME: &str = "snippets-rust";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -398,13 +396,6 @@ pub fn apply_autostart(enabled: bool) {
     };
     if let Err(e) = yadda_win::set_autostart(AUTOSTART_NAME, command.as_deref()) {
         log::error!("couldn't update autostart: {e}");
-    }
-}
-
-/// Removes the entry under the app's old name, which starts an exe that's gone.
-pub fn remove_old_autostart() {
-    if let Err(e) = yadda_win::set_autostart(OLD_AUTOSTART_NAME, None) {
-        log::error!("couldn't remove the old autostart entry: {e}");
     }
 }
 
