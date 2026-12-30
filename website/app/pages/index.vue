@@ -1,4 +1,20 @@
 <script setup lang="ts">
+useSeoMeta({
+  description: 'A free, open source snippet manager for Windows. Save the text you write often, and insert it in any app with a hotkey.'
+})
+
+useSchemaOrg([
+  defineSoftwareApp({
+    name: 'Yadda',
+    description: 'A snippet manager for Windows.',
+    applicationCategory: 'UtilitiesApplication',
+    operatingSystem: 'Windows 10, Windows 11',
+    url: SITE_URL,
+    downloadUrl: `${SITE_URL}/download/`,
+    offers: { price: 0, priceCurrency: 'USD' }
+  })
+])
+
 const promises = [{
   title: 'Watch you type',
   description: 'Yadda only reacts to its own hotkey. Everything else you press goes straight to your apps.'

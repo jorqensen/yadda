@@ -1,5 +1,5 @@
 <script setup lang="ts">
-useSeoMeta({ title: 'Download', description: 'Get Yadda for Windows.' })
+useSeoMeta({ title: 'Download', description: 'Download Yadda for Windows 10 and 11, free. Choose the installer, or a portable version that keeps everything in one folder.' })
 
 const downloads = [{
   title: 'Installer',

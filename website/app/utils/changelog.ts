@@ -10,6 +10,7 @@ export interface Release {
 /** The newest first. */
 export const RELEASES: Release[] = [{
   version: '0.1.0',
+  date: '30 December 2026',
   summary: 'The first release. Everything here is new.',
   changes: [
     { title: 'Search from any app', text: 'Press a hotkey, type a few letters and press Enter. Your text is inserted where you were writing.' },

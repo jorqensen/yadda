@@ -1,5 +1,5 @@
 <script setup lang="ts">
-useSeoMeta({ title: 'Docs', description: 'How to install Yadda, and write, insert, organize and back up snippets with it.' })
+useSeoMeta({ title: 'Docs', description: 'How to install Yadda on Windows, write snippets with forms and automatic text, insert them in any app, and back them up.' })
 
 const titles = {
   'install': 'Install Yadda',

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-useSeoMeta({ title: 'Changelog', description: 'What’s new in each version of Yadda.' })
+useSeoMeta({ title: 'Changelog', description: 'What’s new in each version of Yadda, the snippet manager for Windows.' })
 
 const items = RELEASES.map(release => ({
   ...release,

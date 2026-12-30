@@ -1,5 +1,5 @@
 <script setup lang="ts">
-useSeoMeta({ title: 'About', description: 'Who makes Yadda, and how.' })
+useSeoMeta({ title: 'About', description: 'Yadda is a free snippet manager for Windows, made by one developer and built primarily with AI.' })
 </script>
 
 <template>

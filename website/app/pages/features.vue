@@ -1,5 +1,5 @@
 <script setup lang="ts">
-useSeoMeta({ title: 'Features', description: 'What Yadda does, from forms and languages to themes and AI apps.' })
+useSeoMeta({ title: 'Features', description: 'Search from any app, fill in forms, keep snippets in several languages, and connect AI apps. See and try what Yadda does.' })
 
 const others = [{
   title: 'Folders',

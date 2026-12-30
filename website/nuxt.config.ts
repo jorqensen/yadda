@@ -2,7 +2,8 @@
 export default defineNuxtConfig({
   modules: [
     '@nuxt/eslint',
-    '@nuxt/ui'
+    '@nuxt/ui',
+    '@nuxtjs/seo'
   ],
 
   devtools: {
@@ -27,6 +28,16 @@ export default defineNuxtConfig({
 
   css: ['~/assets/css/main.css'],
 
+  // For the sitemap, robots.txt and the addresses search engines are told about.
+  site: {
+    url: 'https://yadda.jorqensen.cloud',
+    name: 'Yadda',
+    description: 'A snippet manager for Windows. Save the text you write often, and insert it in any app with a hotkey. Free and open source.',
+    defaultLocale: 'en',
+    // GitHub Pages sends /docs to /docs/.
+    trailingSlash: true
+  },
+
   ui: {
     // Our two fonts are local, so nothing is fetched from a font service.
     fonts: false,
@@ -49,6 +60,9 @@ export default defineNuxtConfig({
       routes: ['/']
     }
   },
+  aiReady: {
+    enabled: false
+  },
 
   eslint: {
     config: {
@@ -65,5 +79,13 @@ export default defineNuxtConfig({
     clientBundle: {
       scan: true
     }
+  },
+
+  // The parts of Nuxt SEO that a small static site has no use for. Every page shares one picture.
+  ogImage: {
+    enabled: false
+  },
+  skewProtection: {
+    enabled: false
   }
 })
