@@ -19,6 +19,12 @@ const palette = computed(() => toPalette(mode.value, colors.value))
 const problems = computed(() => contrastProblems(palette.value))
 const fileName = computed(() => themeFileName(theme.value.name))
 
+const examples = EXAMPLE_THEMES.map(example => ({
+  label: example.name,
+  versions: [example.light, example.dark].filter(version => !!version),
+  onSelect: () => start(example)
+}))
+
 const toast = useToast()
 const fileInput = useTemplateRef('fileInput')
 const downloaded = ref(false)
@@ -112,13 +118,6 @@ function goTo(color: ThemeColor) {
       <h1 class="headline text-xl">
         Theme builder
       </h1>
-      <UInput
-        v-model="theme.name"
-        aria-label="Name of the theme"
-        placeholder="Name"
-        maxlength="40"
-        class="max-sm:order-last max-sm:w-full sm:w-56 lg:ms-4"
-      />
       <div class="flex items-center gap-2 ms-auto">
         <UColorModeButton />
         <UButton
@@ -147,35 +146,44 @@ function goTo(color: ThemeColor) {
     <main class="flex flex-col lg:flex-row flex-1 min-h-0">
       <!-- Below the preview on small screens, where that would be out of sight. -->
       <div class="max-lg:order-last grid content-start gap-8 lg:w-96 shrink-0 lg:overflow-y-auto border-default lg:border-e p-5">
-        <section>
-          <h2 class="font-semibold">
-            Start from an example
-          </h2>
-          <div class="mt-3 grid grid-cols-3 gap-3">
-            <button
-              v-for="example in EXAMPLE_THEMES"
-              :key="example.name"
-              type="button"
-              class="min-w-0 cursor-pointer rounded-md text-start text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-              @click="start(example)"
-            >
-              <!-- Half light, half dark, or all of the one it has. -->
-              <span class="flex h-12 rounded-md ring ring-accented overflow-hidden">
+        <section class="grid gap-4">
+          <UFormField label="Name">
+            <UInput
+              v-model="theme.name"
+              maxlength="40"
+              class="w-full"
+            />
+          </UFormField>
+          <UDropdownMenu
+            :items="examples"
+            :content="{ align: 'start' }"
+            :ui="{ content: 'w-(--reka-dropdown-menu-trigger-width) max-h-96' }"
+          >
+            <UButton
+              label="Start from an example"
+              trailing-icon="i-lucide-chevron-down"
+              color="neutral"
+              variant="outline"
+              block
+              class="justify-between"
+            />
+            <!-- The background and main color of each version it has. -->
+            <template #item-leading="{ item }">
+              <span class="flex w-12 h-6 shrink-0 rounded-sm ring ring-accented overflow-hidden">
                 <span
-                  v-for="version in [example.light, example.dark].filter(version => !!version)"
+                  v-for="version in item.versions"
                   :key="version.background"
                   class="flex flex-1 items-center justify-center"
                   :style="{ backgroundColor: version.background }"
                 >
                   <span
-                    class="size-4 rounded-full"
+                    class="size-2.5 rounded-full"
                     :style="{ backgroundColor: version.primary }"
                   />
                 </span>
               </span>
-              <span class="block mt-1.5 truncate">{{ example.name }}</span>
-            </button>
-          </div>
+            </template>
+          </UDropdownMenu>
         </section>
 
         <section class="grid gap-4 border-t border-default pt-6">
