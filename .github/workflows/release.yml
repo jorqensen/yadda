@@ -1,0 +1,89 @@
+# Pushing a tag like v0.1.0 builds that version and puts it in a draft release. Users get it when the draft is
+# published. If something is wrong with it, delete the draft and the tag, and push the tag again.
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  check:
+    name: Check
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  build:
+    name: Build
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the version and the update key
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages.Where({ $_.name -eq 'yadda-app' }).version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) {
+              throw "The tag is $env:GITHUB_REF_NAME, but Cargo.toml says $version."
+          }
+          if (-not (Get-Item installer/update-key.pub).Length) {
+              throw 'installer/update-key.pub is empty, so this version could never be updated.'
+          }
+      - run: ./installer/package.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: |
+            target/dist/Yadda-Setup.exe
+            target/dist/Yadda-Portable.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  # On its own, so the signing key is never on a machine that has run the code of our dependencies.
+  release:
+    name: Draft release
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - name: Sign latest.json
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          ./installer/manifest.ps1 `
+              -Version $env:GITHUB_REF_NAME.Substring(1) `
+              -Installer dist/Yadda-Setup.exe `
+              -Url "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/Yadda-Setup.exe" `
+              -Out dist/latest.json
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME dist/Yadda-Setup.exe dist/Yadda-Portable.zip dist/latest.json `
+              --draft --verify-tag --title "Yadda $($env:GITHUB_REF_NAME.Substring(1))" --notes ''

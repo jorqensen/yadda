@@ -21,6 +21,7 @@ crates/
   mcp/    yadda-mcp    `yadda-mcp.exe`, which AI apps start: passes messages between them and Yadda.
   app/    yadda-app    The binary: store, settings and the UI (`src/ui`).
 installer/             `package.ps1` builds the installer (Inno Setup, per user) and the portable zip.
+.github/workflows/     `release.yml` builds a version when its tag (`v0.1.0`) is pushed, into a draft release.
 ```
 
 Module docs (`//!`) explain each part; read those first.
@@ -109,6 +110,7 @@ expectations of a released version to make a test pass.** The ones for 0.1.0 may
 
 Before every release:
 
+- [ ] The version in `Cargo.toml` is the tag's, and `Cargo.lock` has it too.
 - [ ] Go through the changes since the last tag with the table above.
 - [ ] If a format got something new: add a folder of fixtures for this version, and tests like those in `compat.rs`.
 - [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` pass.
@@ -128,4 +130,4 @@ Before every release:
 
 ## Not done yet
 
-The release workflow, the real key for updates (`installer/update-key.pub` is empty, so none are accepted), code signing, syncing, and scripting.
+Code signing, syncing, and scripting.
