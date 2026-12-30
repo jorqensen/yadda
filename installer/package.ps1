@@ -19,7 +19,7 @@ try {
     $portable = Join-Path $dist 'portable\Yadda'
     Copy-Item $files $portable -Recurse -Container
     Copy-Item installer\portable.txt $portable
-    Compress-Archive $portable (Join-Path $dist 'Yadda-Portable.zip')
+    Compress-Archive $portable (Join-Path $dist 'yadda-portable.zip')
 
     $iscc = @(
         (Get-Command iscc -ErrorAction Ignore).Source

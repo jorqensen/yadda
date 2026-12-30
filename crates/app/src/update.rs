@@ -93,7 +93,7 @@ fn fetch(release: &Release, dir: &Path) -> io::Result<PathBuf> {
         return Err(io::Error::other("the installer isn't the one we released"));
     }
     fs::create_dir_all(dir)?;
-    let path = dir.join("Yadda-Setup.exe");
+    let path = dir.join("yadda-setup.exe");
     fs::write(&path, installer)?;
     Ok(path)
 }

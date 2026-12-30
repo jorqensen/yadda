@@ -24,7 +24,7 @@ SetupIconFile=..\branding\kit\icons\yadda.ico
 UninstallDisplayIcon={app}\yadda.exe
 Compression=lzma2/max
 SolidCompression=yes
-OutputBaseFilename=Yadda-Setup
+OutputBaseFilename=yadda-setup
 
 [Files]
 Source: "{#Files}\*"; DestDir: "{app}"; Flags: ignoreversion

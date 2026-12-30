@@ -51,8 +51,8 @@ jobs:
         with:
           name: dist
           path: |
-            target/dist/Yadda-Setup.exe
-            target/dist/Yadda-Portable.zip
+            target/dist/yadda-setup.exe
+            target/dist/yadda-portable.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -78,12 +78,12 @@ jobs:
         run: |
           ./installer/manifest.ps1 `
               -Version $env:GITHUB_REF_NAME.Substring(1) `
-              -Installer dist/Yadda-Setup.exe `
-              -Url "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/Yadda-Setup.exe" `
+              -Installer dist/yadda-setup.exe `
+              -Url "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/yadda-setup.exe" `
               -Out dist/latest.json
       - name: Make the draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME dist/Yadda-Setup.exe dist/Yadda-Portable.zip dist/latest.json `
+          gh release create $env:GITHUB_REF_NAME dist/yadda-setup.exe dist/yadda-portable.zip dist/latest.json `
               --draft --verify-tag --title "Yadda $($env:GITHUB_REF_NAME.Substring(1))" --notes ''
