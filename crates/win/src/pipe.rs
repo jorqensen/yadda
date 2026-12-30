@@ -37,9 +37,6 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{Error, HSTRING, PWSTR, Result};
 
-/// The pipe between Yadda and `yadda-mcp.exe`.
-pub const AI_PIPE: &str = "yadda-ai";
-
 const BUFFER_SIZE: u32 = 16 * 1024;
 /// Far more than any snippet; a longer message ends the connection.
 const MAX_MESSAGE: u64 = 8 * 1024 * 1024;

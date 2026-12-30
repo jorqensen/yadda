@@ -28,7 +28,7 @@ use gpui::{
     WindowOptions, prelude::*, px, size,
 };
 use gpui_component::Root;
-use yadda_win::{Shell, ShellEvent, TrayIcons};
+use yadda_win::{NAMES, Shell, ShellEvent, TrayIcons};
 
 use crate::engine::Command;
 use crate::state::AppState;
@@ -57,7 +57,7 @@ fn main() -> ExitCode {
         log::warn!("couldn't create the data dir: {e}");
     }
 
-    let instance = match yadda_win::single_instance("yadda-single-instance") {
+    let instance = match yadda_win::single_instance(NAMES.instance) {
         Ok(Some(guard)) => Some(guard),
         Ok(None) => {
             log::info!("already running; opening that one instead");
@@ -123,7 +123,7 @@ fn main() -> ExitCode {
     let shell = Shell::new(
         store.settings().hotkey(),
         store.settings().hotkey_scope(),
-        "Yadda",
+        NAMES.app,
         TRAY_ICONS,
         move |event| match event {
             ShellEvent::Hotkey => on_hotkey(),

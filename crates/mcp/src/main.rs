@@ -11,10 +11,10 @@ use std::process::{self, ExitCode};
 use std::sync::Arc;
 use std::thread;
 
-use yadda_win::{AI_PIPE, Pipe};
+use yadda_win::{NAMES, Pipe};
 
 fn main() -> ExitCode {
-    let pipe = match Pipe::connect(AI_PIPE) {
+    let pipe = match Pipe::connect(NAMES.ai_pipe) {
         Ok(pipe) => Arc::new(pipe),
         Err(e) => {
             eprintln!(

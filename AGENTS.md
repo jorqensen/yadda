@@ -127,6 +127,8 @@ Before every release:
 
 - `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` must pass.
 - Build with `--profile fast` day to day, and `--release` for shipping and measuring memory.
+- Every build but `--release` is "Yadda-Dev": its data is in `%APPDATA%\Yadda-Dev`, and it runs next to an installed
+  Yadda. A `--release` build uses the real data. The names are in `yadda-win`'s `names.rs`.
 - Unit test everything in `core`. For Win32 behaviour, give a short manual checklist in the summary.
 - After adding a window, thread or heavy dependency, measure memory: idle before first show, after a few uses, and
   ~30 s later. Report it.

@@ -18,9 +18,6 @@ pub const DEFAULT_HOTKEY: Hotkey = Hotkey {
     vk: 0x20, // VK_SPACE
 };
 
-/// Name of the "Start with Windows" entry in the Run key.
-pub const AUTOSTART_NAME: &str = "Yadda";
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -394,7 +391,7 @@ pub fn apply_autostart(enabled: bool) {
     } else {
         None
     };
-    if let Err(e) = yadda_win::set_autostart(AUTOSTART_NAME, command.as_deref()) {
+    if let Err(e) = yadda_win::set_autostart(yadda_win::NAMES.app, command.as_deref()) {
         log::error!("couldn't update autostart: {e}");
     }
 }

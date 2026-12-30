@@ -288,6 +288,9 @@ fn names_from_0_1_0() {
             "{id}"
         );
     }
-    assert_eq!(yadda_win::AI_PIPE, "yadda-ai");
+    let names = yadda_win::Names::RELEASE;
+    assert_eq!(names.app, "Yadda");
+    assert_eq!(names.instance, "yadda-single-instance");
+    assert_eq!(names.ai_pipe, "yadda-ai");
     assert!(Backup::parse("yadda-MY-PC-2026-12-31_23-59-59.yadda").is_some());
 }

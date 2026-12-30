@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_component::{Root, Theme, ThemeMode, ThemeRegistry};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use yadda_win::{EdgeTab, Hotkey, HotkeyError, Shell, ShellEvent, TabEvent, TabStyle};
+use yadda_win::{EdgeTab, Hotkey, HotkeyError, NAMES, Shell, ShellEvent, TabEvent, TabStyle};
 
 use crate::backup::Backups;
 use crate::engine::Command;
@@ -307,7 +307,7 @@ fn show_main_window(
         window_min_size: Some(size(px(720.), px(480.))),
         // We draw our own.
         titlebar: Some(TitlebarOptions {
-            title: Some("Yadda".into()),
+            title: Some(NAMES.app.into()),
             appears_transparent: true,
             ..Default::default()
         }),

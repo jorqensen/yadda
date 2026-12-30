@@ -15,7 +15,7 @@ use std::task::{Poll, Waker};
 
 use gpui::{App, Task};
 use serde_json::{Value, json};
-use yadda_win::{AI_PIPE, PipeServer};
+use yadda_win::{NAMES, PipeServer};
 
 pub use tools::TOOLS;
 
@@ -41,7 +41,7 @@ impl Server {
     pub fn start(cx: &mut App) -> io::Result<Self> {
         let requests = Arc::new(Requests::default());
         let from_pipe = requests.clone();
-        let pipe = PipeServer::start(AI_PIPE, move |message| {
+        let pipe = PipeServer::start(NAMES.ai_pipe, move |message| {
             answer(message, |tool, args| from_pipe.ask(tool, args))
         })?;
         let to_do = requests.clone();

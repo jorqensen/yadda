@@ -13,6 +13,7 @@ mod hotkey;
 mod http;
 mod inject;
 mod input;
+mod names;
 mod pipe;
 mod popup;
 mod process;
@@ -32,7 +33,8 @@ pub use hotkey::{Hotkey, HotkeyError};
 pub use http::download;
 pub use inject::{InjectError, Options, Strategy, insert};
 pub use input::INJECTED_TAG;
-pub use pipe::{AI_PIPE, Pipe, PipeServer};
+pub use names::{NAMES, Names};
+pub use pipe::{Pipe, PipeServer};
 pub use popup::{
     Spot, bring_to_front, hide_popup, resize_form, show_form, show_popup, window_rect,
 };

@@ -1,7 +1,10 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-/// The `data` folder beside the exe if `portable.txt` is there, else `%APPDATA%\Yadda`.
+use yadda_win::NAMES;
+
+/// The `data` folder beside the exe if `portable.txt` is there, else `%APPDATA%\Yadda`, or
+/// `Yadda-Dev` in a development build.
 /// Falls back to the current directory if neither can be determined.
 pub fn data_dir() -> PathBuf {
     let exe_dir = env::current_exe()
@@ -11,7 +14,7 @@ pub fn data_dir() -> PathBuf {
         return dir;
     }
     env::var_os("APPDATA")
-        .map(|appdata| Path::new(&appdata).join("Yadda"))
+        .map(|appdata| Path::new(&appdata).join(NAMES.app))
         .or(exe_dir)
         .unwrap_or_else(|| PathBuf::from("."))
 }

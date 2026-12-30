@@ -26,10 +26,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::apps::{ForegroundWatch, WindowApp, app_of};
-use crate::{Hotkey, HotkeyScope};
+use crate::{Hotkey, HotkeyScope, NAMES};
 
-/// The window's class, which a second Yadda finds it by.
-const CLASS: PCWSTR = w!("yadda-shell");
 const HOTKEY_ID: i32 = 1;
 const TRAY_ID: u32 = 1;
 const WM_TRAY: u32 = WM_APP + 1;
@@ -112,7 +110,7 @@ impl Shell {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
-            lpszClassName: CLASS,
+            lpszClassName: NAMES.shell_class,
             ..Default::default()
         };
         // Fails harmlessly if the class already exists.
@@ -120,7 +118,7 @@ impl Shell {
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW,
-                CLASS,
+                NAMES.shell_class,
                 w!("Yadda"),
                 WS_POPUP,
                 0,
@@ -516,7 +514,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
 /// Asks the Yadda that's already running to open its main window.
 pub fn open_running() -> Result<()> {
     unsafe {
-        let hwnd = FindWindowW(CLASS, None)?;
+        let hwnd = FindWindowW(NAMES.shell_class, None)?;
         let mut process = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut process));
         // The user just started us, so we may pass on the right to come to the front.
