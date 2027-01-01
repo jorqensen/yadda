@@ -8,7 +8,7 @@ useSeoMeta({ title: 'About', description: 'Yadda is a free snippet manager for W
       title="About"
       description="Who makes Yadda, and how."
     />
-    <UContainer class="py-12 sm:py-20">
+    <UContainer class="pt-10 pb-20 sm:pt-12 sm:pb-28">
       <div class="guide">
         <p>
           Yadda is a free snippet manager for Windows, made by one developer. The source code is open under the GPL license, and you can read all of it on <a

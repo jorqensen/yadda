@@ -25,14 +25,10 @@ const pieces = computed(() => [
 </script>
 
 <template>
-  <!-- The form sits on top of the text it fills in. -->
-  <div class="grid lg:grid-cols-12">
-    <AppWindow
-      title="Order shipped"
-      class="relative z-10 mx-4 sm:mx-8 lg:mx-0 lg:col-start-1 lg:col-end-6 lg:row-start-1 lg:mt-10 self-start"
-    >
+  <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
+    <AppWindow title="Order shipped">
       <form
-        class="grid gap-5 p-5 sm:p-7"
+        class="grid gap-4 p-5 sm:p-6"
         @submit.prevent
       >
         <UFormField label="First name">
@@ -50,7 +46,7 @@ const pieces = computed(() => [
             class="w-full"
           />
         </UFormField>
-        <div class="grid grid-cols-2 gap-5">
+        <div class="grid grid-cols-2 gap-4">
           <UFormField label="Ship day">
             <USelect
               v-model="day"
@@ -78,7 +74,7 @@ const pieces = computed(() => [
 
     <p
       aria-live="polite"
-      class="-mt-6 lg:mt-0 lg:col-start-5 lg:col-end-13 lg:row-start-1 rounded-2xl bg-yadda text-ink px-5 pt-14 pb-8 sm:px-10 lg:py-14 lg:ps-[calc(12.5%+3rem)] lg:pe-8 lg:min-h-112 text-xl/9 whitespace-pre-wrap"
+      class="rounded-lg bg-panel ring ring-default shadow-panel p-6 sm:p-8 text-lg/8 whitespace-pre-wrap"
     >
       <template
         v-for="(piece, index) in pieces"
@@ -86,7 +82,7 @@ const pieces = computed(() => [
       >
         <mark
           v-if="piece.label"
-          class="rounded-md px-2 py-0.5 bg-panel text-default"
+          class="rounded-md px-1.5 py-0.5 bg-yadda text-ink"
         >{{ piece.text || piece.label }}</mark><template v-else>
           {{ piece.text }}
         </template>

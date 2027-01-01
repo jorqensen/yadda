@@ -1,14 +1,20 @@
 <script setup lang="ts">
 defineProps<{ title: string, description: string }>()
+defineSlots<{ links?: () => unknown }>()
 </script>
 
 <template>
-  <div class="light bg-yadda text-ink">
-    <UContainer>
-      <UPageHeader
-        :title="title"
-        :description="description"
-      />
-    </UContainer>
-  </div>
+  <UContainer>
+    <UPageHeader
+      :title="title"
+      :description="description"
+    >
+      <template
+        v-if="$slots.links"
+        #links
+      >
+        <slot name="links" />
+      </template>
+    </UPageHeader>
+  </UContainer>
 </template>

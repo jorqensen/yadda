@@ -16,7 +16,18 @@ const current = computed(() => texts[language.value as keyof typeof texts])
       aria-live="polite"
       class="min-h-40 rounded-xl bg-panel ring ring-default shadow-panel px-6 py-8 sm:px-8 text-xl/9"
     >
-      {{ current.text }}
+      <AnimatePresence :initial="false">
+        <Motion
+          :key="language"
+          as="span"
+          :initial="{ opacity: 0, y: 8 }"
+          :animate="{ opacity: 1, y: 0 }"
+          :transition="{ duration: 0.25 }"
+          class="block"
+        >
+          {{ current.text }}
+        </Motion>
+      </AnimatePresence>
     </p>
     <OptionPicker
       v-model="language"

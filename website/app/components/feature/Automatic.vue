@@ -21,7 +21,7 @@ const dueDate = computed(() => {
 <template>
   <div class="grid gap-4">
     <p class="rounded-xl bg-panel ring ring-default shadow-panel px-6 py-8 sm:px-8 sm:py-10 text-xl/10">
-      Sent on <mark class="rounded-md bg-yadda text-ink px-2 py-0.5">{{ write(today) }}</mark>. Please pay by <mark class="rounded-md bg-yadda text-ink px-2 py-0.5">{{ dueDate }}</mark>.
+      Sent on <mark class="whitespace-nowrap rounded-md bg-yadda text-ink px-2 py-0.5">{{ write(today) }}</mark>. Please pay by <mark class="whitespace-nowrap rounded-md bg-yadda text-ink px-2 py-0.5">{{ dueDate }}</mark>.
     </p>
     <OptionPicker
       v-model="due"

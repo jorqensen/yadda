@@ -1,4 +1,8 @@
 <script setup lang="ts">
+// Forms take the whole width, and the rest are in pairs of about the same height.
+const ORDER: Feature['id'][] = ['forms', 'spotlight', 'edge-tab', 'hotkey', 'automatic', 'conditional', 'languages', 'themes', 'mcp']
+const features = ORDER.map(id => FEATURES.find(feature => feature.id === id)!)
+
 useSeoMeta({ title: 'Features', description: 'Search from any app, fill in forms, keep snippets in several languages, and connect AI apps. See and try what Yadda does.' })
 
 const others = [{
@@ -34,42 +38,22 @@ const others = [{
       title="Features"
       description="What Yadda does, and how it works. Try the demos."
     />
-    <UContainer class="py-16 sm:py-24">
-      <div class="grid gap-20 sm:gap-28">
-        <section
-          v-for="feature in FEATURES"
-          :id="feature.id"
+    <UContainer class="pb-20 sm:pb-28">
+      <div class="mt-10 sm:mt-12 grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
+        <RevealIn
+          v-for="feature in features"
           :key="feature.id"
-          class="grid lg:grid-cols-[24rem_minmax(0,1fr)] gap-x-14 gap-y-8 items-center scroll-mt-24"
+          :class="{ 'lg:col-span-2': feature.id === 'forms' }"
         >
-          <div>
-            <h2 class="headline text-3xl sm:text-4xl">
-              {{ feature.title }}
-            </h2>
-            <p class="mt-4 text-lg text-pretty">
-              {{ feature.summary }}
-            </p>
-            <ul class="mt-4 grid gap-2 list-disc ps-5 text-muted marker:text-dimmed">
-              <li
-                v-for="detail in feature.details"
-                :key="detail"
-              >
-                {{ detail }}
-              </li>
-            </ul>
-            <ULink
-              :to="`/docs#${feature.docs}`"
-              class="inline-block mt-5 font-semibold text-primary underline underline-offset-4"
-            >
-              {{ feature.title }} in the docs
-            </ULink>
-          </div>
-          <FeatureDemo :id="feature.id" />
-        </section>
+          <FeatureBlock
+            :feature="feature"
+            class="h-full"
+          />
+        </RevealIn>
       </div>
 
-      <section class="mt-20 sm:mt-28">
-        <h2 class="headline text-3xl sm:text-4xl">
+      <section class="mt-16 sm:mt-24">
+        <h2 class="headline text-3xl">
           And the rest
         </h2>
         <dl class="mt-8 grid sm:grid-cols-2 lg:grid-cols-3 gap-x-12 gap-y-8">
@@ -77,7 +61,7 @@ const others = [{
             v-for="other in others"
             :key="other.title"
           >
-            <dt class="text-lg font-semibold">
+            <dt class="font-semibold">
               <ULink
                 :to="`/docs#${other.docs}`"
                 class="text-primary underline underline-offset-4"
@@ -85,7 +69,7 @@ const others = [{
                 {{ other.title }}
               </ULink>
             </dt>
-            <dd class="mt-1 text-muted text-pretty">
+            <dd class="mt-1 text-sm text-muted text-pretty">
               {{ other.text }}
             </dd>
           </div>

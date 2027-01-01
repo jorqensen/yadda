@@ -1,6 +1,6 @@
 <!-- A small screen with a document open, to show where things appear. -->
 <template>
-  <div class="relative h-72 sm:h-80 rounded-xl bg-accented ring ring-accented overflow-hidden">
+  <div class="relative h-72 sm:h-80 rounded-xl bg-contrast dark:bg-accented overflow-hidden">
     <div
       aria-hidden="true"
       class="absolute inset-x-[12%] top-[10%] bottom-0 rounded-t-lg bg-panel p-6 sm:p-8"

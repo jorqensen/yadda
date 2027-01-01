@@ -1,6 +1,4 @@
-<!-- A page of its own, without the site's header and footer: the colors on the left and Yadda on the right. -->
 <script setup lang="ts">
-definePageMeta({ layout: false })
 useSeoMeta({ title: 'Theme builder', description: 'Make your own light and dark theme for Yadda, the snippet manager for Windows. Pick the colors, see how they look and download the file.' })
 
 const MODES = { Light: 'light', Dark: 'dark' } as const
@@ -19,11 +17,13 @@ const palette = computed(() => toPalette(mode.value, colors.value))
 const problems = computed(() => contrastProblems(palette.value))
 const fileName = computed(() => themeFileName(theme.value.name))
 
-const examples = EXAMPLE_THEMES.map(example => ({
-  label: example.name,
-  versions: [example.light, example.dark].filter(version => !!version),
-  onSelect: () => start(example)
+const examples = EXAMPLE_THEMES.map(theme => ({
+  theme,
+  versions: [theme.light, theme.dark].filter(version => !!version)
 }))
+
+const colorGroups = MORE_COLORS.map(({ title, colors }) => ({ label: title, value: title, colors }))
+const openGroups = ref<string[]>([])
 
 const toast = useToast()
 const fileInput = useTemplateRef('fileInput')
@@ -96,35 +96,33 @@ function download() {
 }
 
 /** Goes to a color that was clicked in the preview. */
-function goTo(color: ThemeColor) {
+async function goTo(color: ThemeColor) {
+  const group = colorGroups.find(({ colors }) => colors.includes(color))?.value
+  if (group && !openGroups.value.includes(group)) openGroups.value = [...openGroups.value, group]
+  // The group's colors are on the page one frame after it opens.
+  await nextTick()
+  await new Promise(requestAnimationFrame)
   const field = document.getElementById(`color-${color}`)
+  const opening = field?.closest('[data-slot=content]')?.getAnimations() ?? []
+  await Promise.allSettled(opening.map(({ finished }) => finished))
   field?.scrollIntoView({ block: 'center' })
   field?.focus({ preventScroll: true })
 }
 </script>
 
 <template>
-  <div class="flex flex-col min-h-dvh lg:h-dvh">
-    <header class="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-default bg-panel px-4 py-3">
-      <UButton
-        to="/"
-        icon="i-lucide-arrow-left"
-        label="Back to website"
-        color="neutral"
-        variant="ghost"
-        class="-ms-2"
-      />
-      <AppSymbol class="size-8 max-sm:hidden" />
-      <h1 class="headline text-xl">
-        Theme builder
-      </h1>
-      <div class="flex items-center gap-2 ms-auto">
-        <UColorModeButton />
+  <div>
+    <PageHero
+      title="Theme builder"
+      description="Pick the colors, see how they look, and save the file for Yadda."
+    >
+      <template #links>
         <UButton
           icon="i-lucide-folder-open"
-          label="Open"
+          label="Open a theme"
           color="neutral"
           variant="outline"
+          size="lg"
           @click="fileInput?.click()"
         />
         <input
@@ -137,142 +135,158 @@ function goTo(color: ThemeColor) {
         >
         <UButton
           icon="i-lucide-download"
-          label="Download"
+          label="Save theme"
+          color="neutral"
+          size="lg"
           @click="download"
         />
-      </div>
-    </header>
+      </template>
+    </PageHero>
 
-    <main class="flex flex-col lg:flex-row flex-1 min-h-0">
-      <!-- Below the preview on small screens, where that would be out of sight. -->
-      <div class="max-lg:order-last grid content-start gap-8 lg:w-96 shrink-0 lg:overflow-y-auto border-default lg:border-e p-5">
-        <section class="grid gap-4">
-          <UFormField label="Name">
-            <UInput
-              v-model="theme.name"
-              maxlength="40"
-              class="w-full"
-            />
-          </UFormField>
-          <UDropdownMenu
-            :items="examples"
-            :content="{ align: 'start' }"
-            :ui="{ content: 'w-(--reka-dropdown-menu-trigger-width) max-h-96' }"
+    <UContainer class="pt-8 pb-20 sm:pb-28">
+      <section aria-labelledby="examples-title">
+        <h2
+          id="examples-title"
+          class="text-sm font-semibold"
+        >
+          Start from an example
+        </h2>
+        <ul class="mt-1 -mx-1.5 flex gap-1 overflow-x-auto">
+          <li
+            v-for="{ theme: example, versions } in examples"
+            :key="example.name"
+            class="shrink-0"
           >
             <UButton
-              label="Start from an example"
-              trailing-icon="i-lucide-chevron-down"
               color="neutral"
-              variant="outline"
-              block
-              class="justify-between"
-            />
-            <!-- The background and main color of each version it has. -->
-            <template #item-leading="{ item }">
-              <span class="flex w-12 h-6 shrink-0 rounded-sm ring ring-accented overflow-hidden">
+              variant="ghost"
+              class="flex-col items-start gap-1.5 p-1.5"
+              @click="start(example)"
+            >
+              <!-- The background and main color of each version it has. -->
+              <span class="flex h-10 w-17 overflow-hidden rounded-md ring ring-accented">
                 <span
-                  v-for="version in item.versions"
+                  v-for="version in versions"
                   :key="version.background"
                   class="flex flex-1 items-center justify-center"
                   :style="{ backgroundColor: version.background }"
                 >
                   <span
-                    class="size-2.5 rounded-full"
+                    class="size-3.5 rounded-full"
                     :style="{ backgroundColor: version.primary }"
                   />
                 </span>
               </span>
-            </template>
-          </UDropdownMenu>
-        </section>
+              <span class="text-xs whitespace-nowrap">{{ example.name }}</span>
+            </UButton>
+          </li>
+        </ul>
+      </section>
 
-        <section class="grid gap-4 border-t border-default pt-6">
+      <div class="mt-5 flex flex-col lg:flex-row lg:items-start gap-4 sm:gap-5">
+        <!-- Below the preview on small screens, where that would be out of sight. -->
+        <div class="max-lg:order-last lg:w-80 shrink-0 rounded-3xl bg-muted p-5 sm:p-6">
+          <UFormField label="Name">
+            <UInput
+              v-model="theme.name"
+              maxlength="40"
+              size="lg"
+              class="w-full"
+            />
+          </UFormField>
+
           <OptionPicker
             v-model="picked"
             label="Version"
             :options="Object.keys(MODES)"
+            class="mt-6"
           />
           <!-- A theme needs at least one of them. -->
           <USwitch
             v-model="included[mode]"
             :label="`Include a ${mode} version`"
             :disabled="!included[other]"
+            class="mt-4"
           />
-        </section>
 
-        <template v-if="included[mode]">
-          <section class="grid gap-3">
-            <h2 class="font-semibold">
-              Main colors
-            </h2>
-            <ThemeColorField
-              v-for="color in MAIN_COLORS"
-              :id="`color-${color}`"
-              :key="color"
-              :label="COLOR_LABELS[color]"
-              :color="palette[color]"
-              @change="setColor(color, $event)"
-            />
-            <p class="text-sm text-muted">
-              The colors below are filled in for you. Change the ones you like.
-            </p>
-          </section>
-          <section
-            v-for="group in MORE_COLORS"
-            :key="group.title"
-            class="grid gap-3"
-          >
-            <h2 class="font-semibold">
-              {{ group.title }}
-            </h2>
-            <ThemeColorField
-              v-for="color in group.colors"
-              :id="`color-${color}`"
-              :key="color"
-              :label="COLOR_LABELS[color]"
-              :color="palette[color]"
-              :resettable="!!colors[color]"
-              @change="setColor(color, $event)"
-              @reset="resetColor(color)"
-            />
-          </section>
-        </template>
-      </div>
-
-      <div class="flex flex-1 min-w-0 lg:overflow-y-auto bg-muted p-5 sm:p-10">
-        <div class="w-full max-w-3xl m-auto">
-          <ThemePreview
-            :palette="palette"
-            :class="{ 'opacity-40 pointer-events-none': !included[mode] }"
-            @pick="goTo"
-          />
-          <p class="mt-6 text-center text-sm text-muted">
-            {{ included[mode] ? 'Click anything in the preview to find its color.' : `This theme has no ${mode} version.` }}
-          </p>
-          <div
-            v-if="included[mode] && problems.length"
-            role="status"
-            class="mt-6 rounded-lg bg-panel ring ring-default p-4 text-sm"
-          >
-            <p class="flex items-center gap-2 font-semibold">
-              <UIcon
-                name="i-lucide-triangle-alert"
-                class="size-4"
+          <template v-if="included[mode]">
+            <section class="mt-7 grid gap-3">
+              <h2 class="font-semibold">
+                Main colors
+              </h2>
+              <ThemeColorField
+                v-for="color in MAIN_COLORS"
+                :id="`color-${color}`"
+                :key="color"
+                :label="COLOR_LABELS[color]"
+                :color="palette[color]"
+                @change="setColor(color, $event)"
               />
-              Hard to read
+            </section>
+            <p class="mt-7 text-sm text-muted">
+              The other colors are filled in for you. Change the ones you like.
             </p>
-            <ul class="mt-1 list-disc ps-6 text-muted">
-              <li
-                v-for="problem in problems"
-                :key="problem"
-              >
-                {{ problem }}
-              </li>
-            </ul>
+            <UAccordion
+              v-model="openGroups"
+              type="multiple"
+              :items="colorGroups"
+              class="mt-1"
+              :ui="{ trigger: 'py-3.5', body: 'grid gap-3 px-1 pt-1' }"
+            >
+              <template #body="{ item }">
+                <ThemeColorField
+                  v-for="color in item.colors"
+                  :id="`color-${color}`"
+                  :key="color"
+                  :label="COLOR_LABELS[color]"
+                  :color="palette[color]"
+                  :resettable="!!colors[color]"
+                  @change="setColor(color, $event)"
+                  @reset="resetColor(color)"
+                />
+              </template>
+            </UAccordion>
+          </template>
+        </div>
+
+        <!-- Tinted with the theme's main color. Stays in view while the colors scroll. -->
+        <div
+          class="lg:sticky lg:top-20 flex-1 min-w-0 rounded-3xl px-4 py-8 sm:p-10"
+          :style="{ backgroundColor: `color-mix(in oklab, ${palette.primary} 30%, var(--ui-bg-muted))` }"
+        >
+          <div class="w-full max-w-2xl m-auto">
+            <ThemePreview
+              :palette="palette"
+              :class="{ 'opacity-40 pointer-events-none': !included[mode] }"
+              @pick="goTo"
+            />
+            <p class="mt-5 text-center text-sm">
+              {{ included[mode] ? 'Click anything in the preview to find its color.' : `This theme has no ${mode} version.` }}
+            </p>
+            <UAlert
+              v-if="included[mode] && problems.length"
+              role="status"
+              color="neutral"
+              variant="outline"
+              icon="i-lucide-triangle-alert"
+              title="Hard to read"
+              class="mt-5 bg-panel"
+            >
+              <template #description>
+                <ul class="list-disc ps-4">
+                  <li
+                    v-for="problem in problems"
+                    :key="problem"
+                  >
+                    {{ problem }}
+                  </li>
+                </ul>
+              </template>
+            </UAlert>
           </div>
         </div>
       </div>
-    </main>
+    </UContainer>
 
     <UModal
       v-model:open="downloaded"

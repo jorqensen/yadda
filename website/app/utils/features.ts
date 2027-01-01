@@ -1,14 +1,12 @@
 /** What Yadda can do, for the front page and the Features page. */
 export interface Feature {
-  id: 'spotlight' | 'forms' | 'automatic' | 'conditional' | 'languages' | 'themes' | 'edge-tab' | 'mcp'
+  id: 'spotlight' | 'hotkey' | 'forms' | 'automatic' | 'conditional' | 'languages' | 'themes' | 'edge-tab' | 'mcp'
   title: string
   summary: string
   /** More about it, on the Features page. */
   details: string[]
   /** Its topic in the docs. */
   docs: string
-  /** Only on the Features page. */
-  more?: boolean
 }
 
 export const FEATURES: Feature[] = [{
@@ -21,6 +19,15 @@ export const FEATURES: Feature[] = [{
     'Works in all apps, only in some, or in all except some.'
   ],
   docs: 'search'
+}, {
+  id: 'hotkey',
+  title: 'Your own hotkey',
+  summary: 'Open the search with the keys that suit you. A function key can do it alone.',
+  details: [
+    'Click the hotkey in the settings and press the keys you want.',
+    'Other keys go together with Ctrl, Alt or Win.'
+  ],
+  docs: 'settings'
 }, {
   id: 'forms',
   title: 'Forms and input',
@@ -49,8 +56,7 @@ export const FEATURES: Feature[] = [{
     'Highlight the text and choose what it depends on.',
     'Write a text for each choice in a dropdown.'
   ],
-  docs: 'conditional',
-  more: true
+  docs: 'conditional'
 }, {
   id: 'languages',
   title: 'Languages',

@@ -62,7 +62,7 @@ onBeforeUnmount(() => observer?.disconnect())
       title="Docs"
       description="How to use Yadda, from your first snippet to forms and backups."
     />
-    <UContainer class="py-12 sm:py-20">
+    <UContainer class="pt-10 pb-20 sm:pt-12 sm:pb-28">
       <div class="grid lg:grid-cols-[14rem_minmax(0,1fr)] gap-12">
         <!-- Folded on small screens, where the list would push the text far down. -->
         <details class="lg:hidden rounded-xl bg-panel ring ring-default px-4">
