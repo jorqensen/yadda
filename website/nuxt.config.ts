@@ -86,6 +86,10 @@ export default defineNuxtConfig({
   ogImage: {
     enabled: false
   },
+  seo: {
+    // Deprecated: the Open Graph tags cover it.
+    automaticTwitterTags: false
+  },
   skewProtection: {
     enabled: false
   }

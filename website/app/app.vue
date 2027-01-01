@@ -13,8 +13,7 @@ useSeoMeta({
   ogImage: `${SITE_URL}/og-image.png`,
   ogImageWidth: 1200,
   ogImageHeight: 630,
-  ogImageAlt: 'Yadda',
-  twitterCard: 'summary_large_image'
+  ogImageAlt: 'Yadda'
 })
 </script>
 
