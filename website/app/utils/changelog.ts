@@ -9,6 +9,16 @@ export interface Release {
 
 /** The newest first. */
 export const RELEASES: Release[] = [{
+  version: '0.2.1',
+  date: '1 January 2027',
+  summary: 'Inserting is more reliable, and Yadda tells you when it doesn’t work.',
+  changes: [
+    { title: 'Know why it didn’t work', text: 'If a snippet can’t be inserted, a notification tells you why.' },
+    { title: 'No accidental shortcuts', text: 'Yadda waits for you to let go of Shift, Ctrl, Alt and Win before it inserts. If you keep holding one, it stops and tells you.' },
+    { title: 'Your clipboard is safer', text: 'What you copied is put back in more cases, such as when another app is using the clipboard.' },
+    { title: 'Safer saving', text: 'Your snippets and settings are better protected if your PC suddenly loses power.' }
+  ]
+}, {
   version: '0.2.0',
   date: '30 December 2026',
   summary: 'Make Yadda look the way you like.',

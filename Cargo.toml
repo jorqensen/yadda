@@ -4,7 +4,7 @@ members = ["crates/app", "crates/core", "crates/mcp", "crates/win"]
 
 [workspace.package]
 edition = "2024"
-version = "0.2.0"
+version = "0.2.1"
 license = "GPL-3.0-or-later"
 
 # Less debug info, to save disk space: backtraces keep our line numbers, but debuggers can't show variables.
