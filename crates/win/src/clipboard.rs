@@ -80,9 +80,36 @@ impl Snapshot {
         Ok(Self { items })
     }
 
-    /// Puts the snapshot back. Formats that fail are logged and skipped.
-    pub fn restore(&self) -> Result<()> {
+    /// Replaces the clipboard with `text`, like [`set_text`], or leaves it as it was.
+    /// Returns the clipboard sequence number after the change.
+    pub fn replace(&self, text: &str) -> Result<u32> {
+        let open = Open::new()?;
+        if let Err(e) = write_text(text) {
+            // Still open, so nothing else can have been copied.
+            if let Err(e) = self.write() {
+                log::error!("couldn't put the clipboard back: {e}");
+            }
+            return Err(e);
+        }
+        // Closing the clipboard bumps the sequence number, so read it afterwards.
+        drop(open);
+        Ok(sequence_number())
+    }
+
+    /// Puts the snapshot back, unless the clipboard changed since `sequence`: returns false then.
+    /// An error means that nothing was changed, so it can be tried again.
+    pub fn restore(&self, sequence: u32) -> Result<bool> {
         let _open = Open::new()?;
+        // Checked while it's open, so nothing can be copied in between.
+        if sequence_number() != sequence {
+            return Ok(false);
+        }
+        self.write()?;
+        Ok(true)
+    }
+
+    /// Must be called while the clipboard is open. Formats that fail are logged and skipped.
+    fn write(&self) -> Result<()> {
         unsafe { EmptyClipboard() }?;
         for (format, bytes) in &self.items {
             if let Err(e) = set_bytes(*format, bytes) {
@@ -97,9 +124,13 @@ impl Snapshot {
 }
 
 /// Replaces the clipboard with `text`, hidden from clipboard history.
-/// Returns the clipboard sequence number after the change.
-pub fn set_text(text: &str) -> Result<u32> {
-    let open = Open::new()?;
+pub fn set_text(text: &str) -> Result<()> {
+    let _open = Open::new()?;
+    write_text(text)
+}
+
+/// Must be called while the clipboard is open.
+fn write_text(text: &str) -> Result<()> {
     unsafe { EmptyClipboard() }?;
     let bytes: Vec<u8> = text
         .encode_utf16()
@@ -108,9 +139,7 @@ pub fn set_text(text: &str) -> Result<u32> {
         .collect();
     set_bytes(u32::from(CF_UNICODETEXT.0), &bytes)?;
     exclude_from_history();
-    // Closing the clipboard bumps the sequence number, so read it afterwards.
-    drop(open);
-    Ok(unsafe { GetClipboardSequenceNumber() })
+    Ok(())
 }
 
 /// The clipboard's text, if it has any.

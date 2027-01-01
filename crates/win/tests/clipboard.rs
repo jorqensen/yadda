@@ -5,17 +5,16 @@ use yadda_win::clipboard::{self, Snapshot};
 
 #[test]
 #[ignore]
-fn set_text_reports_final_sequence_number() {
+fn replace_reports_final_sequence_number() {
     let snapshot = Snapshot::take().unwrap();
-    let seq = clipboard::set_text("snippets clipboard test").unwrap();
+    let seq = snapshot.replace("snippets clipboard test").unwrap();
     // Same wait as a real paste, in case anything bumps the number late.
     std::thread::sleep(std::time::Duration::from_millis(300));
     let after = clipboard::sequence_number();
     let text = clipboard::get_text();
-    snapshot.restore().unwrap();
+    let restored = snapshot.restore(after).unwrap();
     assert_eq!(text.as_deref(), Some("snippets clipboard test"));
-    assert_eq!(
-        seq, after,
-        "sequence number changed after set_text returned"
-    );
+    assert_eq!(seq, after, "sequence number changed after replace returned");
+    assert!(restored);
+    assert!(!snapshot.restore(after).unwrap(), "restored over a change");
 }

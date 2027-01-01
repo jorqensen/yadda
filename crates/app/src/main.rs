@@ -85,18 +85,6 @@ fn main() -> ExitCode {
         settings::apply_autostart(true);
     }
 
-    let (tx, rx) = mpsc::channel();
-    let engine = match thread::Builder::new()
-        .name("engine".into())
-        .spawn(move || engine::run(rx))
-    {
-        Ok(handle) => handle,
-        Err(e) => {
-            log::error!("couldn't start the engine thread: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-
     // The shell's hidden window lives on this thread; GPUI's message loop dispatches to it.
     // The hotkey is handled right here with Win32 calls, so it never waits for GPUI. Other
     // tray events are queued onto GPUI's loop, since the handler can run while GPUI is busy.
@@ -142,6 +130,19 @@ fn main() -> ExitCode {
         Ok(shell) => Rc::new(shell),
         Err(e) => {
             log::error!("couldn't create the shell window: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let (tx, rx) = mpsc::channel();
+    let notifier = shell.notifier();
+    let engine = match thread::Builder::new()
+        .name("engine".into())
+        .spawn(move || engine::run(rx, &notifier))
+    {
+        Ok(handle) => handle,
+        Err(e) => {
+            log::error!("couldn't start the engine thread: {e}");
             return ExitCode::FAILURE;
         }
     };

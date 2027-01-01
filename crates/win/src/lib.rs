@@ -41,5 +41,5 @@ pub use popup::{
 pub use process::{InstanceGuard, single_instance};
 pub use random::random_u128;
 pub use screens::{Screen, screens};
-pub use shell::{Shell, ShellEvent, TrayIcons, open_running, quit};
+pub use shell::{Notifier, Shell, ShellEvent, TrayIcons, open_running, quit};
 pub use time::local_now;

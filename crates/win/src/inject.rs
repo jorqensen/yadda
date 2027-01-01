@@ -1,10 +1,10 @@
 use std::fmt;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use yadda_core::{Rendered, caret_steps};
 
-use crate::clipboard::{self, Snapshot};
+use crate::clipboard::Snapshot;
 use crate::focus::Target;
 use crate::input;
 
@@ -13,7 +13,7 @@ pub enum Strategy {
     /// Clipboard for text longer than [`Options::clipboard_above`] chars, typing otherwise.
     Auto,
     /// Put the text on the clipboard, send Ctrl+V, then restore the clipboard. The default:
-    /// it inserts in one shot. Falls back to typing if the clipboard can't be saved.
+    /// it inserts in one shot. Falls back to typing if the clipboard can't be saved or set.
     Clipboard,
     /// Type the text with Unicode key events.
     Type,
@@ -29,6 +29,7 @@ pub struct Options {
     /// Chars per SendInput batch when typing. Smaller batches let slow apps keep up.
     pub type_chunk: usize,
     pub focus_timeout: Duration,
+    /// How long to wait for Shift, Ctrl, Alt and Win to be released before giving up.
     pub modifier_timeout: Duration,
 }
 
@@ -40,10 +41,13 @@ impl Default for Options {
             paste_settle: Duration::from_millis(250),
             type_chunk: 32,
             focus_timeout: Duration::from_millis(500),
-            modifier_timeout: Duration::from_secs(1),
+            modifier_timeout: Duration::from_secs(3),
         }
     }
 }
+
+/// How long to keep trying to restore the clipboard while another app has it open.
+const RESTORE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
 pub enum InjectError {
@@ -57,7 +61,8 @@ pub enum InjectError {
     Elevated,
     /// SendInput didn't deliver every event.
     Blocked,
-    Clipboard(windows::core::Error),
+    /// Shift, Ctrl, Alt or Win stayed down, and would turn our keys into other shortcuts.
+    ModifiersHeld,
 }
 
 impl fmt::Display for InjectError {
@@ -71,18 +76,12 @@ impl fmt::Display for InjectError {
                 "the target window runs as administrator; Windows blocks input to it"
             ),
             Self::Blocked => write!(f, "Windows blocked the simulated input"),
-            Self::Clipboard(e) => write!(f, "clipboard error: {e}"),
+            Self::ModifiersHeld => write!(f, "a modifier key was held down"),
         }
     }
 }
 
 impl std::error::Error for InjectError {}
-
-impl From<windows::core::Error> for InjectError {
-    fn from(e: windows::core::Error) -> Self {
-        Self::Clipboard(e)
-    }
-}
 
 /// Focuses `target`, inserts the rendered text, and moves the caret to `{{@cursor}}`.
 ///
@@ -93,7 +92,7 @@ pub fn insert(target: Target, rendered: &Rendered, opts: &Options) -> Result<(),
     }
     target.activate(opts.focus_timeout)?;
     if !input::wait_for_modifiers_released(opts.modifier_timeout) {
-        log::warn!("modifier keys still held; inserting anyway");
+        return Err(InjectError::ModifiersHeld);
     }
 
     let text = rendered.text.as_str();
@@ -108,24 +107,28 @@ pub fn insert(target: Target, rendered: &Rendered, opts: &Options) -> Result<(),
         Strategy::Auto => text.chars().count() > opts.clipboard_above,
     };
     if use_clipboard && !text.is_empty() {
-        match Snapshot::take() {
-            Ok(snapshot) => return paste(target, text, left, &snapshot, opts),
+        let replaced = Snapshot::take().and_then(|snapshot| {
+            let seq = snapshot.replace(&to_crlf(text))?;
+            Ok((snapshot, seq))
+        });
+        match replaced {
+            Ok((snapshot, seq)) => return paste(target, left, &snapshot, seq, opts),
             // Typing is slower but leaves the user's clipboard alone.
-            Err(e) => log::warn!("couldn't save the clipboard, typing instead: {e}"),
+            Err(e) => log::warn!("couldn't save or set the clipboard, typing instead: {e}"),
         }
     }
     type_text(target, text, opts)?;
     input::send(&input::left(left))
 }
 
+/// Pastes what's on the clipboard, then restores `snapshot` if that's still `seq`.
 fn paste(
     target: Target,
-    text: &str,
     left: usize,
     snapshot: &Snapshot,
+    seq: u32,
     opts: &Options,
 ) -> Result<(), InjectError> {
-    let seq = clipboard::set_text(&to_crlf(text))?;
     let result = if target.is_foreground() {
         input::send(&input::ctrl_v()).and_then(|()| input::send(&input::left(left)))
     } else {
@@ -134,15 +137,27 @@ fn paste(
     if result.is_ok() {
         thread::sleep(opts.paste_settle);
     }
-    // Don't clobber something copied in the meantime.
-    if clipboard::sequence_number() == seq {
-        if let Err(e) = snapshot.restore() {
-            log::error!("couldn't restore the clipboard: {e}");
-        }
-    } else {
-        log::warn!("clipboard changed during paste; not restoring it");
-    }
+    restore(snapshot, seq);
     result
+}
+
+fn restore(snapshot: &Snapshot, seq: u32) {
+    let start = Instant::now();
+    loop {
+        match snapshot.restore(seq) {
+            Ok(true) => return,
+            // Don't clobber something copied in the meantime.
+            Ok(false) => {
+                log::warn!("clipboard changed during paste; not restoring it");
+                return;
+            }
+            Err(e) if start.elapsed() >= RESTORE_TIMEOUT => {
+                log::error!("couldn't restore the clipboard: {e}");
+                return;
+            }
+            Err(_) => thread::sleep(Duration::from_millis(20)),
+        }
+    }
 }
 
 fn type_text(target: Target, text: &str, opts: &Options) -> Result<(), InjectError> {

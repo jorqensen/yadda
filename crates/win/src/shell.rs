@@ -3,7 +3,9 @@
 //! The window is never shown. It lives on the UI thread, whose message loop must run for
 //! hotkey and tray messages to arrive (the UI toolkit's loop dispatches them).
 
+use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -35,6 +37,8 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_FOREGROUND: u32 = WM_APP + 2;
 /// A Windows setting changed, maybe the taskbar's color.
 const WM_SETTINGS: u32 = WM_APP + 3;
+/// A [`Notifier`] has something to show.
+const WM_NOTIFY_USER: u32 = WM_APP + 5;
 /// Yadda was started again. Comes from another process, maybe of another version.
 const WM_OPEN: u32 = WM_APP + 4;
 /// Looks again at a Store app that was still starting.
@@ -54,7 +58,7 @@ pub enum ShellEvent {
     Open,
     /// Open the main window on its settings page.
     Settings,
-    /// Show the available update (a click on it in the menu, or on a notification).
+    /// Show the available update (a click on it in the menu, or on its notification).
     Update,
     Paused(bool),
     Quit,
@@ -83,10 +87,36 @@ struct State {
     tooltip: String,
     /// The version that the menu offers to update to.
     update: Option<String>,
+    /// What a click on the last notification does.
+    on_click: Option<ShellEvent>,
+    notices: Notices,
     icons: TrayIcons,
     icon: HICON,
     taskbar_created: u32,
     handler: Box<dyn FnMut(ShellEvent)>,
+}
+
+/// Titles and texts of notifications to show.
+type Notices = Arc<Mutex<Vec<(String, String)>>>;
+
+/// Shows Windows notifications from any thread. A click on one does nothing.
+pub struct Notifier {
+    hwnd: isize, // As an integer, so it's Send.
+    notices: Notices,
+}
+
+impl Notifier {
+    pub fn notify(&self, title: &str, text: &str) {
+        self.notices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((title.to_owned(), text.to_owned()));
+        let hwnd = HWND(self.hwnd as *mut c_void);
+        let posted = unsafe { PostMessageW(Some(hwnd), WM_NOTIFY_USER, WPARAM(0), LPARAM(0)) };
+        if let Err(e) = posted {
+            log::warn!("couldn't ask for a notification: {e}");
+        }
+    }
 }
 
 /// Owns the hidden window, hotkey registration and tray icon. Not `Send`: keep it on the
@@ -143,6 +173,8 @@ impl Shell {
             rechecks: 0,
             tooltip: tooltip.to_owned(),
             update: None,
+            on_click: None,
+            notices: Notices::default(),
             icons,
             icon: load_icon(icons),
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
@@ -203,17 +235,19 @@ impl Shell {
         unsafe { &mut *self.state }.update = version.map(str::to_owned);
     }
 
-    /// Shows a Windows notification, without a sound. A click on it is [`ShellEvent::Update`].
-    pub fn notify(&self, title: &str, text: &str) {
+    /// Shows a Windows notification. A click on it is `on_click`.
+    pub fn notify(&self, title: &str, text: &str, on_click: ShellEvent) {
+        // SAFETY: as in `set_hotkey`.
+        unsafe { &mut *self.state }.notify(title, text, Some(on_click));
+    }
+
+    /// For showing notifications from other threads.
+    pub fn notifier(&self) -> Notifier {
         // SAFETY: created in `new` and used only on this thread.
         let state = unsafe { &*self.state };
-        let mut data = state.tray_data();
-        data.uFlags |= NIF_INFO;
-        data.dwInfoFlags = NIIF_USER | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
-        copy_text(&mut data.szInfoTitle, title);
-        copy_text(&mut data.szInfo, text);
-        if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
-            log::warn!("couldn't show a notification");
+        Notifier {
+            hwnd: state.hwnd.0 as isize,
+            notices: state.notices.clone(),
         }
     }
 
@@ -344,6 +378,27 @@ impl State {
     fn tray(&self, message: windows::Win32::UI::Shell::NOTIFY_ICON_MESSAGE) {
         if !unsafe { Shell_NotifyIconW(message, &self.tray_data()) }.as_bool() {
             log::warn!("tray icon update failed ({message:?})");
+        }
+    }
+
+    /// Shows a Windows notification, without a sound.
+    fn notify(&mut self, title: &str, text: &str, on_click: Option<ShellEvent>) {
+        self.on_click = on_click;
+        let mut data = self.tray_data();
+        data.uFlags |= NIF_INFO;
+        data.dwInfoFlags = NIIF_USER | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+        copy_text(&mut data.szInfoTitle, title);
+        copy_text(&mut data.szInfo, text);
+        if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
+            log::warn!("couldn't show a notification");
+        }
+    }
+
+    fn show_notices(&mut self) {
+        let notices =
+            std::mem::take(&mut *self.notices.lock().unwrap_or_else(PoisonError::into_inner));
+        for (title, text) in notices {
+            self.notify(&title, &text, None);
         }
     }
 
@@ -483,7 +538,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             unsafe { &mut *ptr }.emit(ShellEvent::Open);
         }
         WM_TRAY if lparam.0 as u32 == NIN_BALLOONUSERCLICK => {
-            unsafe { &mut *ptr }.emit(ShellEvent::Update);
+            let state = unsafe { &mut *ptr };
+            if let Some(event) = state.on_click {
+                state.emit(event);
+            }
         }
         WM_TRAY if lparam.0 as u32 == WM_RBUTTONUP => {
             let cmd = unsafe { &*ptr }.show_menu();
@@ -503,6 +561,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             let _ = unsafe { PostMessageW(Some(hwnd), WM_SETTINGS, WPARAM(0), LPARAM(0)) };
         }
         WM_SETTINGS => unsafe { &mut *ptr }.update_icon(),
+        WM_NOTIFY_USER => unsafe { &mut *ptr }.show_notices(),
         WM_OPEN => unsafe { &mut *ptr }.emit(ShellEvent::Open),
         // Explorer restarted: the tray icon is gone and must be added again.
         m if m == unsafe { &*ptr }.taskbar_created => unsafe { &*ptr }.tray(NIM_ADD),

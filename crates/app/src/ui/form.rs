@@ -330,7 +330,7 @@ impl Form {
             // Nowhere to insert: copy instead, so the typed values aren't lost.
             let text = render(&open.template, &values).text;
             match yadda_win::clipboard::set_text(&text.replace('\n', "\r\n")) {
-                Ok(_) => log::info!("target window closed; copied the snippet instead"),
+                Ok(()) => log::info!("target window closed; copied the snippet instead"),
                 Err(e) => log::error!("couldn't copy the snippet: {e}"),
             }
             self.close(false, cx);

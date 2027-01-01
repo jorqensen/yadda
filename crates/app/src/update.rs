@@ -16,6 +16,7 @@ use std::{env, fs, io};
 use gpui::{AppContext, Context, Entity, Task};
 use serde::Deserialize;
 use yadda_core::DateTime;
+use yadda_win::ShellEvent;
 
 use crate::state::{self, AppState};
 use crate::store::Store;
@@ -256,6 +257,7 @@ impl Updates {
             shell.notify(
                 "Update available",
                 &format!("Yadda {version} is ready to install."),
+                ShellEvent::Update,
             );
             self.store.update(cx, |store, cx| {
                 store.update_settings(|s| s.notified_update = Some(version), cx)
