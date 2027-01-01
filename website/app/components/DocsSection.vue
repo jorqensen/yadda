@@ -11,7 +11,7 @@ defineProps<{ id: string, title: string }>()
   >
     <h2
       :id="`${id}-title`"
-      class="headline text-3xl sm:text-4xl"
+      class="headline text-2xl sm:text-3xl"
     >
       <a
         :href="`#${id}`"

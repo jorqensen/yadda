@@ -1,25 +1,27 @@
 <script setup lang="ts">
 const themeBuilder = { ...THEME_BUILDER_LINK, badge: NEW_BADGE }
 // The menu only draws dividers when it's vertical.
-const divider = { item: 'relative ms-4 before:absolute before:-start-2 before:inset-y-4 before:w-px before:bg-ink/25' }
+const divider = { item: 'relative ms-5 before:absolute before:-start-2.5 before:inset-y-5 before:w-px before:bg-accented' }
 </script>
 
 <template>
   <UHeader
     title="Yadda"
     :toggle="{ color: 'neutral' }"
+    :ui="{ root: 'bg-default/90 border-b-0', left: 'lg:flex-none', center: 'flex-1 ps-5', right: 'lg:flex-none' }"
   >
     <template #title>
-      <AppLogo class="h-7 w-auto" />
+      <AppLogo class="h-6.5 w-auto" />
     </template>
 
     <UNavigationMenu
       :items="[...NAV_LINKS, { ...themeBuilder, ui: divider }]"
-      :ui="{ link: 'text-ink hover:text-ink hover:before:bg-ink/10 before:bg-transparent data-active:before:bg-ink/10' }"
+      :ui="{ link: 'text-default' }"
     />
 
     <template #right>
-      <UColorModeButton class="hover:bg-ink/10" />
+      <!-- There's no room for it on a narrow screen with large text. -->
+      <UColorModeButton class="max-[18rem]:hidden" />
       <UButton
         :to="GITHUB_URL"
         target="_blank"
@@ -27,12 +29,12 @@ const divider = { item: 'relative ms-4 before:absolute before:-start-2 before:in
         aria-label="Yadda on GitHub"
         color="neutral"
         variant="ghost"
-        class="hidden sm:inline-flex hover:bg-ink/10"
+        class="hidden sm:inline-flex"
       />
       <UButton
         to="/download"
         label="Download"
-        color="neutral"
+        class="sm:ms-1.5"
       />
     </template>
 
@@ -40,7 +42,7 @@ const divider = { item: 'relative ms-4 before:absolute before:-start-2 before:in
       <UNavigationMenu
         :items="[[...NAV_LINKS, { label: 'GitHub', to: GITHUB_URL, target: '_blank' }], [themeBuilder]]"
         orientation="vertical"
-        :ui="{ link: 'text-lg py-2.5' }"
+        :ui="{ link: 'text-base py-2.5' }"
       />
     </template>
   </UHeader>

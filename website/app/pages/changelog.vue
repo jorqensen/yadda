@@ -16,7 +16,7 @@ const items = RELEASES.map(release => ({
       title="Changelog"
       description="What’s new in each version."
     />
-    <UContainer class="py-12 sm:py-20">
+    <UContainer class="pt-10 pb-20 sm:pt-12 sm:pb-28">
       <UTimeline
         :items="items"
         :default-value="items[0]?.value"
@@ -32,16 +32,16 @@ const items = RELEASES.map(release => ({
         <template #title="{ item }">
           <h2
             :id="item.version"
-            class="headline text-4xl sm:text-5xl mt-1 scroll-mt-24"
+            class="headline text-3xl mt-1 scroll-mt-24"
           >
             {{ item.title }}
           </h2>
         </template>
         <template #description="{ item }">
-          <p class="mt-4 text-lg text-default">
+          <p class="mt-3 text-default">
             {{ item.summary }}
           </p>
-          <dl class="mt-6 grid sm:grid-cols-2 gap-x-10 gap-y-6 text-base">
+          <dl class="mt-6 grid sm:grid-cols-2 gap-x-10 gap-y-5 text-sm">
             <div
               v-for="change in item.changes"
               :key="change.title"
@@ -58,7 +58,7 @@ const items = RELEASES.map(release => ({
             v-if="item.date !== 'Coming soon'"
             :to="`${GITHUB_URL}/releases/tag/v${item.version}`"
             target="_blank"
-            class="inline-block mt-6 text-base font-semibold text-primary underline underline-offset-4"
+            class="inline-block mt-6 text-sm font-semibold text-primary underline underline-offset-4"
           >
             Technical details on GitHub
           </ULink>

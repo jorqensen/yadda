@@ -5,49 +5,59 @@ const downloads = [{
   title: 'Installer',
   description: 'The best choice for most people. Updates with a click.',
   file: 'yadda-setup.exe',
+  button: 'Download the installer',
   to: INSTALLER_URL,
-  color: 'primary' as const
+  class: 'light bg-yadda text-ink lg:col-span-7'
 }, {
   title: 'Portable',
   description: 'A zip that keeps its snippets in its own folder, for a USB stick or a locked-down PC.',
   file: 'yadda-portable.zip',
+  button: 'Download the zip',
   to: PORTABLE_URL,
-  color: 'neutral' as const
+  class: 'bg-muted lg:col-span-5'
 }]
 </script>
 
 <template>
   <div>
     <PageHero
-      title="Download"
+      title="Download Yadda"
       description="Free, for Windows 10 and 11, 64-bit."
     />
-    <UContainer class="py-16 sm:py-20">
-      <div class="grid md:grid-cols-2 gap-6 max-w-4xl">
+    <UContainer class="pt-10 sm:pt-12">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
         <section
           v-for="download in downloads"
           :key="download.title"
-          class="flex flex-col items-start rounded-xl bg-panel p-6 sm:p-8 shadow-panel ring ring-default"
+          class="flex flex-col items-start rounded-3xl p-6 sm:p-8 lg:min-h-72"
+          :class="download.class"
         >
-          <h2 class="headline text-3xl">
+          <h2 class="headline text-2xl sm:text-3xl">
             {{ download.title }}
           </h2>
-          <p class="mt-3 mb-6 text-muted text-pretty">
+          <p class="mt-2.5 mb-8 max-w-md text-pretty">
             {{ download.description }}
           </p>
           <UButton
             :to="download.to"
             external
-            :label="download.file"
+            :label="download.button"
             icon="i-lucide-download"
-            size="xl"
-            :color="download.color"
+            size="lg"
+            color="neutral"
             class="mt-auto"
           />
+          <p class="mt-3 text-sm">
+            {{ download.file }}
+          </p>
         </section>
       </div>
-      <div class="guide mt-12">
-        <h2>If Windows shows a warning</h2>
+    </UContainer>
+    <UContainer class="py-14 sm:py-20 grid grid-cols-1 lg:grid-cols-12 gap-x-6 gap-y-6">
+      <h2 class="headline lg:col-span-5 text-2xl">
+        If Windows shows a warning
+      </h2>
+      <div class="guide lg:col-span-7">
         <p>
           Windows may say that it protected your PC, because it doesn’t know who made Yadda. Choose <b>More info</b>, then <b>Run anyway</b>. <NuxtLink to="/docs#unknown-publisher">Why does it say that?</NuxtLink>
         </p>

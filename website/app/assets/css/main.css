@@ -48,6 +48,8 @@
   /* Lifts windows and panels off the page. Tinted with Ink, so it stays warm. */
   --shadow-panel: 0 1px 2px rgb(33 26 20 / 0.08), 0 16px 32px -12px rgb(33 26 20 / 0.22);
   --shadow-popup: 0 2px 6px rgb(33 26 20 / 0.16), 0 28px 56px -12px rgb(33 26 20 / 0.45);
+  /* The side of a key. */
+  --shadow-key: 0 0.25rem 0 var(--ui-border-accented);
 }
 
 @theme inline {
@@ -62,7 +64,7 @@
   --panel: var(--color-paper);
 
   --ui-radius: 0.375rem;
-  --ui-container: 76rem;
+  --ui-container: 72rem;
 
   /* Yellow is unreadable as text on white, so light backgrounds get Amber. */
   --ui-primary: var(--color-brand-700);
@@ -115,8 +117,8 @@
 @utility headline {
   font-family: var(--font-display);
   font-weight: 900;
-  letter-spacing: -0.025em;
-  line-height: 1;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
   text-wrap: balance;
 }
 

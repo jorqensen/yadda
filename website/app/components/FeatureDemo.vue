@@ -5,6 +5,7 @@ defineProps<{ id: Feature['id'] }>()
 
 <template>
   <FeatureSpotlight v-if="id === 'spotlight'" />
+  <FeatureHotkey v-else-if="id === 'hotkey'" />
   <BlanksDemo v-else-if="id === 'forms'" />
   <FeatureAutomatic v-else-if="id === 'automatic'" />
   <FeatureConditional v-else-if="id === 'conditional'" />
