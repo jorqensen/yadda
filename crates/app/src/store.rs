@@ -13,7 +13,7 @@ pub mod share;
 
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -753,7 +753,11 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
 fn save_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let json = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
     let tmp = with_suffix(path, ".tmp");
-    fs::write(&tmp, json)?;
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(json.as_bytes())?;
+    // Otherwise a power cut after the rename can leave an empty file.
+    file.sync_all()?;
+    drop(file);
     if path.exists() {
         let copy = backup(path);
         if let Err(e) = create_parent(&copy).and_then(|()| fs::copy(path, &copy)) {
